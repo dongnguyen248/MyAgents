@@ -82,17 +82,6 @@ export function createHttpApi(baseUrl: string): FactoryApi {
     getAgentSkills: async (id) => (await send<{ skills: string[] }>(`/agents/${encodeURIComponent(id)}/skills`, 'GET')).skills,
     saveAgentSkills: async (id, skills) => (await send<{ skills: string[] }>(`/agents/${encodeURIComponent(id)}/skills`, 'PUT', { skills })).skills,
     getModelSettings: () => send<ModelSettings>('/settings/model', 'GET'),
-    saveAgentModel: async (input) => {
-      const current = await send<ModelSettings>('/settings/model', 'GET');
-      const agentModels = { ...current.agentModels, [input.agent]: input.model };
-      const connection = { provider: input.provider, baseUrl: input.baseUrl,
-        ...(input.apiKey ? { apiKey: input.apiKey } : {}),
-        ...(input.clearKey ? { clearKey: true } : {}) };
-      return send<ModelSettings>('/settings/model', 'PUT', {
-        provider: current.provider, model: current.model, baseUrl: current.baseUrl,
-        agentModels, agentConnections: { [input.agent]: connection },
-      });
-    },
     readSkillFile: async (id, path) => (await send<{ content: string }>(skillFileUrl(id, path), 'GET')).content,
     saveSkillFile: async (id, path, content) => {
       await send(skillFileUrl(id, path), 'PUT', { content });
@@ -106,6 +95,7 @@ export function createHttpApi(baseUrl: string): FactoryApi {
     testLlmProfile: (id) => send<LlmTestResult>(`/llm/profiles/${id}/test`, 'POST'),
     assignAgentProfile: (agentId, profileId) =>
       send<Agent>(`/agents/${agentId}/llm`, 'PUT', { profileId }),
+    llmAssignments: async () => (await getOpt<Record<string, string>>('/llm/assignments')) ?? {},
 
     listTasks: (f) => get(`/tasks${qs(f)}`),
     getTask: (id) => getOpt(`/tasks/${id}`),

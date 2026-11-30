@@ -167,9 +167,9 @@ class LlmProfiles:
         profile = self._profiles.get(str(profile_id))
         return dict(profile) if profile is not None else None
 
-    def key_for(self, profile_id: str) -> str:
-        profile = self._profiles.get(str(profile_id))
-        return str(profile.get("apiKey") or "") if profile is not None else ""
+    def assignments(self) -> dict[str, str]:
+        """Every agent type -> profile id, as the pickers show them."""
+        return dict(self._agents)
 
     def profile_of_agent(self, agent: str) -> str | None:
         return self._agents.get(str(agent))

@@ -201,8 +201,8 @@ def _sync(service: Any, store: LlmProfiles, profile_id: str) -> None:
 def _load_models(service: Any, body: ModelsBody) -> list[str]:
     """List an endpoint's models; the key may come from a stored profile."""
     store = _maybe_store(service)
-    stored = store.key_for(body.profileId or "") if store is not None else ""
-    key = (body.apiKey or "").strip() or stored
+    saved = store.find(body.profileId or "") if store is not None else None
+    key = (body.apiKey or "").strip() or str((saved or {}).get("apiKey") or "")
     try:
         models = list_models(body.provider, body.baseUrl.strip(), key)
     except ModelCatalogueError as error:
@@ -246,6 +246,14 @@ def _register_probe(router: APIRouter, service: Any) -> None:
         return probe_profile(profile)
 
 
+def _register_assignments(router: APIRouter, service: Any) -> None:
+    @router.get("/llm/assignments")
+    def list_assignments() -> dict[str, str]:
+        """Agent type -> profile id, for the pickers on the agent pages."""
+        store = _maybe_store(service)
+        return store.assignments() if store is not None else {}
+
+
 def _register_models(router: APIRouter, service: Any) -> None:
     @router.post("/llm/models")
     def load_models(body: ModelsBody) -> list[str]:
@@ -279,6 +287,7 @@ def llm_router(service: Any) -> APIRouter:
     router = APIRouter()
     _register_profiles(router, service)
     _register_probe(router, service)
+    _register_assignments(router, service)
     _register_models(router, service)
     _register_assignment(router, service)
     return router
