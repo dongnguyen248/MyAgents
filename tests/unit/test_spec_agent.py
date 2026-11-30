@@ -617,7 +617,7 @@ class SpecAgentTests(unittest.TestCase):
         self.assertEqual(gateway.requests[1].messages[: len(first_prompt)], first_prompt)
         self.assertEqual(
             [m.role for m in gateway.requests[1].messages[len(first_prompt) :]],
-            ["user"],
+            ["assistant", "user"],
         )
 
         usage = res.artifacts[0].metadata["usage"]

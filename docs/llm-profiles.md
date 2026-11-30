@@ -128,14 +128,18 @@ The failure banner lists every missing section on one line, so the
 counts (`replyChars`, `finishReason`, `repairsAttempted`) stay visible
 next to them.
 
-The second attempt is sent as a **new turn** — the first prompt is left
-untouched and a `user` turn that names the missing headings and says
-"never ask questions" is appended to it. That matters for a chat-UI bridge such as
-muse2api: it flattens the prompt into one message and keeps the thread,
-so a prefix-extending request lets it send only the new text, and the
-assistant answers the question it has just asked ("shall I draft it?").
-Rewriting the first message instead re-sent the whole prompt and the
-model simply asked the same question again.
+The second attempt is sent as **new turns** — the first prompt is left
+untouched, the rejected reply comes back as the `assistant` turn (capped
+at 1200 characters) and a short `user` turn answers the question the
+model asked ("shall I draft that SPEC here in chat?" → "Yes — draft it
+here and now"). All three routes end somewhere useful:
+
+- a chat-UI bridge that keeps the thread (muse2api) strips the leading
+  assistant turn and sends only the answer, so the model hears the reply
+  to its own question;
+- a plain chat-completions API sees an ordinary repair turn;
+- a bridge that had to open a new thread still shows the model its own
+  refusal, then the instruction.
 
 For the same reason the OpenAI-compatible gateway sends the step's
 identity as the request's `user` field (`agentId:requestId`,
