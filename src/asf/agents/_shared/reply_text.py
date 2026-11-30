@@ -39,12 +39,14 @@ def section_title(text: str) -> str:
     Providers differ in how they render a heading: ``## Title``,
     ``### Title``, ``## 1. Title``, ``**Title**``, ``Title:``,
     ``## Title ##``. All of them name the same section, so titles are
-    compared without hashes, numbering, emphasis, surrounding
-    punctuation or case, and with runs of whitespace collapsed.
+    compared without hashes, numbering, emphasis or surrounding
+    punctuation, and with runs of whitespace collapsed. Case still
+    matters: the template's spelling is the contract, and a reply that
+    renames a section is what the retry is for.
     """
     title = _EMPHASIS.sub("", text).strip(_EDGE)
     title = _NUMBERING.sub("", title).strip(_EDGE)
-    return " ".join(title.split()).casefold()
+    return " ".join(title.split())
 
 
 def _heading_title(line: str) -> str | None:

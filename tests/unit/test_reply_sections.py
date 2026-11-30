@@ -36,9 +36,9 @@ def test_a_closing_hash_run_and_trailing_colon_are_tolerated() -> None:
     assert missing_sections(reply, REQUIRED) == []
 
 
-def test_case_and_inner_spacing_are_folded() -> None:
-    reply = "## background /  goal\n## SCOPE (IN / OUT)\n## Acceptance Criteria"
-    assert missing_sections(reply, REQUIRED) == []
+def test_inner_spacing_is_folded_while_case_is_still_a_mismatch() -> None:
+    reply = "## Background /  Goal\n## scope (in / out)\n## Acceptance criteria"
+    assert missing_sections(reply, REQUIRED) == ["## Scope (in / out)"]
 
 
 def test_a_reply_without_the_sections_reports_them_in_template_order() -> None:
