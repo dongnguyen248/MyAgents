@@ -15,6 +15,7 @@ from asf.orchestrator.ai_review import ai_stage, dispatch_claimed
 from asf.orchestrator.ai_review_apply import apply_review_result
 from asf.orchestrator.budget import RunBudget, budget_exceeded_message
 from asf.orchestrator.ci_escalation import apply_non_success, ci_escalation_graph
+from asf.orchestrator.ci_push_state import ci_push_metadata, record_pushed_commit
 from asf.orchestrator.code_loop import (
     ESCALATED_STAGE,
     FIX_STAGE,
@@ -591,11 +592,7 @@ class Orchestrator:
                         )[:500]
                     )
                 inputs["previousFixError"] = summary
-        request_metadata: dict[str, Any] = {
-            "attempt": attempt,
-            "runId": run.id,
-            "stepId": step.id,
-        }
+        request_metadata = ci_push_metadata(run, step, attempt)
         if step.timeout is not None:
             # The step's configured timeout becomes a live deadline:
             # BaseAgent turns it into per-call remaining time for the
@@ -634,6 +631,7 @@ class Orchestrator:
             self._fail(run, "VALIDATION_FAILED", "Agent result identity is invalid", "VALIDATION")
             return
         run.results.append(result.model_copy(deep=True))
+        record_pushed_commit(run, step, result, self._now())
         for event in result.events:
             run.observations.append(Observation(id=event.id, event=event.model_copy(deep=True)))
         run.observations.append(
