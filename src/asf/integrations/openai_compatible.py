@@ -61,6 +61,29 @@ DEFAULT_MAX_TOKENS = 16384
 _PROVIDER_MESSAGE_MAX = 240
 
 
+#: Length cap for the conversation key sent as ``user``.
+_CONVERSATION_KEY_MAX = 64
+
+
+def conversation_key(metadata: Mapping[str, Any]) -> str | None:
+    """The ``user`` value that lets a provider keep one thread per agent step.
+
+    A chat-UI bridge (muse2api) continues a browser conversation only
+    for a non-empty ``user``; without one every request is a fresh
+    thread, so a repair turn re-sends the whole prompt and the model
+    answers it as a new question. Agents already name the step, so the
+    key is ``agentId:requestId``: the retry of one step continues its own
+    thread, and two steps never share one. OpenAI itself only reads
+    ``user`` for abuse monitoring.
+    """
+    agent = metadata.get("agentId")
+    run = metadata.get("requestId")
+    if not isinstance(agent, str) or not isinstance(run, str):
+        return None
+    key = f"{agent.strip()}:{run.strip()}"[: max(_CONVERSATION_KEY_MAX, 0)]
+    return key if key != ":" else None
+
+
 class HttpTransport(Protocol):
     def post(
         self,
@@ -200,6 +223,9 @@ class OpenAICompatibleGateway:
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0:
             max_tokens = DEFAULT_MAX_TOKENS
         payload["max_tokens"] = max_tokens
+        user = conversation_key(request.metadata)
+        if user is not None:
+            payload["user"] = user
         status, _headers, raw = self._post_with_retries(
             payload,
             timeout_seconds=effective_timeout(self._timeout, request),

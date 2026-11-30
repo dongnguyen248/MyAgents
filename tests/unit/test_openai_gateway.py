@@ -247,3 +247,26 @@ def test_default_timeout_is_five_minutes():
     transport = SequenceTransport([(200, _OK)])
     _retry_gateway(transport, []).complete(_request())
     assert transport.timeouts == [300.0]
+
+
+def test_agent_step_is_sent_as_the_conversation_key():
+    ok = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    transport = FakeTransport(200, ok)
+    request = _request().model_copy(
+        update={"metadata": {"agentId": "agent-spec", "requestId": "req-1"}}
+    )
+
+    _gateway(transport).complete(request)
+
+    # muse2api continues a thread only for a non-empty ``user``; without
+    # it the repair turn re-sends the whole prompt as a new question.
+    assert transport.calls[0]["body"]["user"] == "agent-spec:req-1"
+
+
+def test_no_conversation_key_without_an_agent_step():
+    ok = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    transport = FakeTransport(200, ok)
+
+    _gateway(transport).complete(_request())
+
+    assert "user" not in transport.calls[0]["body"]
