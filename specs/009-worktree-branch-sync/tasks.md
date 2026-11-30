@@ -11,14 +11,15 @@
 
 - [x] **T001** [P] Write failing unit tests for hardened token file permissions (`0o600` / Windows user ACL) and non-leakage in `tests/unit/test_hosting_tokens.py` | **Covers**: `FR-014`, `SC-004` | **Deps**: none (commit `8e0968c`)
 - [x] **T002** [P] Write failing unit tests for Windows `.cmd` / POSIX `.sh` `GIT_ASKPASS` helper (token only via `ASF_GIT_ASKPASS_TOKEN` env, absent from script/argv/logs/URL), fail-closed self-signed TLS, `verify_access()` (REST + `git push --dry-run`), and SHA-filtered `pipeline_status(commit_sha=...)` in `tests/unit/test_git_push.py`, `tests/unit/test_hosting_gitlab.py`, and `tests/unit/test_hosting_github.py` | **Covers**: `FR-014`, `FR-017` | **Deps**: none
-- [ ] **T003** [P] Write failing unit tests for pre-flight credential failure before `spec`/`implement` dispatch (`SC-004`), 2-minute CI grace (`PIPELINE_PENDING_CREATION`), `PIPELINE_UNKNOWN` -> `CI_ESCALATED`, CI error-code routing (`PIPELINE_FAILED`, `PIPELINE_RUNNING` exhaustion, `HOSTING_CONFIG`, `HOSTING_ERROR`), `approve_escalated_run` rejection on `CI_ESCALATED`, `Trigger.RESUME` -> `ci`, and zero token characters across logs/run details/commit messages/URLs in `tests/unit/test_hosting_actions.py` and `tests/unit/test_orchestrator_operations.py` | **Covers**: `FR-014`, `FR-017`, `SC-004` | **Deps**: none
+- [x] **T003a** [P] Write failing unit tests for `CI_ESCALATED` state-machine wiring (`PIPELINE_UNKNOWN` -> `CI_ESCALATED`, `Trigger.RESUME` -> `ci`, `Trigger.CANCEL` -> `CANCELLED`, `approve_escalated_run` rejection on `CI_ESCALATED`, `resume_escalated_run` when `agent_id is None`, and `now_activity` / `review_state` waiting reason + `suggestedActions`) in `tests/unit/test_ci_escalation.py` and `tests/unit/test_escalation_ops_ci.py` | **Covers**: `FR-017` | **Deps**: none
+- [ ] **T003b** [P] Write failing unit tests for pre-flight credential failure before `spec`/`implement` dispatch (`SC-004`), 2-minute CI grace (`PIPELINE_PENDING_CREATION`), `PIPELINE_UNKNOWN` from hosting actions, CI error-code routing (`PIPELINE_FAILED`, `PIPELINE_RUNNING` exhaustion, `HOSTING_CONFIG`, `HOSTING_ERROR`), and zero token characters across logs/run details/commit messages/URLs in `tests/unit/test_hosting_actions.py` | **Covers**: `FR-014`, `FR-017`, `SC-004` | **Deps**: none
 - [x] **T004** [P] Harden `hosting_tokens.json` permissions (`0o600` POSIX / user-only ACL Windows) in `src/asf/api/hosting_tokens.py` | **Covers**: `FR-014` | **Deps**: `T001` (commit `93be6d3`)
 - [x] **T005** Implement `GIT_ASKPASS` (`.cmd`/`.sh` reading `ASF_GIT_ASKPASS_TOKEN`), `git push --dry-run` helper, `redact_text` scrubbing, and fail-closed TLS handling in new module `src/asf/integrations/hosting/git_push.py` (`ports.py` Protocol extension moved to `T007`) | **Covers**: `FR-014`, `FR-017` | **Deps**: `T002` (commit `e9449b0`)
 - [x] **T006** Run and verify `bandit -c .bandit -r src -q` on new `subprocess`/`GIT_ASKPASS`/temp-file code in `src/asf/integrations/hosting/git_push.py` (confirming `shell=False`, safe `tempfile` usage without hardcoded `/tmp` `B108`, no hardcoded secrets `B105`/`B106`, no `sslVerify=False` `B501`, and zero unapproved `# nosec` suppressions) | **Covers**: `FR-014` | **Deps**: `T005`
 - [x] **T007** Extend `src/asf/integrations/hosting/ports.py` (`verify_access`, `remote_branch_head`, `pipeline_status(commit_sha=...)` only; `push_branch` on port deferred to `T016`), extract `src/asf/integrations/hosting/ci_status.py`, implement `verify_access()`, `remote_branch_head()`, and SHA-filtered `pipeline_status(commit_sha=...)` in `src/asf/integrations/hosting/gitlab.py` and `src/asf/integrations/hosting/github.py`, plus opt-in local GitLab smoke test in `tests/integration/test_gitlab_smoke.py` | **Covers**: `FR-014`, `FR-017` | **Deps**: `T006`
-- [ ] **T008** Extract `CI_ESCALATED` (`StageKind.ESCALATED`, `Trigger.ESCALATE` from `ci`, `Trigger.RESUME` -> `ci`, `Trigger.CANCEL` -> `CANCELLED`) into new module `src/asf/orchestrator/ci_escalation.py`; add thin call site in `src/asf/orchestrator/engine.py` / `src/asf/state_machine/graph.py` without increasing baseline function size/complexity | **Covers**: `FR-017` | **Deps**: `T003`
-- [ ] **T009** Guard `resume_escalated_run` when `agent_id is None` (keeping `approve_escalated_run` guard blocking `CI_ESCALATED`) in `src/asf/api/service/escalation_ops.py` and expose `CI_ESCALATED` waiting reason in `src/asf/api/service/now_activity.py` | **Covers**: `FR-017` | **Deps**: `T008`
-- [ ] **T010** Implement 120s CI grace (`PIPELINE_PENDING_CREATION`) + `PIPELINE_UNKNOWN` -> `CI_ESCALATED` in new module `src/asf/integrations/hosting/ci_gate.py` with thin call site in `src/asf/integrations/hosting/actions.py` (extracting from `run_pipeline`/`build_hosting_actions` so baseline metrics do not grow); wire pre-flight `verify_access()` in `src/asf/api/service/commands.py` | **Covers**: `FR-014`, `FR-017`, `SC-004` | **Deps**: `T007`, `T009`
+- [x] **T008** Extract `CI_ESCALATED` (`StageKind.ESCALATED`, `Trigger.ESCALATE` from `ci`, `Trigger.RESUME` -> `ci`, `Trigger.CANCEL` -> `CANCELLED`) into new module `src/asf/orchestrator/ci_escalation.py`; add thin call site in `src/asf/orchestrator/engine.py` without increasing baseline function size/complexity | **Covers**: `FR-017` | **Deps**: `T003a`
+- [x] **T009** Guard `resume_escalated_run` when `agent_id is None` (keeping `approve_escalated_run` guard blocking `CI_ESCALATED`) in `src/asf/api/service/escalation_ops.py` and expose `CI_ESCALATED` waiting reason in `src/asf/api/service/review_state.py` / `src/asf/api/service/now_activity.py` | **Covers**: `FR-017` | **Deps**: `T008`
+- [ ] **T010** Implement 120s CI grace (`PIPELINE_PENDING_CREATION`) + `PIPELINE_UNKNOWN` -> `CI_ESCALATED` in new module `src/asf/integrations/hosting/ci_gate.py` with thin call site in `src/asf/integrations/hosting/actions.py` (extracting from `run_pipeline`/`build_hosting_actions` so baseline metrics do not grow); wire pre-flight `verify_access()` in `src/asf/api/service/commands.py` | **Covers**: `FR-014`, `FR-017`, `SC-004` | **Deps**: `T003b`, `T007`, `T009`
 
 ---
 
@@ -87,14 +88,14 @@
 | `FR-011` | `T014` → `T017` |
 | `FR-012` | `T018`, `T024` → `T019`, `T020`, `T026` |
 | `FR-013` | `T018` → `T019` |
-| `FR-014` | `T001`, `T002`, `T003` → `T004`, `T005`, `T006`, `T007`, `T010`, `T016` |
+| `FR-014` | `T001`, `T002`, `T003b` → `T004`, `T005`, `T006`, `T007`, `T010`, `T016` |
 | `FR-015` | `T021` → `T022`, `T023` |
 | `FR-016` | `T011`, `T024` → `T013`, `T020`, `T026` |
-| `FR-017` | `T002`, `T003`, `T024` → `T005`, `T007`, `T008`, `T009`, `T010`, `T025` |
+| `FR-017` | `T002`, `T003a`, `T003b`, `T024` → `T005`, `T007`, `T008`, `T009`, `T010`, `T025` |
 | `SC-001` | **Test**: `T014` → **Impl**: `T017` |
 | `SC-002` | **Test**: `T014`, `T015` → **Impl**: `T017` |
 | `SC-003` | **Test**: `T014` → **Impl**: `T017` |
-| `SC-004` | **Test**: `T001`, `T003` → **Impl**: `T010` |
+| `SC-004` | **Test**: `T001`, `T003b` → **Impl**: `T010` |
 | `SC-005` | **Test**: `T011`, `T024` → **Impl**: `T013`, `T026` |
 
 ## High-Risk Tasks Requiring Manual Review

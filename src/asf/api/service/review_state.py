@@ -12,6 +12,7 @@ from typing import Any
 
 from asf.agents._shared.security import redact_text
 from asf.approval.mode import approval_overrides_from_context, resolve_approval_mode
+from asf.orchestrator.ci_escalation import CI_ESCALATED_STAGE
 from asf.orchestrator.code_loop import TEST_ESCALATED_STAGE
 from asf.orchestrator.execution import WorkflowExecution
 from asf.workflow.definition import WorkflowStepDef
@@ -214,6 +215,8 @@ def _finalise_actions(
         waiting["suggestedActions"] = ["resume", "approve", "cancel"]
     if run.state.stage == TEST_ESCALATED_STAGE:
         _test_stop_waiting(run, waiting)
+    if run.state.stage == CI_ESCALATED_STAGE:
+        waiting["budget"] = None
 
 
 def _test_stop_waiting(run: WorkflowExecution, waiting: dict[str, Any]) -> None:

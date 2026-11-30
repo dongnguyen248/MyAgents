@@ -14,6 +14,7 @@ from asf.contracts.models import ActivityEvent, AgentRequest, AgentResult, Platf
 from asf.orchestrator.ai_review import ai_stage, dispatch_claimed
 from asf.orchestrator.ai_review_apply import apply_review_result
 from asf.orchestrator.budget import RunBudget, budget_exceeded_message
+from asf.orchestrator.ci_escalation import apply_non_success, ci_escalation_graph
 from asf.orchestrator.code_loop import (
     ESCALATED_STAGE,
     FIX_STAGE,
@@ -88,7 +89,7 @@ class Orchestrator:
             if any(len(step.produces) != 1 for step in definition.steps if step.requires_approval):
                 raise ValueError("Approval steps must produce exactly one artifact type")
         self._definition = definition.model_copy(deep=True)
-        self._graph = build_graph(self._definition)
+        self._graph = ci_escalation_graph(build_graph(self._definition), self._definition)
         self._code_loop = code_loop.model_copy(deep=True) if code_loop else None
         self._budget = budget.model_copy(deep=True) if budget else None
         if self._code_loop is not None:
@@ -645,13 +646,7 @@ class Orchestrator:
             run.state = apply(self._graph, run.state, Trigger.CANCEL)
             return
         if result.status != "SUCCESS" or result.errors:
-            if self._retry(run, step, result):
-                return
-            if result.errors:
-                run.errors.extend(error.model_copy(deep=True) for error in result.errors)
-                run.state = apply(self._graph, run.state, Trigger.FAIL)
-            else:
-                self._fail(run, "AGENT_EXECUTION_FAILED", "Agent did not succeed", "AGENT")
+            apply_non_success(self, run, step, result)
             return
         if step.timeout is not None and result.metrics.duration_seconds > step.timeout:
             self._fail(run, "WORKFLOW_STEP_TIMEOUT", "Step exceeded configured timeout", "WORKFLOW")

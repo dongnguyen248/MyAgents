@@ -1,0 +1,86 @@
+"""CI_ESCALATED state-machine wiring and PIPELINE_UNKNOWN escalation."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from asf.contracts.models import AgentResult
+from asf.orchestrator.execution import WorkflowExecution
+from asf.state_machine import StageGraph, StageInfo, StageKind, Trigger, apply
+from asf.state_machine.graph import Edge
+from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
+
+if TYPE_CHECKING:
+    from asf.orchestrator.engine import Orchestrator
+
+CI_ESCALATED_STAGE = "CI_ESCALATED"
+_CI_ACTION = "run-pipeline"
+_CI_UNKNOWN_CODE = "PIPELINE_UNKNOWN"
+_CI_ESCALATED_MESSAGE = "Waiting for operator: CI pipeline result is unknown (cancelled or skipped)"
+
+
+def ci_escalation_graph(graph: StageGraph, definition: WorkflowDefinition) -> StageGraph:
+    """Attach CI_ESCALATED stage and transitions when a CI step exists."""
+    ci_step = next((step for step in definition.steps if step.action == _CI_ACTION), None)
+    if ci_step is None:
+        return graph
+    if any(stage.name == CI_ESCALATED_STAGE for stage in graph.stages):
+        raise ValueError("Workflow stages collide with CI escalation stage")
+    stages = (*graph.stages, StageInfo(CI_ESCALATED_STAGE, StageKind.ESCALATED, ci_step.id))
+    edges = (
+        *graph.edges,
+        Edge(ci_step.stage, Trigger.ESCALATE, CI_ESCALATED_STAGE),
+        Edge(CI_ESCALATED_STAGE, Trigger.RESUME, ci_step.stage),
+        Edge(CI_ESCALATED_STAGE, Trigger.CANCEL, "CANCELLED"),
+        Edge(CI_ESCALATED_STAGE, Trigger.FAIL, "FAILED"),
+    )
+    return StageGraph(stages, edges, graph.max_revisions)
+
+
+def is_pipeline_unknown(step: WorkflowStepDef, result: AgentResult) -> bool:
+    """Return True when the CI step failed with PIPELINE_UNKNOWN."""
+    if step.action != _CI_ACTION:
+        return False
+    return any(error.code == _CI_UNKNOWN_CODE for error in result.errors)
+
+
+def escalate_ci(engine: Orchestrator, run: WorkflowExecution) -> None:
+    """Park the run at CI_ESCALATED and emit WORKFLOW_ESCALATED."""
+    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    engine._event(
+        run,
+        "WORKFLOW_ESCALATED",
+        _CI_ESCALATED_MESSAGE,
+        metadata={"reason": _CI_UNKNOWN_CODE},
+    )
+
+
+def maybe_escalate_ci(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    step: WorkflowStepDef,
+    result: AgentResult,
+) -> bool:
+    """Escalate to CI_ESCALATED when the CI step reports PIPELINE_UNKNOWN."""
+    if not is_pipeline_unknown(step, result):
+        return False
+    escalate_ci(engine, run)
+    return True
+
+
+def apply_non_success(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    step: WorkflowStepDef,
+    result: AgentResult,
+) -> None:
+    """Route non-success step results through CI escalation, retry, or failure."""
+    if maybe_escalate_ci(engine, run, step, result):
+        return
+    if engine._retry(run, step, result):
+        return
+    if result.errors:
+        run.errors.extend(error.model_copy(deep=True) for error in result.errors)
+        run.state = apply(engine._graph, run.state, Trigger.FAIL)
+        return
+    engine._fail(run, "AGENT_EXECUTION_FAILED", "Agent did not succeed", "AGENT")
