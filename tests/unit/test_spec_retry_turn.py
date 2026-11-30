@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from asf.agents.spec.agent import _build_retry_messages, _retry_note
-from asf.contracts.models import ModelMessage
+from asf.agents.spec.agent import _build_retry_messages, _log_retry_shape, _retry_note
+from asf.contracts.models import AgentRequest, ModelMessage
 
 FIRST_TURN = [
     ModelMessage(role="system", content="You are a senior business analyst."),
@@ -31,6 +31,26 @@ def test_the_retry_names_every_missing_heading_and_forbids_conversation() -> Non
         assert heading in note
     assert "Never ask questions" in note
     assert note.startswith("Yes")
+
+
+def test_the_retry_size_is_logged_so_a_stale_reply_is_visible(caplog) -> None:
+    retry = _build_retry_messages(FIRST_TURN, ["## Open questions"], "Shall I draft it?")
+
+    request = AgentRequest(
+        agent_id="agent-spec",
+        request_id="req-42",
+        task_id="t-1",
+        project_id="p-1",
+        workflow_id="w-1",
+        input={"requirement": "x"},
+    )
+
+    with caplog.at_level("INFO", logger="asf.agents.spec.agent"):
+        _log_retry_shape(request, FIRST_TURN, retry)
+
+    assert "4 messages" in caplog.text
+    assert "first attempt 2" in caplog.text
+    assert "conversation=agent-spec:req-42" in caplog.text
 
 
 def test_the_first_turn_is_not_mutated() -> None:
