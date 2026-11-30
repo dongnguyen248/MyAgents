@@ -55,6 +55,7 @@ from asf.api.map_routes import register_map_routes
 from asf.api.model_settings import ModelSettings, SettingsRoutingGateway
 from asf.api.project_rule_resolution import project_rules_text
 from asf.api.project_skills import resolve_project_skills
+from asf.api.retention_loop import start_service_retention_loop
 from asf.api.rule_catalogue import resolve_agent_rules, rule_root
 from asf.api.service import FactoryService
 from asf.api.service.agent_skill_queries import agent_skill_snapshot
@@ -921,14 +922,12 @@ def build_demo(
 
     try:
         workspace.sweep_orphans(_stage_of)
-    except Exception:
-        logger.exception("Worktree orphan sweep failed at startup")
-    try:
         for swept in workspace.sweep_journals(_stage_of):
             if store.get_execution(swept.run_id) is not None:
                 record_journal_outcome(swept)
     except Exception:
-        logger.exception("Journal orphan sweep failed at startup")
+        logger.exception("Startup orphan sweep failed")
+    start_service_retention_loop(worktrees, service, store)
     return service, engine, store
 
 

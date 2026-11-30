@@ -89,6 +89,16 @@ def record_pushed_commit(
         run.pushed_at = now
 
 
+def stamp_finished_at(graph: Any, run: WorkflowExecution, now: datetime) -> None:
+    """Record finished_at on terminal stages and clear it on non-terminal stages."""
+    kind = kind_of(graph, run.state.stage)
+    if kind in (StageKind.COMPLETED, StageKind.FAILED, StageKind.CANCELLED):
+        if run.finished_at is None:
+            run.finished_at = now
+    else:
+        run.finished_at = None
+
+
 def run_traceability_fields(run: WorkflowExecution) -> dict[str, Any]:
     """Return branch/commit/CR/excludedFiles fields for workflow API views."""
     cr_url = run.change_request.get("url") if isinstance(run.change_request, dict) else None

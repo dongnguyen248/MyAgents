@@ -5,8 +5,11 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 _MAX_BRANCH_LEN = 120
 _NON_SLUG = re.compile(r"[^a-z0-9-]+")
@@ -89,6 +92,76 @@ def stage_changeset_paths(worktree: Path, paths: Sequence[str]) -> list[str]:
         ):
             _run_git_rc(worktree, "add", "--", rel)
     return excluded
+
+
+_TERMINAL_STAGES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+@dataclass(frozen=True)
+class RetentionPolicy:
+    """Configuration for expired worktree/branch sweeps."""
+
+    now: datetime | None = None
+    retention_days_of: Callable[[str], int] | None = None
+
+
+def is_retention_protected(execution: Any) -> bool:
+    """True when a run's worktree/branch must never be pruned."""
+    stage = execution.state.stage
+    if stage == "CI_ESCALATED" or stage not in _TERMINAL_STAGES:
+        return True
+    cr = getattr(execution, "change_request", None)
+    return isinstance(cr, dict) and cr.get("state") == "open"
+
+
+def _is_expired(execution: Any, now: datetime, retention_days: int) -> bool:
+    if is_retention_protected(execution):
+        return False
+    finished = getattr(execution, "finished_at", None) or execution.updated_at
+    return (now - finished) >= timedelta(days=retention_days)
+
+
+def _candidate_run_dirs(base: Path) -> list[Path]:
+    return [p for p in sorted(base.iterdir()) if p.is_dir() and _RUN_ID_RE.match(p.name)]
+
+
+def _sweep_project(
+    workspace: Any,
+    project_entry: tuple[str, Path],
+    execution_of: Callable[[str], Any],
+    cfg: RetentionPolicy,
+) -> list[str]:
+    project_id, project_root = project_entry
+    base = workspace._root / project_id
+    if not base.is_dir() or not workspace.is_git_repo(project_root):
+        return []
+    now = cfg.now or datetime.now(UTC)
+    days = cfg.retention_days_of(project_id) if cfg.retention_days_of else 7
+    removed: list[str] = []
+    for child in _candidate_run_dirs(base):
+        execution = execution_of(child.name)
+        if (
+            execution is not None
+            and _is_expired(execution, now, days)
+            and workspace.remove(project_root, project_id, child.name)
+        ):
+            removed.append(f"{project_id}/{child.name}")
+    return removed
+
+
+def sweep_expired(
+    workspace: Any,
+    projects: Mapping[str, Path],
+    execution_of: Callable[[str], Any],
+    policy: RetentionPolicy | None = None,
+) -> list[str]:
+    """Remove worktrees and branches whose retention window has expired."""
+    cfg = policy or RetentionPolicy()
+    removed: list[str] = []
+    for entry in projects.items():
+        removed.extend(_sweep_project(workspace, entry, execution_of, cfg))
+    return removed
 
 
 def commit_changeset_paths(worktree: Path, message: str, paths: Sequence[str]) -> list[str]:

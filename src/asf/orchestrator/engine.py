@@ -15,7 +15,7 @@ from asf.orchestrator.ai_review import ai_stage, dispatch_claimed
 from asf.orchestrator.ai_review_apply import apply_review_result
 from asf.orchestrator.budget import RunBudget, budget_exceeded_message
 from asf.orchestrator.ci_escalation import apply_non_success, ci_escalation_graph
-from asf.orchestrator.ci_push_state import ci_push_metadata, record_pushed_commit
+from asf.orchestrator.ci_push_state import ci_push_metadata, record_pushed_commit, stamp_finished_at
 from asf.orchestrator.code_loop import (
     ESCALATED_STAGE,
     FIX_STAGE,
@@ -150,6 +150,7 @@ class Orchestrator:
                         else "WORKFLOW_STAGE_CHANGED",
                         "Workflow stage changed",
                     )
+                stamp_finished_at(self._graph, run, self._now())
                 run.touch(self._now())
                 if self._store:
                     self._store.save_execution(run)
