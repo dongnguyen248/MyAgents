@@ -21,15 +21,30 @@ _HEX_40 = re.compile(r"^[0-9a-f]{40}$")
 
 
 def ci_push_metadata(run: WorkflowExecution, step: WorkflowStepDef, attempt: int) -> dict[str, Any]:
-    """Return request metadata including lastPushedCommitSha and pushedAt for CI."""
+    """Return request metadata including branchName, SHA, and pushedAt for CI."""
     meta: dict[str, Any] = {"attempt": attempt, "runId": run.id, "stepId": step.id}
     if step.action != _CI_ACTION:
         return meta
+    if run.branch_name is not None:
+        meta["branchName"] = run.branch_name
+    if run.base_commit_sha is not None:
+        meta["baseCommitSha"] = run.base_commit_sha
+    if run.pushed_commits:
+        meta["pushedCommits"] = list(run.pushed_commits)
     if run.last_pushed_commit_sha is not None:
         meta["lastPushedCommitSha"] = run.last_pushed_commit_sha
     if run.pushed_at is not None:
         meta["pushedAt"] = run.pushed_at.isoformat()
     return meta
+
+
+def _record_base_and_cr(run: WorkflowExecution, output: dict[str, Any]) -> None:
+    base_sha = output.get("baseCommitSha")
+    if isinstance(base_sha, str) and _HEX_40.fullmatch(base_sha) and run.base_commit_sha is None:
+        run.base_commit_sha = base_sha
+    cr = output.get("changeRequest")
+    if isinstance(cr, dict):
+        run.change_request = dict(cr)
 
 
 def record_pushed_commit(
@@ -38,15 +53,29 @@ def record_pushed_commit(
     result: AgentResult,
     now: datetime,
 ) -> None:
-    """Record valid 40-hex commit SHA from run-pipeline output on SUCCESS or FAILED."""
+    """Record valid 40-hex commit SHA and CR metadata from run-pipeline output."""
     if step.action != _CI_ACTION or not isinstance(result.output, dict):
         return
+    _record_base_and_cr(run, result.output)
     commit = result.output.get("commit")
     if not isinstance(commit, str) or not _HEX_40.fullmatch(commit):
         return
+    if commit not in run.pushed_commits:
+        run.pushed_commits.append(commit)
     if commit != run.last_pushed_commit_sha:
         run.last_pushed_commit_sha = commit
         run.pushed_at = now
+
+
+def run_traceability_fields(run: WorkflowExecution) -> dict[str, Any]:
+    """Return branch/commit/CR/excludedFiles fields for workflow API views."""
+    cr_url = run.change_request.get("url") if isinstance(run.change_request, dict) else None
+    return {
+        "branchName": run.branch_name,
+        "lastPushedCommitSha": run.last_pushed_commit_sha,
+        "changeRequestUrl": cr_url if isinstance(cr_url, str) else None,
+        "excludedFiles": list(run.excluded_files),
+    }
 
 
 def fail_preflight(

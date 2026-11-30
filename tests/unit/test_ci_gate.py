@@ -47,7 +47,7 @@ class _FakeProvider:
         self.open_calls = 0
         self.head_calls = 0
         self.pipeline_calls: list[tuple[str, str | None]] = []
-        self.remote_head: str | None = SHA1
+        self.remote_head: str | None = None
         self.push_sha = SHA1
         self.pipeline: PipelineRef | None = PipelineRef("9", "PASS", "https://ci/9")
         self.open_error: HostingError | None = None
@@ -58,6 +58,7 @@ class _FakeProvider:
 
     def push_changeset(self, *, branch: str, base_branch: str, changes: Any, message: str) -> Any:
         self.push_calls += 1
+        self.remote_head = self.push_sha
         return PushResult(branch=branch, commit_sha=self.push_sha)
 
     def remote_branch_head(self, *, branch: str) -> str | None:
@@ -198,7 +199,7 @@ def test_retry_after_pipeline_running_or_open_error_does_not_repush(
     )
     assert r2.status == "SUCCESS"
     assert provider.push_calls == 1
-    assert provider.head_calls == 1
+    assert provider.head_calls == 4
     assert provider.pipeline_calls[-1] == ("asf/task-1", SHA1)
 
 

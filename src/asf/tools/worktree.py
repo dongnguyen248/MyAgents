@@ -46,6 +46,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from asf.tools.ports import SandboxError
+from asf.tools.worktree_retention import worktree_branch_name
 
 __all__ = ["GitWorktreeWorkspace", "WorktreeError", "validate_run_id"]
 
@@ -122,6 +123,7 @@ class GitWorktreeWorkspace:
         cleanup_completed: bool = False,
     ) -> None:
         self._root = Path(worktrees_root)
+        self._run_branches: dict[str, str] = {}
         self._cleanup_completed = cleanup_completed
         self._ensure_lock = threading.Lock()
         self._git_cache: dict[Path, bool] = {}
@@ -171,7 +173,7 @@ class GitWorktreeWorkspace:
         if (path / ".git").exists():
             return path
         ref = _validate_ref(ref or "HEAD")
-        branch = f"asf/{run_id}"
+        branch = self._run_branches.get(run_id, f"asf/{run_id}")
         with self._ensure_lock:
             if (path / ".git").exists():
                 return path
@@ -225,6 +227,7 @@ class GitWorktreeWorkspace:
     def remove(self, project_root: Path, project_id: str, run_id: str) -> bool:
         """Removes the run's worktree and its branch. Idempotent."""
         path = self.worktree_path(project_id, run_id)
+        branch = worktree_branch_name(path, run_id)
         removed = False
         if path.exists():
             try:
@@ -234,7 +237,6 @@ class GitWorktreeWorkspace:
                 with contextlib.suppress(WorktreeError):
                     run_git(project_root, "worktree", "prune")
             removed = True
-        branch = f"asf/{run_id}"
         if run_git(project_root, "branch", "--list", branch).strip():
             run_git(project_root, "branch", "-D", branch)
             removed = True

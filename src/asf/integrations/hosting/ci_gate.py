@@ -145,16 +145,40 @@ def evaluate_pipeline_gate(
     return _success_result(request, now, now, output)
 
 
-def _check_recorded_sha(
+def _check_base_divergence(
     provider: HostingProvider,
     request: AgentRequest,
-    branch: str,
-    recorded: str,
-) -> str | AgentResult | None:
-    head = provider.remote_branch_head(branch=branch)
-    if head == recorded:
-        return recorded
-    return None
+    base_branch: str,
+    now: datetime,
+) -> tuple[str | None, AgentResult | None]:
+    base_head = provider.remote_branch_head(branch=base_branch)
+    recorded_base = request.metadata.get("baseCommitSha")
+    if isinstance(recorded_base, str) and recorded_base and base_head != recorded_base:
+        spec = _FailureSpec(
+            code="VALIDATION_FAILED",
+            message=f"Remote base branch {base_branch} diverged while run was in progress",
+            details={"expectedBaseSha": recorded_base, "actualBaseSha": base_head},
+        )
+        return None, _fail_result(request, now, now, spec)
+    return base_head, None
+
+
+def _push_new_commit(
+    provider: HostingProvider,
+    request: AgentRequest,
+    push_args: Mapping[str, Any],
+    now: datetime,
+) -> str | AgentResult:
+    push = provider.push_changeset(
+        branch=str(push_args["branch"]),
+        base_branch=str(push_args["base_branch"]),
+        changes=push_args["changes"],
+        message=str(push_args["message"]),
+    )
+    if _HEX_40.fullmatch(push.commit_sha):
+        return push.commit_sha
+    spec = _FailureSpec("VALIDATION_FAILED", "Hosting provider returned an invalid commit SHA")
+    return _fail_result(request, now, now, spec)
 
 
 def _resolve_commit_sha(
@@ -165,8 +189,8 @@ def _resolve_commit_sha(
 ) -> str | AgentResult:
     branch = str(push_args["branch"])
     recorded = request.metadata.get("lastPushedCommitSha")
+    head = provider.remote_branch_head(branch=branch)
     if isinstance(recorded, str) and recorded:
-        head = provider.remote_branch_head(branch=branch)
         if head != recorded:
             spec = _FailureSpec(
                 code="VALIDATION_FAILED",
@@ -175,16 +199,16 @@ def _resolve_commit_sha(
             )
             return _fail_result(request, now, now, spec)
         return recorded
-    push = provider.push_changeset(
-        branch=branch,
-        base_branch=str(push_args["base_branch"]),
-        changes=push_args["changes"],
-        message=str(push_args["message"]),
-    )
-    if _HEX_40.fullmatch(push.commit_sha):
-        return push.commit_sha
-    spec = _FailureSpec("VALIDATION_FAILED", "Hosting provider returned an invalid commit SHA")
-    return _fail_result(request, now, now, spec)
+    raw_pushed = request.metadata.get("pushedCommits")
+    pushed_set = set(raw_pushed) if isinstance(raw_pushed, list) else set()
+    if head is not None and head not in pushed_set:
+        spec = _FailureSpec(
+            code="VALIDATION_FAILED",
+            message=f"Remote branch {branch} already exists from an unrelated source",
+            details={"remoteHead": head},
+        )
+        return _fail_result(request, now, now, spec)
+    return _push_new_commit(provider, request, push_args, now)
 
 
 def _hosting_error_result(
@@ -204,6 +228,45 @@ def _hosting_error_result(
     return _fail_result(request, started, now, spec)
 
 
+def _open_cr(
+    provider: HostingProvider, push_args: Mapping[str, Any], output: dict[str, Any]
+) -> None:
+    cr = provider.open_change_request(
+        branch=str(push_args["branch"]),
+        base_branch=str(push_args["base_branch"]),
+        title=str(push_args["title"]),
+        description=str(push_args["description"]),
+    )
+    output["changeRequest"] = {"id": cr.id, "url": cr.url, "state": cr.state}
+
+
+def _run_provider_cycle(
+    provider: HostingProvider,
+    request: AgentRequest,
+    push_args: Mapping[str, Any],
+    clock: Callable[[], datetime],
+) -> tuple[PipelineRef | None, dict[str, Any]] | AgentResult:
+    started = clock()
+    branch = str(push_args["branch"])
+    output: dict[str, Any] = {"hosting": "configured", "branch": branch}
+    try:
+        base_head, base_err = _check_base_divergence(
+            provider, request, str(push_args["base_branch"]), started
+        )
+        if base_err is not None:
+            return base_err
+        if isinstance(base_head, str) and _HEX_40.fullmatch(base_head):
+            output["baseCommitSha"] = base_head
+        sha_or_fail = _resolve_commit_sha(provider, request, push_args, started)
+        if isinstance(sha_or_fail, AgentResult):
+            return sha_or_fail
+        output["commit"] = sha_or_fail
+        _open_cr(provider, push_args, output)
+        return provider.pipeline_status(branch=branch, commit_sha=sha_or_fail), output
+    except HostingError as error:
+        return _hosting_error_result(request, started, clock(), (error, output))
+
+
 def execute_run_pipeline(
     provider: HostingProvider,
     request: AgentRequest,
@@ -211,24 +274,10 @@ def execute_run_pipeline(
     clock: Callable[[], datetime],
 ) -> AgentResult:
     """Push (unless already pushed for this run), open CR, and check SHA-matched CI."""
-    started = clock()
-    branch = str(push_args["branch"])
-    output: dict[str, Any] = {"hosting": "configured", "branch": branch}
-    try:
-        sha_or_fail = _resolve_commit_sha(provider, request, push_args, clock())
-        if isinstance(sha_or_fail, AgentResult):
-            return sha_or_fail
-        output["commit"] = sha_or_fail
-        cr = provider.open_change_request(
-            branch=branch,
-            base_branch=str(push_args["base_branch"]),
-            title=str(push_args["title"]),
-            description=str(push_args["description"]),
-        )
-        output["changeRequest"] = {"id": cr.id, "url": cr.url, "state": cr.state}
-        pipeline = provider.pipeline_status(branch=branch, commit_sha=sha_or_fail)
-    except HostingError as error:
-        return _hosting_error_result(request, started, clock(), (error, output))
+    outcome = _run_provider_cycle(provider, request, push_args, clock)
+    if isinstance(outcome, AgentResult):
+        return outcome
+    pipeline, output = outcome
     url = redact_text(pipeline.url) if pipeline is not None else ""
     output["pipeline"] = (
         {"id": pipeline.id, "status": pipeline.status, "url": url} if pipeline else None

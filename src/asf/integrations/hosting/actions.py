@@ -84,7 +84,12 @@ def build_hosting_actions(
         if isinstance(parsed, AgentResult):
             return parsed
         changes, base_branch = parsed
-        branch = branch_for_task(request.task_id)
+        branch_meta = request.metadata.get("branchName")
+        branch = (
+            branch_meta
+            if isinstance(branch_meta, str) and branch_meta.strip()
+            else branch_for_task(request.task_id)
+        )
         title = _title(request)
         info = _change_request_info(
             request, branch, base_branch, profiles(request.project_id) or {}

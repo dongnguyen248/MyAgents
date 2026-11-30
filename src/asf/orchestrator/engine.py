@@ -39,6 +39,7 @@ from asf.state_machine.graph import build_graph
 from asf.state_machine.machine import InvalidTransition, RunState, allowed_triggers, apply
 from asf.state_machine.status import kind_of, run_status, task_status
 from asf.state_machine.triggers import StageKind, Trigger
+from asf.tools.worktree_retention import branch_for_run
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
@@ -210,8 +211,7 @@ class Orchestrator:
     ) -> WorkflowExecution:
         if not task_id.strip() or not project_id.strip():
             raise ValueError("task_id and project_id must be nonblank")
-        step_ids = {step.id for step in self._definition.steps}
-        if inputs is not None and set(inputs) - step_ids:
+        if inputs is not None and set(inputs) - {s.id for s in self._definition.steps}:
             raise ValueError("Inputs contain an unknown workflow step")
         if self._code_loop is not None and inputs is not None:
             steps = code_steps(self._definition)
@@ -235,6 +235,7 @@ class Orchestrator:
             settings=self._settings(),
             started_at=now,
             updated_at=now,
+            branch_name=branch_for_run(task_id, run_id),
         )
         self._event(run, "WORKFLOW_STARTED", "Workflow execution started")
         if self._store:
@@ -1069,6 +1070,7 @@ class Orchestrator:
             settings=self._settings(),
             started_at=now,
             updated_at=now,
+            branch_name=branch_for_run(source.task_id, new_run_id),
             task_order=list(source.task_order),
             item_index=source.item_index,
             item_results=deepcopy(source.item_results),
@@ -1076,8 +1078,7 @@ class Orchestrator:
             observations=deepcopy(source.observations),
             recovery_notes=[
                 *source.recovery_notes,
-                f"Resumed from failed run {source.id}: "
-                f"re-running the step that failed at stage {stage}",
+                f"Resumed from failed run {source.id}: re-running the step at {stage}",
                 *(
                     ["Fix budget reset by operator resume: FIX_STEP counter back to 0"]
                     if fix_budget_reset

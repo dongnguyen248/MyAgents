@@ -32,14 +32,17 @@ class FakeProvider:
         self.description: str | None = None
         self.calls: list[str] = []
 
+        self.pushed = False
+
     def push_changeset(self, *, branch, base_branch, changes, message):  # noqa: ANN001, ANN202
         self.calls.append(f"push:{branch}:{base_branch}")
         if self.push_error is not None:
             raise self.push_error
+        self.pushed = True
         return PushResult(branch=branch, commit_sha="a" * 40)
 
     def remote_branch_head(self, *, branch):  # noqa: ANN001, ANN202
-        return "a" * 40
+        return "a" * 40 if self.pushed and branch != "main" else None
 
     def open_change_request(self, *, branch, base_branch, title, description):  # noqa: ANN001, ANN202
         self.calls.append(f"open:{branch}")
@@ -150,6 +153,7 @@ def test_run_pipeline_running_waits_and_failed_fails(provider: FakeProvider):
     assert result.errors[0].retryable is True
 
     provider.pipeline = PipelineRef("9", "FAIL", "")
+    provider.pushed = False
     result = _actions()["run-pipeline"](_request("run-pipeline"))
     assert result.errors[0].code == "PIPELINE_FAILED"
     assert result.errors[0].retryable is False
