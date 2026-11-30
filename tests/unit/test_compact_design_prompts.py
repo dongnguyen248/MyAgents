@@ -381,19 +381,20 @@ def test_clean_retry_history():
         ModelMessage(role="user", content="User requirement"),
     ]
     missing = ["## Background / Goal", "## Acceptance criteria"]
-    retry_msgs = _build_retry_messages(initial_msgs, missing)
+    retry_msgs = _build_retry_messages(initial_msgs, missing, "Do you want me to draft it?")
 
-    # The first prompt is untouched and the rejected reply is not echoed
-    # back: the note is one new user turn, so a chat-UI bridge that keeps
-    # the thread sends only that turn and the model can answer it.
+    # The first prompt is untouched; the refusal comes back as the
+    # assistant turn so the model can answer its own question, and the
+    # note is one short user turn behind it.
     roles = [m.role for m in retry_msgs]
-    assert roles == ["system", "user", "user"]
+    assert roles == ["system", "user", "assistant", "user"]
     assert retry_msgs[0].content == "System instruction"
     assert retry_msgs[1].content == "User requirement"
+    assert retry_msgs[2].content == "Do you want me to draft it?"
     for heading in missing:
         assert heading in retry_msgs[-1].content
     assert "Never ask questions" in retry_msgs[-1].content
-    assert "conversation" in retry_msgs[-1].content
+    assert "draft it here and now" in retry_msgs[-1].content
 
 
 def test_runtime_pipeline_ts_and_python_tasks(tmp_path):

@@ -59,14 +59,21 @@ def _log_rejected(attempt: int, missing: list[str], content: str) -> None:
     )
 
 
+#: How much of the rejected reply is echoed back as the assistant turn.
+#: A chat-UI bridge repeats the prompt it was given, so the reply can be
+#: a whole conversation; the retry only needs enough of it to show the
+#: model what it said instead of the document.
+REJECTED_ECHO_CHARS: int = 1200
+
+
 def _retry_note(missing: list[str]) -> str:
     """The follow-up turn that asks for the document a second time."""
     headings = "\n".join(missing)
     return (
-        "Yes — write the specification now. The message above is the assignment, "
-        "not a conversation.\n"
-        "Reply with the document only and put each of these headings on its own line, "
-        f"exactly as written:\n{headings}\n"
+        "Yes — draft it here and now. That was the answer to your question, and "
+        "the assignment above is a document to write, not a conversation.\n"
+        "Reply with the specification only and put each of these headings on its own "
+        f"line, exactly as written:\n{headings}\n"
         "Start at the first line with the specification title. Never ask questions, "
         "never request clarification, never describe the prompt back."
     )
@@ -75,17 +82,26 @@ def _retry_note(missing: list[str]) -> str:
 def _build_retry_messages(
     messages: list[ModelMessage],
     missing: list[str],
+    rejected: str,
 ) -> list[ModelMessage]:
     """The conversation to send for the second attempt.
 
-    The first prompt stays exactly as it was and the note is appended as
-    a new user turn — the rejected reply is not echoed back. A chat-UI
-    bridge (muse2api) keeps the thread and sends only the text of a
-    prefix-extending request, so the assistant answers the question it
-    has just asked ("shall I draft it?") instead of being handed the whole
-    prompt again, which only made it ask the same thing twice.
+    The first prompt stays as it was; the rejected reply is echoed back
+    as the assistant turn and followed by one short user turn that
+    answers the question the model asked ("shall I draft that SPEC here
+    in chat?") instead of repeating the whole assignment.
+
+    Every route through the bridges ends somewhere useful: a chat UI that
+    keeps the thread strips the leading assistant turn and sends only the
+    answer (muse2api does exactly that), a plain chat-completions API
+    sees an ordinary repair turn, and a bridge that had to open a new
+    thread still shows the model its own refusal before the instruction.
     """
-    return [*messages, ModelMessage(role="user", content=_retry_note(missing))]
+    echo = rejected.strip()[:REJECTED_ECHO_CHARS]
+    turns = [ModelMessage(role="user", content=_retry_note(missing))]
+    if echo:
+        turns.insert(0, ModelMessage(role="assistant", content=echo))
+    return [*messages, *turns]
 
 
 def _merge_response(first: ModelResponse, second: ModelResponse) -> ModelResponse:
@@ -255,7 +271,7 @@ class SpecAgent(BaseAgent):
                 len(missing), len(self._template.required_sections), retrying=True
             ),
         )
-        retry_msgs = _build_retry_messages(messages, missing)
+        retry_msgs = _build_retry_messages(messages, missing, response.content)
         reply2, response2, missing2 = self._execute_turn(request, retry_msgs, repairs_attempted=1)
         if missing2:
             _log_rejected(2, missing2, response2.content)
