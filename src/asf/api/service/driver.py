@@ -137,17 +137,17 @@ class DriverMixin(QueueMixin):
             self._drive(run_id)
         finally:
             self._invalidate_runs_cache()
+            # A cancel requested just as the drive parked (e.g. the run
+            # reached an approval gate in the same moment) must not be lost
+            # with the drive, and a split part that just completed is what
+            # starts the next part. Both happen before the slot is released,
+            # so a waiter that saw this drive finish also sees what it set
+            # in motion.
+            self._apply_requested_cancel(run_id)
+            self._advance_split_chain(run_id)
             with self._drive_condition:
                 self._drive_active.discard(run_id)
                 self._drive_condition.notify_all()
-            # A cancel requested just as the drive parked (e.g. the run
-            # reached an approval gate in the same moment) must not be
-            # lost with the drive: nobody is dispatching now, so the
-            # cancellation can be applied directly.
-            self._apply_requested_cancel(run_id)
-            # If this run was a split part that just completed, its
-            # completion is what starts the next part.
-            self._advance_split_chain(run_id)
 
     def _adopt_orphans(self) -> None:
         """Re-drive runs that should be moving but nobody is driving.
