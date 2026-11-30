@@ -48,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 PREVIEW_LIMIT: int = 500
 
+#: The agent id the gateway sends as the conversation key (``user``).
+AGENT_ID: str = "agent-spec"
+
 
 def _log_rejected(attempt: int, missing: list[str], content: str) -> None:
     preview = redact_text(content[:PREVIEW_LIMIT])
@@ -102,6 +105,30 @@ def _build_retry_messages(
     if echo:
         turns.insert(0, ModelMessage(role="assistant", content=echo))
     return [*messages, *turns]
+
+
+def _log_retry_shape(
+    request: AgentRequest, first: list[ModelMessage], retry: list[ModelMessage]
+) -> None:
+    """Say what the second attempt actually sends.
+
+    Two identical replies are the signature of a bridge that never showed
+    the model the second prompt, so the sizes are logged next to the
+    rejection: a retry that is bigger than the first prompt and carries
+    more messages did leave this process, and the reply that came back
+    unchanged was produced elsewhere.
+    """
+    first_chars = sum(len(message.content) for message in first)
+    retry_chars = sum(len(message.content) for message in retry)
+    logger.info(
+        "Spec retry prompt: %d messages / %d chars (first attempt %d / %d), conversation=%s:%s",
+        len(retry),
+        retry_chars,
+        len(first),
+        first_chars,
+        AGENT_ID,
+        request.request_id,
+    )
 
 
 def _merge_response(first: ModelResponse, second: ModelResponse) -> ModelResponse:
@@ -272,6 +299,7 @@ class SpecAgent(BaseAgent):
             ),
         )
         retry_msgs = _build_retry_messages(messages, missing, response.content)
+        _log_retry_shape(request, messages, retry_msgs)
         reply2, response2, missing2 = self._execute_turn(request, retry_msgs, repairs_attempted=1)
         if missing2:
             _log_rejected(2, missing2, response2.content)
