@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -24,6 +23,7 @@ from asf.api.service import (
     _TERMINAL_STAGES,
     logger,
 )
+from asf.api.service.queue import QueueMixin
 from asf.api.service.review_state import is_human_wait
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
@@ -66,7 +66,7 @@ def _adoptable(
     return status in ("RUNNING", "AI_REVIEWING")
 
 
-class DriverMixin:
+class DriverMixin(QueueMixin):
     # ------------------------------------------------------------------
     # run control
     # ------------------------------------------------------------------
@@ -91,8 +91,6 @@ class DriverMixin:
     _max_concurrent_runs: int
     _drive_condition: threading.Condition
     _drive_active: set[str]
-    _drive_queue: deque[str]
-    _drive_workers: list[threading.Thread]
     _drive_stopped: bool
     _driver_info: dict[str, dict[str, Any]]
     _adopt_attempts: dict[str, int]
@@ -105,16 +103,6 @@ class DriverMixin:
     _workflow_status: Callable[[WorkflowExecution], str]
     _step_for_stage: Callable[[WorkflowExecution, str], WorkflowStepDef | None]
     get_workflow: Callable[[str], dict[str, Any] | None]
-
-    def _drive_in_background(self, run_id: str) -> None:
-        """Queue a drive for a run (coalesced per run, pool-bounded)."""
-        with self._drive_condition:
-            if run_id in self._drive_active or self._drive_stopped:
-                return
-            self._drive_active.add(run_id)
-            self._drive_queue.append(run_id)
-            self._ensure_drive_workers_locked()
-            self._drive_condition.notify_all()
 
     def _ensure_drive_workers_locked(self) -> None:
         while len(self._drive_workers) < self._max_concurrent_runs:
@@ -131,11 +119,9 @@ class DriverMixin:
     def _drive_pool_loop(self) -> None:
         while True:
             with self._drive_condition:
-                while not self._drive_queue and not self._drive_stopped:
-                    self._drive_condition.wait()
-                if not self._drive_queue:
-                    return  # stopped and drained
-                run_id = self._drive_queue.popleft()
+                run_id = self._claim_locked()
+                if run_id is None:
+                    return  # stopped
             try:
                 self._drive_worker(run_id)
             except Exception:
@@ -151,17 +137,17 @@ class DriverMixin:
             self._drive(run_id)
         finally:
             self._invalidate_runs_cache()
+            # A cancel requested just as the drive parked (e.g. the run
+            # reached an approval gate in the same moment) must not be lost
+            # with the drive, and a split part that just completed is what
+            # starts the next part. Both happen before the slot is released,
+            # so a waiter that saw this drive finish also sees what it set
+            # in motion.
+            self._apply_requested_cancel(run_id)
+            self._advance_split_chain(run_id)
             with self._drive_condition:
                 self._drive_active.discard(run_id)
                 self._drive_condition.notify_all()
-            # A cancel requested just as the drive parked (e.g. the run
-            # reached an approval gate in the same moment) must not be
-            # lost with the drive: nobody is dispatching now, so the
-            # cancellation can be applied directly.
-            self._apply_requested_cancel(run_id)
-            # If this run was a split part that just completed, its
-            # completion is what starts the next part.
-            self._advance_split_chain(run_id)
 
     def _adopt_orphans(self) -> None:
         """Re-drive runs that should be moving but nobody is driving.
@@ -202,7 +188,12 @@ class DriverMixin:
             self._drive_in_background(run_id)
 
     def _wait_for_drive(self, run_id: str, timeout: float | None = None) -> None:
-        """Wait until no drive for ``run_id`` is queued or running."""
+        """Wait until no drive is executing ``run_id``.
+
+        A run still waiting in the admission queue is not executing, so
+        this returns at once: a manual tick then takes the run over (see
+        ``tick_run``), which is what an operator asking for a tick means.
+        """
         with self._drive_condition:
             self._drive_condition.wait_for(
                 lambda: run_id not in self._drive_active,
@@ -213,7 +204,7 @@ class DriverMixin:
         """Block until every queued/running drive finishes."""
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._drive_condition:
-            while self._drive_active:
+            while self._drive_active or self._queue:
                 remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
                 if remaining is not None and remaining <= 0:
                     return

@@ -354,6 +354,7 @@ class _BlockFirstGateway:
 
 
 def test_cancel_a_run_still_queued_in_the_pool():
+    """A queued run has done nothing yet, so its cancel is immediate."""
     gateway = _BlockFirstGateway(RoutingGateway())
     service = FactoryService(
         build_engine(gateway),
@@ -375,11 +376,12 @@ def test_cancel_a_run_still_queued_in_the_pool():
             "proj-1",
             inputs={"spec": {"requirement": "Build a calculator"}},
         )
-        # B's drive is queued behind A's. Cancelling now records a
-        # cooperative request (B is "driving" — queued counts).
+        # B waits in the admission queue behind A and has dispatched
+        # nothing, so cancelling applies at once — there is no in-flight
+        # work to unwind and no cooperative request to record.
         view = service.cancel_run(run_b.id)
-        assert view is not None and view["status"] != "CANCELLED"
-        assert run_b.id in service._cancel_requested
+        assert view is not None and view["status"] == "CANCELLED"
+        assert run_b.id not in service._cancel_requested
 
         gateway.release.set()
         service.wait_for_drives(timeout=60)

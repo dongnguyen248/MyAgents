@@ -4,6 +4,7 @@ import { agentConfigs, agents, makeAgentConfig, makeCustomAgent, runsFor } from 
 import { approvals as approvalSeed } from '../../mocks/approvals';
 import { metricsOverview } from '../../mocks/metrics';
 import { projects } from '../../mocks/projects';
+import { MockRunQueue } from '../../mocks/runQueue';
 import { agentProfileSeed, llmProfiles, MODELS_BY_PROVIDER } from '../../mocks/llmProfiles';
 import { skills } from '../../mocks/skills';
 import { tasks } from '../../mocks/tasks';
@@ -13,7 +14,7 @@ import type { Agent } from '../../types/agent';
 import type { LlmProfile, LlmProfileInput } from '../../types/llm';
 import type { Approval, ApprovalStatus } from '../../types/approval';
 import type { Project, ProjectProfileInput } from '../../types/project';
-import type { Task } from '../../types/task';
+import type { StartRunInput, Task } from '../../types/task';
 import type { RunDiagnostics, StepState, Workflow, WorkflowCurrentActivity, WorkflowStep, WorkflowStepId, WorkflowWaiting } from '../../types/workflow';
 import type { FactoryApi } from './contract';
 
@@ -214,6 +215,34 @@ const keyHintFor = (key: string): string =>
   key.length >= 4 ? `\u2026${key.slice(-4)}` : '';
 const taskStore: Task[] = structuredClone(tasks);
 const workflowStore: Workflow[] = structuredClone(workflows);
+
+/** Admission queue: two drive at once, the rest wait their turn. */
+const runQueue = new MockRunQueue({
+  runs: () => workflowStore,
+  findRun: (runId) => workflowStore.find((w) => w.id === runId),
+  setTaskStatus: (taskId, status) => {
+    const task = taskStore.find((t) => t.id === taskId);
+    if (task) {
+      task.status = status;
+      task.updatedAt = new Date().toISOString();
+    }
+  },
+});
+
+/** The task record a new run registers. */
+function newMockTask(input: StartRunInput, now: string): Task {
+  return {
+    id: input.taskId,
+    title: input.title || input.taskId,
+    projectId: input.projectId,
+    workflowType: input.workflowType ?? 'feature-development',
+    status: 'NEW',
+    priority: input.priority ?? 'MEDIUM',
+    createdAt: now,
+    updatedAt: now,
+    revisions: 0,
+  };
+}
 
 /** Mock parity for the backend's current-run selection on task views. */
 function currentRunIdFor(taskId: string): string | undefined {
@@ -427,17 +456,7 @@ export const mockApi: FactoryApi = {
       return Promise.reject(new Error(`Project '${input.projectId}' not found`));
     }
     const now = new Date().toISOString();
-    const task: Task = {
-      id: input.taskId,
-      title: input.title || input.taskId,
-      projectId: input.projectId,
-      workflowType: input.workflowType ?? 'feature-development',
-      status: 'NEW',
-      priority: input.priority ?? 'MEDIUM',
-      createdAt: now,
-      updatedAt: now,
-      revisions: 0,
-    };
+    const task = newMockTask(input, now);
     taskStore.unshift(task);
     const workflow: Workflow = {
       id: `wf-${input.taskId.toLowerCase()}`,
@@ -452,13 +471,24 @@ export const mockApi: FactoryApi = {
       updatedAt: now,
     };
     workflowStore.unshift(workflow);
+    runQueue.admit(workflow);
     return delay(workflow);
   },
 
-  listWorkflows: () => delay(workflowStore.map(withLiveActivity)),
+  startRunsBulk: async (inputs) => {
+    const runs: Workflow[] = [];
+    for (const input of inputs) {
+      runs.push(await mockApi.startRun(input));
+    }
+    return delay({ runs, queue: runQueue.snapshot() });
+  },
+
+  getQueue: () => delay(runQueue.snapshot()),
+
+  listWorkflows: () => delay(workflowStore.map((w) => runQueue.decorate(withLiveActivity(w)))),
   getWorkflow: (id) => {
     const workflow = workflowStore.find((w) => w.id === id) ?? workflowByTask(id);
-    return delay(workflow && withLiveActivity(workflow));
+    return delay(workflow && runQueue.decorate(withLiveActivity(workflow)));
   },
 
   getRunDiagnostics: (runId) => {
@@ -521,6 +551,7 @@ export const mockApi: FactoryApi = {
     if (!workflow) {
       return Promise.reject(new Error(`Run '${runId}' not found`));
     }
+    runQueue.promote(workflow);
     // Mock advance: complete the active step, activate the next one.
     const active = workflow.steps.findIndex((s) => s.state === 'active');
     if (active >= 0) {
@@ -537,7 +568,10 @@ export const mockApi: FactoryApi = {
       if (next) {
         next.state = 'active';
       }
-      else {workflow.status = 'COMPLETED';}
+      else {
+        workflow.status = 'COMPLETED';
+        runQueue.drop(runId);
+      }
       workflow.updatedAt = new Date().toISOString();
       const task = taskStore.find((t) => t.id === workflow.taskId);
       if (task) {
@@ -624,6 +658,7 @@ export const mockApi: FactoryApi = {
       task.status = 'CANCELLED';
       task.updatedAt = workflow.updatedAt;
     }
+    runQueue.drop(runId);
     return delay(workflow);
   },
 

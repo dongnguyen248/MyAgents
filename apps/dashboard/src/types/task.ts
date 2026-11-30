@@ -1,5 +1,7 @@
 export type TaskStatus =
   | 'NEW'
+  /** Registered, waiting for a drive slot (see GET /queue). */
+  | 'QUEUED'
   | 'SPEC_DRAFT' | 'SPEC_REVIEW' | 'SPEC_REJECTED' | 'SPEC_APPROVED'
   | 'PLAN_DRAFT' | 'PLAN_REVIEW' | 'PLAN_REJECTED' | 'PLAN_APPROVED'
   | 'TASK_DRAFT' | 'TASK_REVIEW' | 'TASK_REJECTED' | 'TASK_APPROVED'

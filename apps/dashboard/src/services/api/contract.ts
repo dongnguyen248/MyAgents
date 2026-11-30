@@ -5,6 +5,7 @@ import type { Approval, ApprovalDecisionInput } from '../../types/approval';
 import type { MapEvent, MapSnapshot } from '../../types/map';
 import type { MetricsOverview } from '../../types/metrics';
 import type { Project, ProjectProfileInput } from '../../types/project';
+import type { QueueSnapshot } from '../../types/queue';
 import type { LlmModelRequest, LlmProfile, LlmProfileInput, LlmTestResult } from '../../types/llm';
 import type { Skill } from '../../types/skill';
 import type { RuleFile } from '../../types/rule';
@@ -53,6 +54,10 @@ export interface FactoryApi {
   getTask(id: string): Promise<Task | undefined>;
   /** Start a workflow run for a new task; resolves to its workflow view. */
   startRun(input: StartRunInput): Promise<Workflow>;
+  /** Register many runs at once; beyond capacity they wait in the queue. */
+  startRunsBulk(inputs: StartRunInput[]): Promise<{ runs: Workflow[]; queue: QueueSnapshot }>;
+  /** The admission queue: runs driving now and runs waiting for a slot. */
+  getQueue(): Promise<QueueSnapshot>;
 
   listWorkflows(): Promise<Workflow[]>;
   getWorkflow(id: string): Promise<Workflow | undefined>;

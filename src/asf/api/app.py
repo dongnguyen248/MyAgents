@@ -17,10 +17,17 @@ from typing import Any
 from fastapi import Body, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel
 
 from asf.agents.test.agent import checked_test_commands
 from asf.api.agent_skill_settings import register_agent_skill_routes
+from asf.api.schemas import (
+    BulkRunBody,
+    DecisionBody,
+    ModelSettingsBody,
+    ModelTestBody,
+    RunBody,
+    settings_payload,
+)
 from asf.api.service import (
     FactoryService,
     ProjectConflictError,
@@ -39,49 +46,26 @@ from asf.orchestrator.test_ops import SkipRequest, TestCommandReplacement
 __all__ = ["create_app"]
 
 
-class DecisionBody(BaseModel):
-    decision: str
-    comment: str = ""
+def _register_queue_routes(app: FastAPI, service: FactoryService) -> None:
+    """Registering many tasks at once, and the queue that dispatches them.
 
+    ``POST /runs/bulk`` creates every run in one request; the runs that
+    do not fit in the drive pool come back queued and start as slots free
+    up. ``GET /queue`` shows who drives now and who waits next.
+    """
 
-class RunBody(BaseModel):
-    taskId: str
-    projectId: str
-    inputs: dict[str, Any] | None = None
-    context: dict[str, Any] | None = None
+    @app.post("/runs/bulk", status_code=201)
+    async def start_runs(body: BulkRunBody) -> Any:
+        try:
+            runs = service.start_runs([run.model_dump() for run in body.runs])
+        except ValueError as error:
+            return JSONResponse(status_code=422, content={"detail": str(error)})
+        views = [service.get_workflow(run.id) for run in runs]
+        return {"runs": views, "queue": service.list_queue()}
 
-
-class ModelSettingsBody(BaseModel):
-    provider: str
-    model: str = ""
-    baseUrl: str = ""
-    apiKey: str | None = None
-    clearKey: bool = False
-    agentModels: dict[str, str] | None = None
-    agentConnections: dict[str, Any] | None = None
-
-
-def _settings_payload(body: ModelSettingsBody) -> dict[str, Any]:
-    """The update() payload for a settings PUT: the shared fields
-    always; the key only when one was typed; each per-agent map only
-    when present (an empty agentModels still clears the overrides)."""
-    payload: dict[str, Any] = {
-        "provider": body.provider,
-        "model": body.model,
-        "baseUrl": body.baseUrl,
-        "clearKey": body.clearKey,
-    }
-    if body.apiKey:
-        payload["apiKey"] = body.apiKey
-    for field in ("agentModels", "agentConnections"):
-        value = getattr(body, field)
-        if value is not None:
-            payload[field] = value
-    return payload
-
-
-class ModelTestBody(BaseModel):
-    agent: str | None = None
+    @app.get("/queue")
+    async def get_queue() -> Any:
+        return service.list_queue()
 
 
 def _not_found(what: str) -> JSONResponse:
@@ -400,7 +384,7 @@ def create_app(service: FactoryService) -> FastAPI:
     @app.put("/settings/model")
     def update_model_settings(body: ModelSettingsBody) -> Any:
         try:
-            updated = service.update_model_settings(_settings_payload(body))
+            updated = service.update_model_settings(settings_payload(body))
         except ValueError as error:
             return JSONResponse(status_code=422, content={"detail": str(error)})
         if updated is None:
@@ -492,6 +476,7 @@ def create_app(service: FactoryService) -> FastAPI:
     # in the run's audit events. State the action does not allow
     # and lost version races surface as 409 via the service.
     _register_escalation_routes(app, service)
+    _register_queue_routes(app, service)
 
     @app.post("/runs/{run_id}/recover")
     async def recover_run(

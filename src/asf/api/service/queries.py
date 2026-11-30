@@ -38,6 +38,7 @@ from asf.api.service import (
 )
 from asf.api.service.agent_skill_queries import configured_agent_skills
 from asf.api.service.project_rules_view import project_rule_view
+from asf.api.service.queue import QueueMixin
 from asf.api.service.review_state import (
     ai_review_waiting,
     approval_view_fields,
@@ -56,7 +57,7 @@ from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
 
 
-class QueriesMixin:
+class QueriesMixin(QueueMixin):
     _engine: Orchestrator
     _metrics: MetricsProtocol | None
     _projects: dict[str, dict[str, Any]]
@@ -195,11 +196,6 @@ class QueriesMixin:
     # tasks
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _task_title(run: WorkflowExecution) -> str:
-        title = run.context.get("title") if isinstance(run.context, Mapping) else None
-        return title if isinstance(title, str) and title else run.task_id
-
     def _workflow_type(self, run: WorkflowExecution) -> str:
         value = run.context.get("workflowType") if isinstance(run.context, Mapping) else None
         return value if value in _WORKFLOW_TYPES else "feature-development"
@@ -234,7 +230,7 @@ class QueriesMixin:
             "title": self._task_title(run),
             "projectId": run.project_id,
             "workflowType": self._workflow_type(run),
-            "status": self._task_status(run),
+            "status": self._display_task_status(run),
             "priority": self._task_priority(run),
             "createdAt": _iso(run.started_at),
             "updatedAt": _iso(run.updated_at),
@@ -873,8 +869,8 @@ class QueriesMixin:
         """
         if run.state.stage in _TERMINAL_STAGES:
             return None
-        status = self._workflow_status(run)
-        waiting = self._waiting(run, status)
+        status = self._display_status(run)
+        waiting = self._waiting_block(run, status)
         active = next((s for s in steps if s.get("state") == "active"), None)
         base: dict[str, Any] = {
             "stepId": active["id"] if active else None,
@@ -890,12 +886,12 @@ class QueriesMixin:
 
     def _workflow_view(self, run: WorkflowExecution, *, detail: bool = False) -> dict[str, Any]:
         definition = self._definition(run)
-        status = self._workflow_status(run)
+        status = self._display_status(run)
         steps = self._step_states(run, definition, status) if definition else []
-        split = run.context.get("split") if isinstance(run.context, Mapping) else None
-        if not isinstance(split, Mapping):
-            split = {}
-        split_error = run.context.get("splitError") if isinstance(run.context, Mapping) else None
+        context: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
+        raw_split = context.get("split")
+        split: Mapping[str, Any] = raw_split if isinstance(raw_split, Mapping) else {}
+        split_error = context.get("splitError")
         return {
             "id": run.id,
             "taskId": run.task_id,
@@ -923,7 +919,7 @@ class QueriesMixin:
             # retry / stall) and the drive's own state — the fields
             # an operator needs before deciding what to do with a
             # run that is not moving.
-            "waiting": self._waiting(run, status),
+            **self._admission_fields(run, status),
             "driver": self._driver_view(run.id),
             # Local workspace of the run (direct/worktree mode, folder,
             # files written, undo-journal state) when the assembly
@@ -964,8 +960,8 @@ class QueriesMixin:
         run = next((item for item in self._runs() if item.id == run_id), None)
         if run is None:
             return None
-        status = self._workflow_status(run)
-        waiting = self._waiting(run, status)
+        status = self._display_status(run)
+        waiting = self._waiting_block(run, status)
         now = self._service_now(run)
         events = [
             {

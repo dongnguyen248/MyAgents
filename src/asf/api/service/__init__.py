@@ -6,10 +6,10 @@ exact JSON shapes the dashboard frontend consumes (see
 can be unit-tested (and reused) without FastAPI installed.
 
 The implementation is split by concern into submodules of this
-package — ``queries`` (views/lists), ``commands`` (mutations) and
-``driver`` (background drives/scheduler) — with ``FactoryService``
-below as the facade combining them; shared constants and helpers
-live here, above the mixin imports.
+package — ``queries`` (views/lists), ``commands`` (mutations),
+``driver`` (drives/scheduler) and ``queue`` (admission into the
+drive pool) — with ``FactoryService`` below as the facade that
+combines them; shared parts live here, above the mixin imports.
 
 Lossy points of the mapping are documented in ``src/asf/api/README.md``.
 Time is never read from the system clock here: timestamps come from the
@@ -22,7 +22,6 @@ import logging
 import re
 import threading
 import time
-from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -30,11 +29,8 @@ from typing import Any, Protocol
 from asf.api.hosting_tokens import HostingTokens
 from asf.api.scheduler import RunScheduler
 from asf.api.service.project_rules_view import project_rule_fields, project_rule_fields_from_data
-from asf.configuration.project import (
-    ProjectProfile,
-    keep_changes_on_failure_of,
-    workspace_mode_of,
-)
+from asf.api.service.queue import RunQueue
+from asf.configuration.project import ProjectProfile, keep_changes_on_failure_of, workspace_mode_of
 from asf.contracts.models import ActivityEvent
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
@@ -112,6 +108,7 @@ _RESULT_STATUS_MAP = {
 
 _TASK_STATUSES = {
     "NEW",
+    "QUEUED",
     "SPEC_DRAFT",
     "SPEC_REVIEW",
     "SPEC_REJECTED",
@@ -375,7 +372,7 @@ class FactoryService(QueriesMixin, CommandsMixin, DriverMixin, DiscoveryWatchMix
         self._drive_lock = threading.Lock()
         self._drive_condition = threading.Condition(self._drive_lock)
         self._drive_active: set[str] = set()
-        self._drive_queue: deque[str] = deque()
+        self._queue = RunQueue(clock=self._scheduler_clock)
         self._drive_workers: list[threading.Thread] = []
         self._drive_stopped = False
         # Cooperative cancellation: runs whose drive thread is mid-dispatch

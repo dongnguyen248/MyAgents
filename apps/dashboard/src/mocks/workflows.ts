@@ -11,7 +11,7 @@ const STEPS: [WorkflowStepId, string][] = [
 
 /** Index of the step each status sits on (12 = everything done). */
 const POSITION: Record<TaskStatus, number> = {
-  NEW: 0, SPEC_DRAFT: 1, SPEC_REVIEW: 2, SPEC_REJECTED: 2, SPEC_APPROVED: 3,
+  NEW: 0, QUEUED: 0, SPEC_DRAFT: 1, SPEC_REVIEW: 2, SPEC_REJECTED: 2, SPEC_APPROVED: 3,
   PLAN_DRAFT: 3, PLAN_REVIEW: 4, PLAN_REJECTED: 4, PLAN_APPROVED: 5,
   TASK_DRAFT: 5, TASK_REVIEW: 6, TASK_REJECTED: 6, TASK_APPROVED: 7,
   IMPLEMENTING: 7, CODE_REVIEW: 8, TESTING: 9, CI: 10, READY_TO_MERGE: 11,
