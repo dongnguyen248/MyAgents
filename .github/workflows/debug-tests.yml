@@ -27,7 +27,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
-          pytest -q --tb=short -p no:cacheprovider > /tmp/pytest.txt 2>&1
+          pytest -q --cov=asf --cov-report=term-missing > /tmp/pytest.txt 2>&1
           code=$?
           echo "pytest exit: $code"
           tail -c 55000 /tmp/pytest.txt > /tmp/tail.txt
