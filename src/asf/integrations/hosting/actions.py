@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import Any
 
 from asf.contracts.models import AgentRequest, AgentResult, PlatformError, RunMetrics
+from asf.integrations.hosting.ci_gate import execute_run_pipeline
 from asf.integrations.hosting.description import (
     ChangeRequestInfo,
     build_change_request_text,
@@ -102,63 +103,19 @@ def build_hosting_actions(
                 "VALIDATION_FAILED",
                 "Change request description is invalid: " + "; ".join(problems),
             )
-        try:
-            push = provider.push_changeset(
-                branch=branch,
-                base_branch=base_branch,
-                changes=changes,
-                message=f"{title} (task {request.task_id})",
-            )
-            change_request = provider.open_change_request(
-                branch=branch,
-                base_branch=base_branch,
-                title=title,
-                description=description,
-            )
-            pipeline = provider.pipeline_status(branch=branch)
-        except HostingError as error:
-            return _fail(
-                request,
-                started,
-                clock,
-                "HOSTING_ERROR",
-                str(error),
-                retryable=error.retryable,
-                details={"httpStatus": error.status} if error.status else {},
-            )
-        output: dict[str, Any] = {
-            "hosting": "configured",
-            "branch": branch,
-            "commit": push.commit_sha,
-            "changeRequest": {
-                "id": change_request.id,
-                "url": change_request.url,
-                "state": change_request.state,
+        return execute_run_pipeline(
+            provider,
+            request,
+            {
+                "branch": branch,
+                "base_branch": base_branch,
+                "changes": changes,
+                "message": f"{title} (task {request.task_id})",
+                "title": title,
+                "description": description,
             },
-            "pipeline": (
-                {"id": pipeline.id, "status": pipeline.status, "url": pipeline.url}
-                if pipeline is not None
-                else None
-            ),
-        }
-        if pipeline is not None and pipeline.status == "RUNNING":
-            return _fail(
-                request,
-                started,
-                clock,
-                "PIPELINE_RUNNING",
-                f"CI pipeline {pipeline.id} is still running",
-                retryable=True,
-            )
-        if pipeline is not None and pipeline.status == "FAIL":
-            return _fail(
-                request,
-                started,
-                clock,
-                "PIPELINE_FAILED",
-                f"CI pipeline {pipeline.id} failed",
-            )
-        return _succeed(request, started, clock, output)
+            clock,
+        )
 
     def await_merge(request: AgentRequest) -> AgentResult:
         started = clock()

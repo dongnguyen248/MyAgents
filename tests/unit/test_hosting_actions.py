@@ -35,7 +35,10 @@ class FakeProvider:
         self.calls.append(f"push:{branch}:{base_branch}")
         if self.push_error is not None:
             raise self.push_error
-        return PushResult(branch=branch, commit_sha="sha-9")
+        return PushResult(branch=branch, commit_sha="a" * 40)
+
+    def remote_branch_head(self, *, branch):  # noqa: ANN001, ANN202
+        return "a" * 40
 
     def open_change_request(self, *, branch, base_branch, title, description):  # noqa: ANN001, ANN202
         self.calls.append(f"open:{branch}")
@@ -53,7 +56,7 @@ class FakeProvider:
             branch,
         )
 
-    def pipeline_status(self, *, branch):  # noqa: ANN001, ANN202
+    def pipeline_status(self, *, branch, commit_sha=None):  # noqa: ANN001, ANN202
         self.calls.append(f"pipeline:{branch}")
         return self.pipeline
 
@@ -133,7 +136,7 @@ def test_run_pipeline_pushes_opens_and_passes(provider: FakeProvider):
         "open:asf/task-1",
         "pipeline:asf/task-1",
     ]
-    assert result.output["commit"] == "sha-9"
+    assert result.output["commit"] == "a" * 40
     assert result.output["changeRequest"]["id"] == "4"
     assert result.output["pipeline"]["status"] == "PASS"
 
@@ -151,11 +154,30 @@ def test_run_pipeline_running_waits_and_failed_fails(provider: FakeProvider):
     assert result.errors[0].retryable is False
 
 
-def test_run_pipeline_without_pipeline_succeeds(provider: FakeProvider):
+def test_run_pipeline_without_pipeline_succeeds_after_grace(provider: FakeProvider):
+    from datetime import timedelta
+
     provider.pipeline = None
-    result = _actions()["run-pipeline"](_request("run-pipeline"))
+    pending = _actions()["run-pipeline"](_request("run-pipeline"))
+    assert pending.status == "FAILED"
+    assert pending.errors[0].code == "PIPELINE_PENDING_CREATION"
+    assert pending.errors[0].retryable is True
+
+    after_grace = _request("run-pipeline").model_copy(
+        update={
+            "metadata": {
+                "attempt": 2,
+                "runId": "run-1",
+                "stepId": "ci",
+                "lastPushedCommitSha": "a" * 40,
+                "pushedAt": (NOW - timedelta(seconds=120)).isoformat(),
+            }
+        }
+    )
+    result = _actions()["run-pipeline"](after_grace)
     assert result.status == "SUCCESS"
     assert result.output["pipeline"] is None
+    assert result.output["ciStatus"] == "no CI configured"
 
 
 def test_run_pipeline_hosting_error_maps_retryable(provider: FakeProvider):
@@ -210,7 +232,7 @@ def test_workflow_policies_cover_the_polling_error_codes():
     definition = load_workflow(root / "workflow-definitions" / "software-development.yaml")
     steps = {step.id: step for step in definition.steps}
     assert steps["ci"].retry_policy is not None
-    assert steps["ci"].retry_policy.retry_on == ["PIPELINE_RUNNING"]
+    assert steps["ci"].retry_policy.retry_on == ["PIPELINE_RUNNING", "PIPELINE_PENDING_CREATION"]
     assert steps["merge"].retry_policy is not None
     assert steps["merge"].retry_policy.retry_on == ["MERGE_PENDING"]
 

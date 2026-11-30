@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from asf.agents._shared.security import redact_text
 from asf.contracts.models import AgentResult
 from asf.orchestrator.execution import WorkflowExecution
 from asf.state_machine import StageGraph, StageInfo, StageKind, Trigger, apply
@@ -44,14 +45,32 @@ def is_pipeline_unknown(step: WorkflowStepDef, result: AgentResult) -> bool:
     return any(error.code == _CI_UNKNOWN_CODE for error in result.errors)
 
 
-def escalate_ci(engine: Orchestrator, run: WorkflowExecution) -> None:
+def _pipeline_meta(result: AgentResult | None) -> dict[str, str]:
+    meta: dict[str, str] = {"reason": _CI_UNKNOWN_CODE}
+    if result is None:
+        return meta
+    err = next((e for e in result.errors if e.code == _CI_UNKNOWN_CODE), None)
+    if err is None:
+        return meta
+    for key in ("pipelineId", "pipelineUrl"):
+        val = err.details.get(key)
+        if isinstance(val, str) and val:
+            meta[key] = redact_text(val)
+    return meta
+
+
+def escalate_ci(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    result: AgentResult | None = None,
+) -> None:
     """Park the run at CI_ESCALATED and emit WORKFLOW_ESCALATED."""
     run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
     engine._event(
         run,
         "WORKFLOW_ESCALATED",
         _CI_ESCALATED_MESSAGE,
-        metadata={"reason": _CI_UNKNOWN_CODE},
+        metadata=_pipeline_meta(result),
     )
 
 
@@ -64,7 +83,7 @@ def maybe_escalate_ci(
     """Escalate to CI_ESCALATED when the CI step reports PIPELINE_UNKNOWN."""
     if not is_pipeline_unknown(step, result):
         return False
-    escalate_ci(engine, run)
+    escalate_ci(engine, run, result)
     return True
 
 

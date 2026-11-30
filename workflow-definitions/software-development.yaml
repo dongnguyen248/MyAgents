@@ -100,7 +100,7 @@ steps:
     retryPolicy:
       maxAttempts: 120
       backoffSeconds: 30
-      retryOn: [PIPELINE_RUNNING]
+      retryOn: [PIPELINE_RUNNING, PIPELINE_PENDING_CREATION]
     configuration: {}
     consumes:
       - CODE
