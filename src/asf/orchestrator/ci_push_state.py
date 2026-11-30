@@ -20,6 +20,25 @@ _CI_ACTION = "run-pipeline"
 _HEX_40 = re.compile(r"^[0-9a-f]{40}$")
 
 
+def _ordered_item_changes(run: WorkflowExecution) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item_id in run.task_order:
+        code = (run.item_results.get(item_id) or {}).get("CODE")
+        if code is None or not isinstance(code.content, dict):
+            continue
+        seen_ids.add(code.id)
+        items.append({"taskItemId": item_id, "changeSet": code.content.get("changeSet")})
+    fallback = run.artifacts.get("CODE")
+    if (
+        fallback is not None
+        and isinstance(fallback.content, dict)
+        and (not items or fallback.id not in seen_ids)
+    ):
+        items.append({"taskItemId": run.task_id, "changeSet": fallback.content.get("changeSet")})
+    return items
+
+
 def ci_push_metadata(run: WorkflowExecution, step: WorkflowStepDef, attempt: int) -> dict[str, Any]:
     """Return request metadata including branchName, SHA, and pushedAt for CI."""
     meta: dict[str, Any] = {"attempt": attempt, "runId": run.id, "stepId": step.id}
@@ -35,6 +54,9 @@ def ci_push_metadata(run: WorkflowExecution, step: WorkflowStepDef, attempt: int
         meta["lastPushedCommitSha"] = run.last_pushed_commit_sha
     if run.pushed_at is not None:
         meta["pushedAt"] = run.pushed_at.isoformat()
+    item_changes = _ordered_item_changes(run)
+    if item_changes:
+        meta["itemChanges"] = item_changes
     return meta
 
 

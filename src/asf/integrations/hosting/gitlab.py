@@ -19,6 +19,7 @@ from asf.integrations.hosting.ci_status import scrub_hosting_error
 from asf.integrations.hosting.git_push import (
     dry_run_push,
     is_git_repository,
+    push_branch,
     resolve_gitlab_remote_url,
 )
 from asf.integrations.hosting.http import JsonHttpClient, Transport
@@ -86,6 +87,20 @@ class GitLabProvider:
         )
 
     # -- writes ------------------------------------------------------------
+    def push_branch(
+        self,
+        *,
+        worktree: Path,
+        branch: str,
+        base_branch: str,
+    ) -> PushResult:
+        remote_url = resolve_gitlab_remote_url(self._api_base, self._raw_project_path)
+        if remote_url is None:
+            raise HostingError("Unable to resolve GitLab remote URL for branch push")
+        return push_branch(
+            worktree=worktree, remote_url=remote_url, branch=branch, token=self._token
+        )
+
     def push_changeset(
         self,
         *,

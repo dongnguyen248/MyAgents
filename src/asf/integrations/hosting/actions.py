@@ -84,12 +84,7 @@ def build_hosting_actions(
         if isinstance(parsed, AgentResult):
             return parsed
         changes, base_branch = parsed
-        branch_meta = request.metadata.get("branchName")
-        branch = (
-            branch_meta
-            if isinstance(branch_meta, str) and branch_meta.strip()
-            else branch_for_task(request.task_id)
-        )
+        branch = _branch_name(request)
         title = _title(request)
         info = _change_request_info(
             request, branch, base_branch, profiles(request.project_id) or {}
@@ -179,6 +174,31 @@ def build_hosting_actions(
     return {"run-pipeline": run_pipeline, "await-merge": await_merge}
 
 
+def _branch_name(request: AgentRequest) -> str:
+    branch_meta = request.metadata.get("branchName")
+    if isinstance(branch_meta, str) and branch_meta.strip():
+        return branch_meta
+    return branch_for_task(request.task_id)
+
+
+def _skip_no_changes(
+    request: AgentRequest,
+    started: datetime,
+    clock: Callable[[], datetime],
+) -> AgentResult:
+    return _succeed(
+        request,
+        started,
+        clock,
+        {
+            "hosting": "configured",
+            "branch": _branch_name(request),
+            "skipped": True,
+            "reason": "no changes",
+        },
+    )
+
+
 def _code_changeset(
     request: AgentRequest,
     started: datetime,
@@ -187,23 +207,16 @@ def _code_changeset(
     """The request's CODE change set + base branch, or the failure result."""
     code = next((a for a in request.artifacts if a.type == "CODE"), None)
     if code is None or not isinstance(code.content, dict):
-        return _fail(
-            request,
-            started,
-            clock,
-            "VALIDATION_FAILED",
-            "The CI step needs the CODE artifact to push",
-        )
+        msg = "The CI step needs the CODE artifact to push"
+        return _fail(request, started, clock, "VALIDATION_FAILED", msg)
+    raw_cs = code.content.get("changeSet")
+    if isinstance(raw_cs, dict) and raw_cs.get("changes") == []:
+        return _skip_no_changes(request, started, clock)
     try:
-        changes = ChangeSet.model_validate(code.content.get("changeSet"))
+        changes = ChangeSet.model_validate(raw_cs)
     except Exception:
-        return _fail(
-            request,
-            started,
-            clock,
-            "VALIDATION_FAILED",
-            "The CODE artifact does not carry a valid change set",
-        )
+        msg = "The CODE artifact does not carry a valid change set"
+        return _fail(request, started, clock, "VALIDATION_FAILED", msg)
     return changes, str(code.metadata.get("baseRef") or "main")
 
 

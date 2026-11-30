@@ -76,6 +76,16 @@ class HostingProvider(Protocol):
         """Validate read and write access before starting a hosted run."""
         ...
 
+    def push_branch(
+        self,
+        *,
+        worktree: Path,
+        branch: str,
+        base_branch: str,
+    ) -> PushResult:
+        """Push the local worktree HEAD onto ``branch`` without force-pushing."""
+        ...
+
     def push_changeset(
         self,
         *,

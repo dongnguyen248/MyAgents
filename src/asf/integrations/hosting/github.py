@@ -23,6 +23,7 @@ from asf.integrations.hosting.ci_status import (
 from asf.integrations.hosting.git_push import (
     dry_run_push,
     is_git_repository,
+    push_branch,
     resolve_github_remote_url,
 )
 from asf.integrations.hosting.http import JsonHttpClient, Transport
@@ -81,6 +82,20 @@ class GitHubProvider:
         )
 
     # -- writes ------------------------------------------------------------
+    def push_branch(
+        self,
+        *,
+        worktree: Path,
+        branch: str,
+        base_branch: str,
+    ) -> PushResult:
+        remote_url = resolve_github_remote_url(self._api_base, self._owner, self._repo)
+        if remote_url is None:
+            raise HostingError("Unable to resolve GitHub remote URL for branch push")
+        return push_branch(
+            worktree=worktree, remote_url=remote_url, branch=branch, token=self._token
+        )
+
     def push_changeset(
         self,
         *,

@@ -6,11 +6,13 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from asf.agents._shared.security import redact_text
 from asf.contracts.models import AgentRequest, AgentResult, PlatformError, RunMetrics
 from asf.integrations.hosting.ports import HostingError, HostingProvider, PipelineRef
+from asf.tools.changeset import ChangeSet
 
 _HEX_40 = re.compile(r"^[0-9a-f]{40}$")
 _CI_GRACE_SECONDS = 120.0
@@ -163,20 +165,68 @@ def _check_base_divergence(
     return base_head, None
 
 
+def _sequential_changesets(
+    request: AgentRequest, default_changes: ChangeSet
+) -> list[tuple[str, ChangeSet]]:
+    raw_items = request.metadata.get("itemChanges")
+    if isinstance(raw_items, list) and raw_items:
+        pairs: list[tuple[str, ChangeSet]] = []
+        for idx, item in enumerate(raw_items, start=1):
+            if not isinstance(item, Mapping):
+                continue
+            raw_cs = item.get("changeSet")
+            if not isinstance(raw_cs, Mapping) or not raw_cs.get("changes"):
+                continue
+            cs = ChangeSet.model_validate(raw_cs)
+            pairs.append((str(item.get("taskItemId") or f"item-{idx}"), cs))
+        return pairs
+    return [(request.task_id, default_changes)] if default_changes.changes else []
+
+
+def _push_worktree(
+    provider: HostingProvider,
+    request: AgentRequest,
+    push_args: Mapping[str, Any],
+    now: datetime,
+) -> str | AgentResult:
+    push = provider.push_branch(
+        worktree=Path(str(request.metadata["worktreePath"])),
+        branch=str(push_args["branch"]),
+        base_branch=str(push_args["base_branch"]),
+    )
+    if _HEX_40.fullmatch(push.commit_sha):
+        return push.commit_sha
+    spec = _FailureSpec("VALIDATION_FAILED", "Hosting provider returned an invalid commit SHA")
+    return _fail_result(request, now, now, spec)
+
+
 def _push_new_commit(
     provider: HostingProvider,
     request: AgentRequest,
     push_args: Mapping[str, Any],
     now: datetime,
 ) -> str | AgentResult:
-    push = provider.push_changeset(
-        branch=str(push_args["branch"]),
-        base_branch=str(push_args["base_branch"]),
-        changes=push_args["changes"],
-        message=str(push_args["message"]),
-    )
-    if _HEX_40.fullmatch(push.commit_sha):
-        return push.commit_sha
+    wt_raw = request.metadata.get("worktreePath")
+    if isinstance(wt_raw, str) and wt_raw:
+        return _push_worktree(provider, request, push_args, now)
+    branch = str(push_args["branch"])
+    pairs = _sequential_changesets(request, push_args["changes"])
+    if not pairs:
+        return _success_result(
+            request,
+            now,
+            now,
+            {"hosting": "configured", "branch": branch, "skipped": True, "reason": "no changes"},
+        )
+    last_sha = ""
+    for item_id, cs in pairs:
+        msg = f"{push_args['message']} [{item_id}]" if len(pairs) > 1 else str(push_args["message"])
+        push = provider.push_changeset(
+            branch=branch, base_branch=str(push_args["base_branch"]), changes=cs, message=msg
+        )
+        last_sha = push.commit_sha
+    if _HEX_40.fullmatch(last_sha):
+        return last_sha
     spec = _FailureSpec("VALIDATION_FAILED", "Hosting provider returned an invalid commit SHA")
     return _fail_result(request, now, now, spec)
 
