@@ -20,6 +20,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -28,6 +29,7 @@ _DACL_SECURITY_INFORMATION = 0x00000004
 _PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 _SDDL_REVISION_1 = 1
 _OWNER_ONLY_SDDL = "D:P(A;;FA;;;OW)"
+_POSIX_OWNER_RW = 0o600
 
 
 def _apply_dacl(advapi32: object, path: Path, sd_ptr: ctypes.c_void_p) -> bool:
@@ -46,6 +48,8 @@ def _apply_dacl(advapi32: object, path: Path, sd_ptr: ctypes.c_void_p) -> bool:
 
 
 def _harden_windows_acl(path: Path) -> bool:
+    if sys.platform != "win32":
+        return False
     windll = getattr(ctypes, "windll", None)
     if windll is None:
         return False
@@ -65,11 +69,21 @@ def _harden_windows_acl(path: Path) -> bool:
 def _harden_permissions(path: Path) -> bool:
     """Restrict token file access to the current user."""
     if os.name == "posix":
-        os.chmod(path, 0o600)
+        os.chmod(path, _POSIX_OWNER_RW)
         return True
-    if os.name == "nt":
+    if sys.platform == "win32":
         return _harden_windows_acl(path)
     return False
+
+
+def _write_private_text(path: Path, content: str) -> None:
+    if os.name == "posix":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(path, flags, _POSIX_OWNER_RW)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        return
+    path.write_text(content, encoding="utf-8")
 
 
 class HostingTokens:
@@ -125,8 +139,8 @@ class HostingTokens:
         if self._path is None:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(
+        _write_private_text(
+            self._path,
             json.dumps(self._tokens, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
         self._owner_only_acl = _harden_permissions(self._path)
