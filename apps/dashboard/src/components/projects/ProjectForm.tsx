@@ -310,7 +310,7 @@ function OnExhaustedField({ approvalLimits }: { approvalLimits: ApprovalLimitsSt
     <label className="field">
       <span>When revisions run out</span>
       <select value={approvalLimits.onExhausted} onChange={(e) => approvalLimits.setOnExhausted(e.target.value)}>
-        <option value="">Default (escalate to a human)</option>
+        <option value="">Default (accept with warnings)</option>
         <option value="escalate">Escalate to a human</option>
         <option value="accept_with_warnings">Accept with warnings</option>
       </select>

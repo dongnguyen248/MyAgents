@@ -192,7 +192,7 @@ def test_adopt_orphans_resumes_ai_review_but_not_human_or_escalated() -> None:
     replies = [rc_reply(), rc_reply("STILL_OPEN"), APPROVE_REPLY]
     harness = Harness(steps, replies=replies, contents=contents)
     engine = harness.engine
-    escalated = harness.start()
+    escalated = harness.start(context={"approval": {"overrides": {"onExhausted": "escalate"}}})
     harness.drive(escalated.id)
     assert engine.get(escalated.id).state.stage == "SPEC_ESCALATED"
 
@@ -244,7 +244,13 @@ def _escalated_service(replies: list[str]) -> tuple[Harness, FactoryService, Any
     ]
     contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=replies, contents=contents)
-    projects = {"ai-proj": _profile("ai-proj", {"mode": "ai", "reviewers": ["alice"]})}
+    # Escalation is opt-in: the product default accepts the artifact with
+    # the open findings as warnings instead of waiting for a human.
+    projects = {
+        "ai-proj": _profile(
+            "ai-proj", {"mode": "ai", "reviewers": ["alice"], "onExhausted": "escalate"}
+        )
+    }
     service = FactoryService(
         harness.engine, projects=projects, clock=harness.clock, reviewer="alice"
     )

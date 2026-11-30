@@ -277,6 +277,12 @@ def full_contents() -> dict[str, list[dict[str, Any]]]:
     }
 
 
+#: The product default no longer parks a run on a human when the review
+#: loop stops converging (``onExhausted: accept_with_warnings``). The
+#: escalation paths below still exist, so these tests ask for them.
+ESCALATE = {"approval": {"overrides": {"onExhausted": "escalate"}}}
+
+
 def test_happy_path_all_gates_ai_approved_without_human_actions() -> None:
     harness = Harness(full_steps(), replies=[APPROVE_REPLY] * 3, contents=full_contents())
     run = harness.start()
@@ -331,7 +337,7 @@ def test_exhaustion_escalates_with_max_revisions_reason_and_resume_works() -> No
     contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC), md(GOOD_SPEC)]}
     replies = [rc_reply(), rc_reply("STILL_OPEN"), APPROVE_REPLY]
     harness = Harness(steps, replies=replies, contents=contents)
-    run = harness.start()
+    run = harness.start(context=ESCALATE)
     run = harness.drive(run.id)
     assert run.state.stage == "SPEC_ESCALATED"
     escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
@@ -362,13 +368,32 @@ def test_stagnation_escalates_no_progress_on_a_trivial_edit() -> None:
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=3)]
     contents = {"spec": [md(GOOD_SPEC), md(trivial)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply("STILL_OPEN")], contents=contents)
-    run = harness.start()
+    run = harness.start(context=ESCALATE)
     run = harness.drive(run.id)
     assert run.state.stage == "SPEC_ESCALATED"
     assert run.state.revisions.get("spec") == 3
     assert harness.events(run.id, "AI_REVIEW_STAGNATION")
     escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
     assert escalated and escalated[-1].metadata["reason"] == "NO_PROGRESS"
+
+
+def test_stagnation_reports_warnings_instead_of_parking_the_run() -> None:
+    # The product default: the loop still reviews and reports, but a
+    # stalled review never waits for a human decision.
+    trivial = GOOD_SPEC.replace("Build a calculator.", "Build a calculator!")
+    steps = [gated("spec", "spec", "SPEC", [], max_revisions=3)]
+    contents = {"spec": [md(GOOD_SPEC), md(trivial)]}
+    harness = Harness(steps, replies=[rc_reply(), rc_reply("STILL_OPEN")], contents=contents)
+    run = harness.start()
+    run = harness.drive(run.id)
+    assert run.state.stage == "COMPLETED"
+    assert not harness.events(run.id, "WORKFLOW_ESCALATED")
+    assert harness.events(run.id, "AI_REVIEW_STAGNATION")
+    accepted = harness.events(run.id, "AI_REVIEW_ACCEPTED_WITH_WARNINGS")
+    assert accepted and accepted[-1].metadata["reason"] == "NO_PROGRESS"
+    decisions = harness.decisions()
+    assert decisions[-1].decision == "APPROVED"
+    assert "F-001" in decisions[-1].comment
 
 
 def test_mechanical_blocker_short_circuits_the_model() -> None:
@@ -579,7 +604,7 @@ def test_other_escalation_events_carry_no_error_cause() -> None:
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=1)]
     contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply()], contents=contents)
-    run = harness.start()
+    run = harness.start(context=ESCALATE)
     run = harness.drive(run.id)
     assert run.state.stage == "SPEC_ESCALATED"
     escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
@@ -605,7 +630,7 @@ def test_other_escalation_events_carry_no_error_cause() -> None:
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=3)]
     contents = {"spec": [md(GOOD_SPEC), md(trivial)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply("STILL_OPEN")], contents=contents)
-    run = harness.start()
+    run = harness.start(context=ESCALATE)
     run = harness.drive(run.id)
     assert run.state.stage == "SPEC_ESCALATED"
     escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
@@ -875,7 +900,7 @@ def test_approve_anyway_advances_an_escalated_gate_with_a_human_decision() -> No
     ]
     contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply()], contents=contents)
-    run = harness.drive(harness.start().id)
+    run = harness.drive(harness.start(context=ESCALATE).id)
     assert run.state.stage == "SPEC_ESCALATED"
     artifact_id = harness.engine.get(run.id).artifacts["SPEC"].id
     run = approve_anyway(
@@ -965,7 +990,7 @@ def test_resume_guidance_reaches_the_producer_as_feedback() -> None:
     ]
     contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply(), RESOLVED_REPLY], contents=contents)
-    run = harness.drive(harness.start().id)
+    run = harness.drive(harness.start(context=ESCALATE).id)
     assert run.state.stage == "SPEC_ESCALATED"
     harness.engine.resume(run.id, reason="operator resume")
     deliver_guidance(harness.engine, run.id, guidance="Focus on REQ-2 only.", operator="dashboard")
@@ -984,7 +1009,7 @@ def test_approve_anyway_clears_the_escalation_feedback() -> None:
     ]
     contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply()], contents=contents)
-    run = harness.drive(harness.start().id)
+    run = harness.drive(harness.start(context=ESCALATE).id)
     assert run.state.stage == "SPEC_ESCALATED"
     pending = harness.engine.get(run.id).feedback
     assert len(pending) == 1

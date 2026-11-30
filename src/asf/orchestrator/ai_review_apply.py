@@ -14,6 +14,7 @@ normal approval sync consume it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -44,7 +45,19 @@ from asf.workflow.definition import WorkflowStepDef
 if TYPE_CHECKING:
     from asf.orchestrator.engine import Orchestrator
 
-__all__ = ["AiReviewApply", "apply_review_result"]
+__all__ = ["AiReviewApply", "RoundState", "apply_review_result"]
+
+
+@dataclass(frozen=True)
+class RoundState:
+    """What the stagnation decision reads: the gate, the round, the history."""
+
+    resolved: ResolvedApproval
+    content: ArtifactReviewContent
+    previous: RoundOutcome
+    current: RoundOutcome
+    feedback: str
+
 
 _UNREADABLE_RESULT_COMMENT = "AI reviewer returned an unreadable result; escalating to a human."
 
@@ -218,24 +231,27 @@ class AiReviewApply:
                 return
             self._stage._escalate(run, step, Escalation(reason="MAX_REVISIONS", comment=feedback))
             return
-        if previous is not None and detect_stagnation(
-            previous, current, block_on=resolved.block_on
+        if previous is not None and self._stagnated(
+            run, step, RoundState(resolved, content, previous, current, feedback)
         ):
-            self._escalate_no_progress(run, step, feedback)
             return
         self._stage._decide(run, "REQUEST_CHANGES", feedback or content.summary)
         engine._sync_approval(run)
 
-    def _escalate_no_progress(
-        self, run: WorkflowExecution, step: WorkflowStepDef, feedback: str
-    ) -> None:
+    def _event_stagnation(self, run: WorkflowExecution, step: WorkflowStepDef) -> None:
+        """Record that the producer stopped converging, whatever happens next.
+
+        The event is the human-facing trace of a review loop that stalled:
+        with the default ``onExhausted`` the run carries on and the open
+        findings are attached to the approval as warnings, so the event
+        must still say why they were accepted.
+        """
         self._engine._event(
             run,
             "AI_REVIEW_STAGNATION",
             f"AI review of {step.name} made no progress on the blocking findings",
             metadata={"stepId": step.id, "stage": step.stage.lower()},
         )
-        self._stage._escalate(run, step, Escalation(reason="NO_PROGRESS", comment=feedback))
 
     def _previous_outcome(
         self, run: WorkflowExecution, step: WorkflowStepDef
@@ -266,20 +282,51 @@ class AiReviewApply:
         graph_max = self._engine._graph.max_revisions.get(step.id, resolved.max_revisions)
         return min(resolved.max_revisions, graph_max)
 
+    def _stagnated(
+        self,
+        run: WorkflowExecution,
+        step: WorkflowStepDef,
+        state: RoundState,
+    ) -> bool:
+        """End a round whose producer stopped converging; True when it did.
+
+        The stall is recorded either way — the human-facing trace of a
+        loop that gave up. What follows it is the project's choice: accept
+        the artifact with the open findings as warnings (the default) or
+        park the run for a human decision.
+        """
+        if not detect_stagnation(state.previous, state.current, block_on=state.resolved.block_on):
+            return False
+        self._event_stagnation(run, step)
+        if state.resolved.on_exhausted == "accept_with_warnings":
+            self._accept_with_warnings(run, step, state.content, reason="NO_PROGRESS")
+        else:
+            self._stage._escalate(
+                run, step, Escalation(reason="NO_PROGRESS", comment=state.feedback)
+            )
+        return True
+
     def _accept_with_warnings(
-        self, run: WorkflowExecution, step: WorkflowStepDef, content: ArtifactReviewContent
+        self,
+        run: WorkflowExecution,
+        step: WorkflowStepDef,
+        content: ArtifactReviewContent,
+        reason: str = "MAX_REVISIONS",
     ) -> None:
         engine = self._engine
         open_findings = render_feedback(list(content.findings), [])
-        comment = "AI review accepted with warnings (onExhausted: accept_with_warnings)."
+        comment = (
+            "AI review accepted with warnings "
+            f"(onExhausted: accept_with_warnings, reason: {reason})."
+        )
         if open_findings:
             comment += "\nStill open:\n" + open_findings
         self._stage._decide(run, "APPROVED", comment)
         engine._event(
             run,
             "AI_REVIEW_ACCEPTED_WITH_WARNINGS",
-            f"AI review of {step.name} accepted with warnings at the revision limit",
-            metadata={"stepId": step.id, "stage": step.stage.lower()},
+            f"AI review of {step.name} accepted with warnings ({reason})",
+            metadata={"stepId": step.id, "stage": step.stage.lower(), "reason": reason},
         )
         engine._sync_approval(run)
 
