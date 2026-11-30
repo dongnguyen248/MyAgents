@@ -1,161 +1,75 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useLlmProfiles } from '../../features/llm-profiles';
 import { useAsync } from '../../hooks/useAsync';
+import { assignedProfileId, profileSummary, sharedSummary } from '../../lib/agentLlm';
 import { messageOf } from '../../lib/message';
-import { api, backendBaseUrl } from '../../services/api';
+import { api } from '../../services/api';
 import type { Agent } from '../../types/agent';
-import type { AgentModelInput, ModelSettings } from '../../types/agentSetup';
-import { secretInputAttrs, textInputAttrs } from '../forms/inputAttrs';
+import type { ModelSettings } from '../../types/agentSetup';
+import type { LlmProfile } from '../../types/llm';
 
-type Draft = AgentModelInput;
+const NOT_AN_LLM_AGENT = 'This agent does not call an LLM, so it has no model to pick.';
+const NO_PROFILES = 'No LLM profiles are configured yet.';
 
-function initialDraft(agent: Agent, settings: ModelSettings): Draft {
-  const connection = settings.agentConnections[agent.type];
-  return {
-    agent: agent.type,
-    provider: connection?.provider ?? '',
-    baseUrl: connection?.baseUrl ?? '',
-    model: settings.agentModels[agent.type] ?? '',
-    apiKey: '',
-  };
-}
-
-type FieldProps = { draft: Draft; setDraft: (value: Draft) => void; settings: ModelSettings };
-
-function ProviderField({ draft, setDraft, settings }: FieldProps) {
-  return (
-    <label className="field">
-      <span>Provider</span>
-      <select
-        value={draft.provider}
-        onChange={(event) => setDraft({ ...draft, provider: event.target.value })}
-      >
-        <option value="">Inherit shared ({settings.provider})</option>
-        <option value="scripted">Scripted</option>
-        <option value="openai">OpenAI</option>
-        <option value="gemini">Gemini</option>
-        <option value="github-models">GitHub Models</option>
-        <option value="meta">Meta</option>
-        <option value="custom">OpenAI-compatible</option>
-      </select>
-    </label>
-  );
-}
-
-function ModelFields({ draft, setDraft, settings }: FieldProps) {
-  return (
-    <div className="stack-sm">
-      <ProviderField draft={draft} setDraft={setDraft} settings={settings} />
-      <label className="field">
-        <span>Model override</span>
-        <input
-          {...textInputAttrs('agent-llm-model')}
-          value={draft.model}
-          placeholder={settings.model || 'Shared model'}
-          onChange={(event) => setDraft({ ...draft, model: event.target.value })}
-        />
-      </label>
-      <label className="field">
-        <span>Endpoint override</span>
-        <input
-          {...textInputAttrs('agent-llm-endpoint')}
-          value={draft.baseUrl}
-          placeholder={settings.baseUrl || 'Inherit provider default'}
-          onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })}
-        />
-      </label>
-    </div>
-  );
-}
-
-function ClearKey({ draft, setDraft }: { draft: Draft; setDraft: (value: Draft) => void }) {
-  return (
-    <label className="check">
-      <input
-        type="checkbox"
-        checked={Boolean(draft.clearKey)}
-        onChange={(event) => setDraft({ ...draft, clearKey: event.target.checked, apiKey: '' })}
-      />{' '}
-      Remove agent key
-    </label>
-  );
-}
-
-function KeyField({
-  draft,
-  setDraft,
-  configured,
-}: {
-  draft: Draft;
-  setDraft: (value: Draft) => void;
-  configured: boolean;
-}) {
-  return (
-    <div className="stack-sm">
-      <label className="field">
-        <span>Agent API key</span>
-        <input
-          type="password"
-          {...secretInputAttrs('agent-llm-secret')}
-          value={draft.apiKey ?? ''}
-          placeholder={
-            configured ? 'Stored; leave blank to keep' : 'Inherit shared key when permitted'
-          }
-          onChange={(event) => setDraft({ ...draft, apiKey: event.target.value, clearKey: false })}
-        />
-      </label>
-      {configured && <ClearKey draft={draft} setDraft={setDraft} />}
-    </div>
-  );
-}
-
-function useModelForm({ agent, settings }: { agent: Agent; settings: ModelSettings }) {
-  const [draft, setDraft] = useState(() => initialDraft(agent, settings));
+function useAssignment(agent: Agent, current: string) {
+  const [value, setValue] = useState(current);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
-  const [current, setCurrent] = useState(settings);
   async function save() {
     setBusy(true);
     setStatus('');
     try {
-      setCurrent(await api.saveAgentModel(draft));
-      setDraft({ ...draft, apiKey: '', clearKey: false });
-      setStatus('Saved. The next model call uses these settings.');
+      await api.assignAgentProfile(agent.id, value || null);
+      setStatus(
+        `Saved. ${value ? 'The next model call uses this profile.' : 'This agent now inherits the shared settings.'}`,
+      );
     } catch (error) {
       setStatus(`Could not save: ${messageOf(error)}`);
     } finally {
       setBusy(false);
     }
   }
-  return { draft, setDraft, status, busy, current, save };
+  return { value, setValue, status, busy, save };
 }
 
-function ModelNotice() {
+function ProfileField({
+  value,
+  profiles,
+  onChange,
+}: {
+  value: string;
+  profiles: LlmProfile[];
+  onChange: (next: string) => void;
+}) {
   return (
-    <p className="note">
-      Blank fields inherit shared settings. A different endpoint may require its own key.
-      Complex-tier requests may use the shared model.
-    </p>
+    <label className="field">
+      <span>LLM profile</span>
+      <select value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">Inherit the shared settings</option>
+        {profiles.map((profile) => (
+          <option key={profile.id} value={profile.id}>
+            {profile.name}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
-function ModelForm({ agent, settings }: { agent: Agent; settings: ModelSettings }) {
-  const { draft, setDraft, status, busy, current, save } = useModelForm({ agent, settings });
+function ChosenEndpoint({ profile, settings }: { profile?: LlmProfile; settings?: ModelSettings }) {
+  if (profile) {
+    return <p className="note">{profileSummary(profile)}</p>;
+  }
+  return <p className="note">Shared settings: {sharedSummary(settings)}</p>;
+}
+
+function SaveRow({ busy, status }: { busy: boolean; status: string }) {
   return (
-    <form
-      className="stack-sm"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
-      <ModelFields draft={draft} setDraft={setDraft} settings={settings} />
-      <KeyField
-        draft={draft}
-        setDraft={setDraft}
-        configured={Boolean(current.agentConnections[agent.type]?.keyConfigured)}
-      />
-      <ModelNotice />
-      {!backendBaseUrl && <p className="note">Demo mode: changes last only for this session.</p>}
+    <>
+      <p className="note">
+        Endpoints and keys live on the <Link to="/llm">LLM settings</Link> page.
+      </p>
       <button className="btn btn-primary" type="submit" disabled={busy}>
         {busy ? 'Saving…' : 'Save LLM settings'}
       </button>
@@ -164,27 +78,110 @@ function ModelForm({ agent, settings }: { agent: Agent; settings: ModelSettings 
           {status}
         </p>
       )}
+    </>
+  );
+}
+
+function AssignmentForm({
+  agent,
+  profiles,
+  current,
+  settings,
+}: {
+  agent: Agent;
+  profiles: LlmProfile[];
+  current: string;
+  settings?: ModelSettings;
+}) {
+  const { value, setValue, status, busy, save } = useAssignment(agent, current);
+  const chosen = profiles.find((profile) => profile.id === value);
+  return (
+    <form
+      className="stack-sm"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <ProfileField value={value} profiles={profiles} onChange={setValue} />
+      <ChosenEndpoint profile={chosen} settings={settings} />
+      <SaveRow busy={busy} status={status} />
     </form>
   );
 }
 
-export function AgentProfilePicker({ agent }: { agent: Agent }) {
-  const settings = useAsync(api.getModelSettings);
+function NoProfiles() {
+  return (
+    <p className="alert" role="alert">
+      {NO_PROFILES} Add one on the <Link to="/llm">LLM settings</Link> page, then pick it here.
+    </p>
+  );
+}
+
+function unsupportedReason(agent: Agent): string | null {
   if (agent.type === 'test') {
-    return <p className="note">The Test agent runs commands and does not call an LLM.</p>;
+    return NOT_AN_LLM_AGENT;
   }
-  if (agent.custom || agent.id !== `agent-${agent.type}`) {
-    return <p className="note">Per-agent LLM settings are not supported for this agent.</p>;
+  const standard = agent.id === `agent-${agent.type}` && !agent.custom;
+  return standard ? null : 'Per-agent LLM settings are not supported for this agent.';
+}
+
+function Failure({ error }: { error: Error }) {
+  return (
+    <p className="alert" role="alert">
+      Cannot load LLM profiles: {error.message}
+    </p>
+  );
+}
+
+function LoadedPicker({
+  agent,
+  profiles,
+  assignments,
+  settings,
+}: {
+  agent: Agent;
+  profiles: LlmProfile[];
+  assignments: Record<string, string>;
+  settings?: ModelSettings;
+}) {
+  const current = assignedProfileId(assignments, agent.type);
+  return (
+    <AssignmentForm
+      key={`${agent.id}:${current}`}
+      agent={agent}
+      profiles={profiles}
+      current={current}
+      settings={settings}
+    />
+  );
+}
+
+/** The LLM section of an agent: pick one of the configured profiles. */
+export function AgentProfilePicker({ agent }: { agent: Agent }) {
+  const profiles = useLlmProfiles();
+  const assignments = useAsync(api.llmAssignments);
+  const settings = useAsync(api.getModelSettings);
+  const reason = unsupportedReason(agent);
+  if (reason) {
+    return <p className="note">{reason}</p>;
   }
-  if (settings.error) {
-    return (
-      <p className="alert" role="alert">
-        Cannot load model settings: {settings.error.message}
-      </p>
-    );
+  const failure = profiles.error ?? assignments.error;
+  if (failure) {
+    return <Failure error={failure} />;
   }
-  if (!settings.data) {
-    return <p className="note">Loading model settings…</p>;
+  if (!profiles.data || !assignments.data) {
+    return <p className="note">Loading LLM profiles…</p>;
   }
-  return <ModelForm agent={agent} settings={settings.data} />;
+  if (!profiles.data.length) {
+    return <NoProfiles />;
+  }
+  return (
+    <LoadedPicker
+      agent={agent}
+      profiles={profiles.data}
+      assignments={assignments.data}
+      settings={settings.data}
+    />
+  );
 }

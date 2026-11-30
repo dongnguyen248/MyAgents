@@ -237,3 +237,18 @@ def test_loading_models_works_without_a_profile_store(
         "/llm/models", json={"provider": "custom", "baseUrl": "http://x/v1"}
     )
     assert response.json() == ["muse-chat"]
+
+
+def test_the_assignments_endpoint_lists_agent_types(
+    client: TestClient, service: _StubService
+) -> None:
+    client.put("/llm/profiles/local-proxy", json=PROFILE)
+    client.put("/agents/agent-spec/llm", json={"profileId": "local-proxy"})
+    assert client.get("/llm/assignments").json() == {"spec": "local-proxy"}
+
+
+def test_without_a_store_there_are_no_assignments(service: _StubService) -> None:
+    service._llm_profiles = None
+    app = FastAPI()
+    app.include_router(llm_router(service))
+    assert TestClient(app).get("/llm/assignments").json() == {}

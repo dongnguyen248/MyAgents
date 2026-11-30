@@ -78,10 +78,16 @@ protocol under `/v1`. Create a profile with:
 Saving a profile does not route anything by itself: the model settings
 (provider, base URL, key, model) are what the routing gateway reads.
 
-- `PUT /agents/{agent_id}/llm` puts one agent on a profile. That writes
-  the endpoint into the settings' `agentConnections[agent]` and the model
-  into `agentModels[agent]`, which is exactly what the agent page's own
-  LLM form writes. Unassigning or deleting the profile clears both.
+- **Agent pages**: the LLM section of an agent is a picker over these
+  profiles — it lists them by name and shows the endpoint of the chosen
+  one. Nothing is typed per agent any more; adding an endpoint is a
+  profile, and picking it is one select. `GET /llm/assignments` returns
+  the current choice per agent type (agent type → profile id).
+- `PUT /agents/{agent_id}/llm` is what the picker saves with. It writes
+  the endpoint into the settings' `agentConnections[agent]` and the
+  model into `agentModels[agent]`, which is what the routing gateway
+  reads; "inherit the shared settings" (a `null` profile id) or deleting
+  the profile clears both again.
 - On a fresh install — settings still say `scripted` — the first profile
   saved with a model **becomes the shared model**, so a setup done
   entirely on the LLM page works. Once a provider is configured this

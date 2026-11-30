@@ -35,9 +35,9 @@ def test_an_omitted_key_keeps_the_stored_one_and_clear_key_drops_it() -> None:
     base = {"provider": "custom", "baseUrl": "http://proxy/v1", "model": "m", "apiKey": "sk-1"}
     store.save("p", base)
     store.save("p", {**{k: v for k, v in base.items() if k != "apiKey"}, "name": "renamed"})
-    assert store.key_for("p") == "sk-1"
+    assert (store.find("p") or {})["apiKey"] == "sk-1"
     store.save("p", {"clearKey": True})
-    assert store.key_for("p") == ""
+    assert (store.find("p") or {})["apiKey"] == ""
 
 
 def test_the_custom_provider_needs_a_base_url() -> None:
@@ -97,7 +97,7 @@ def test_a_saved_profile_survives_a_restart(tmp_path: Path) -> None:
     first.assign("plan", "p")
     second = _store(tmp_path)
     assert second.find("p") is not None
-    assert second.key_for("p") == "sk-9"
+    assert (second.find("p") or {})["apiKey"] == "sk-9"
     assert second.profile_of_agent("plan") == "p"
 
 

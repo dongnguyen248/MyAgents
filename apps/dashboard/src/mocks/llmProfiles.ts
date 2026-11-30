@@ -37,14 +37,14 @@ export const llmProfiles: LlmProfile[] = [
   },
 ];
 
-/** Which profile each platform agent starts on (agent id -> profile id). */
+/** Which profile each platform agent starts on (agent type -> profile id). */
 export const agentProfileSeed: Record<string, string> = {
-  'spec-agent': 'openai-primary',
-  'plan-agent': 'openai-primary',
-  'task-agent': 'openai-primary',
-  'implement-agent': 'local-proxy',
-  'review-agent': 'local-proxy',
-  'fix-agent': 'local-proxy',
+  spec: 'openai-primary',
+  plan: 'openai-primary',
+  task: 'openai-primary',
+  implement: 'local-proxy',
+  review: 'local-proxy',
+  fix: 'local-proxy',
 };
 
 /** Model ids the mock "loads" per provider when the endpoint is reachable. */

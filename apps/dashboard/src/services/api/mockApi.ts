@@ -278,7 +278,7 @@ const profileStore: LlmProfile[] = llmProfiles.map((profile) => ({ ...profile })
 /** agent id -> profile id; the seed keeps the demo agents on sensible profiles. */
 const agentProfile: Record<string, string> = { ...agentProfileSeed };
 const withProfile = (agent: Agent): Agent =>
-  agentProfile[agent.id] ? { ...agent, llmProfileId: agentProfile[agent.id] } : agent;
+  agentProfile[agent.type] ? { ...agent, llmProfileId: agentProfile[agent.type] } : agent;
 const findAgent = (id: string): Agent | undefined => {
   const agent = agents.find((entry) => entry.id === id);
   return agent ? withProfile(agent) : undefined;
@@ -321,7 +321,7 @@ function mergeProfile(input: LlmProfileInput, existing?: LlmProfile): LlmProfile
 
 const mockSkillOverrides: Record<string, string[]> = {};
 const mockRuleOverrides: Record<string, string[]> = {};
-let mockModelSettings = { provider: 'scripted', model: '', baseUrl: '', keyConfigured: false,
+const mockModelSettings = { provider: 'scripted', model: '', baseUrl: '', keyConfigured: false,
   agentModels: {} as Record<string, string>, agentConnections: {} as Record<string, import('../../types/agentSetup').AgentConnection> };
 
 export const mockApi: FactoryApi = {
@@ -347,14 +347,6 @@ export const mockApi: FactoryApi = {
     return delay([...selected]);
   },
   getModelSettings: () => delay(mockModelSettings),
-  saveAgentModel: (input) => {
-    const previous = mockModelSettings.agentConnections[input.agent];
-    mockModelSettings = { ...mockModelSettings,
-      agentModels: { ...mockModelSettings.agentModels, [input.agent]: input.model },
-      agentConnections: { ...mockModelSettings.agentConnections, [input.agent]: { provider: input.provider,
-        baseUrl: input.baseUrl, keyConfigured: input.clearKey ? false : Boolean(input.apiKey || previous?.keyConfigured) } } };
-    return delay(mockModelSettings);
-  },
   readSkillFile: async () => { throw new Error('File access requires the API backend.'); },
   saveSkillFile: async () => { throw new Error('File access requires the API backend.'); },
 
@@ -377,9 +369,9 @@ export const mockApi: FactoryApi = {
     if (at >= 0) {
       profileStore.splice(at, 1);
     }
-    for (const [agentId, profileId] of Object.entries(agentProfile)) {
+    for (const [agentType, profileId] of Object.entries(agentProfile)) {
       if (profileId === id) {
-        delete agentProfile[agentId];
+        delete agentProfile[agentType];
       }
     }
     return delay(undefined);
@@ -419,12 +411,13 @@ export const mockApi: FactoryApi = {
       return Promise.reject(new Error(`Unknown agent '${agentId}'`));
     }
     if (profileId) {
-      agentProfile[agentId] = profileId;
+      agentProfile[agent.type] = profileId;
     } else {
-      delete agentProfile[agentId];
+      delete agentProfile[agent.type];
     }
     return delay(withProfile(agent));
   },
+  llmAssignments: () => delay({ ...agentProfile }),
   createAgent: (input) => {
     const created = makeCustomAgent(input);
     agents.push(created);

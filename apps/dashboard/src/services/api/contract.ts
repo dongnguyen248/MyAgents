@@ -1,6 +1,6 @@
 import type { ActivityEvent, ActivityFilter } from '../../types/activity';
 import type { Agent, AgentConfig, AgentInput, AgentRun } from '../../types/agent';
-import type { AgentModelInput, ModelSettings } from '../../types/agentSetup';
+import type { ModelSettings } from '../../types/agentSetup';
 import type { Approval, ApprovalDecisionInput } from '../../types/approval';
 import type { MapEvent, MapSnapshot } from '../../types/map';
 import type { MetricsOverview } from '../../types/metrics';
@@ -36,7 +36,6 @@ export interface FactoryApi {
   getAgentSkills(id: string): Promise<string[]>;
   saveAgentSkills(id: string, skills: string[]): Promise<string[]>;
   getModelSettings(): Promise<ModelSettings>;
-  saveAgentModel(input: AgentModelInput): Promise<ModelSettings>;
   readSkillFile(id: string, path: string): Promise<string>;
   saveSkillFile(id: string, path: string, content: string): Promise<void>;
 
@@ -49,6 +48,8 @@ export interface FactoryApi {
   testLlmProfile(id: string): Promise<LlmTestResult>;
   /** Points one agent at a profile; null clears the assignment. */
   assignAgentProfile(agentId: string, profileId: string | null): Promise<Agent>;
+  /** Agent type -> profile id, for the pickers on the agent pages. */
+  llmAssignments(): Promise<Record<string, string>>;
 
   listTasks(filter?: TaskFilter): Promise<Task[]>;
   getTask(id: string): Promise<Task | undefined>;
