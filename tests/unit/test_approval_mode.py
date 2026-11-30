@@ -38,7 +38,9 @@ def test_defaults_are_human_with_three_revisions() -> None:
     resolved = resolve_approval_mode(_step(), None)
     assert resolved.mode == "human"
     assert resolved.max_revisions == 3
-    assert resolved.on_exhausted == "escalate"
+    # A gate that stops converging reports and moves on; parking the run
+    # on a human is opt-in (configuration.approval.onExhausted: escalate).
+    assert resolved.on_exhausted == "accept_with_warnings"
     assert resolved.block_on == ("BLOCKER", "MAJOR")
 
 

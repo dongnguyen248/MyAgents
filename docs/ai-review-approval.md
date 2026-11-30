@@ -4,10 +4,14 @@ How the SPEC, PLAN, and TASK gates work when a project lets an AI
 reviewer decide instead of a human. The producer agent writes the
 artifact; the `artifact-review` agent reviews it; on `APPROVE` the run
 advances, on `REQUEST_CHANGES` the findings go back to the *same*
-producer, which revises and is reviewed again. The loop is bounded; a
-run that does not converge escalates to a human. Human approval is
-unchanged for projects that keep `mode: human`, and a human can
-override an AI gate at any time.
+producer, which revises and is reviewed again. The loop is bounded and
+**a run that does not converge does not stop**: by default
+(`onExhausted: accept_with_warnings`) the artifact is approved with the
+open findings attached as warnings, the round is recorded, and the run
+continues — the review reports, the human reads, nobody is parked
+waiting for a decision. A project that wants the human gate back sets
+`onExhausted: escalate`. Human approval is unchanged for projects that
+keep `mode: human`, and a human can override an AI gate at any time.
 
 Design invariants:
 
@@ -103,8 +107,8 @@ Project profile, `configuration.approval`:
 | --- | --- | --- | --- |
 | `mode` | `ai` / `human` / `none` | from the workflow step | Who decides the SPEC/PLAN/TASK gates. |
 | `perStage` | map of step id → the same keys | — | Per-stage overrides; highest precedence. |
-| `maxRevisions` | integer 1..10 | 4 in `ai` mode, 3 in `human` | Producer revisions (review rounds) allowed per gate before escalation. |
-| `onExhausted` | `escalate` / `accept_with_warnings` | `escalate` | What happens when `maxRevisions` is used up. `accept_with_warnings` approves with the open findings attached as warnings. |
+| `maxRevisions` | integer 1..10 | 4 in `ai` mode, 3 in `human` | Producer revisions (review rounds) allowed per gate before the loop ends. |
+| `onExhausted` | `accept_with_warnings` / `escalate` | `accept_with_warnings` | What happens when the loop stops converging: `maxRevisions` used up **or** the rounds stagnate (same blockers, no real edit). `accept_with_warnings` approves with the open findings attached as warnings and keeps the run moving; `escalate` parks it for a human decision. |
 | `blockOn` | list of `BLOCKER` / `MAJOR` / `MINOR` / `NIT` | `BLOCKER`, `MAJOR` | Severities that block approval. `BLOCKER` is always forced in. |
 | `channel` | existing channel keys | — | Approval channel (dashboard / Teams), unchanged from Phase 8. |
 | `notifyOnEscalation` | boolean | `false` | Teams channel only: send one informational message when a gate escalates (never per-round cards in `ai` mode). |
@@ -139,7 +143,8 @@ when a project has none); AI gates report `aiReviewFirstPassRate`,
 
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
-| Gate escalates with `NO_PROGRESS` after a few rounds | The producer edits the artifact but the same blockers stay open (or the findings are genuinely unfixable in one pass) | Read the round timeline (Approvals → AI reviewed, or the run page): if the producer is ignoring a finding, Resume with guidance naming it; if the finding is wrong, Approve anyway with a reason. |
+| `AI_REVIEW_STAGNATION` + `AI_REVIEW_ACCEPTED_WITH_WARNINGS` after a few rounds | The producer edits the artifact but the same blockers stay open (or the findings are genuinely unfixable in one pass). The artifact is accepted with those findings as warnings; the run continues. | Read the round timeline (Approvals → AI reviewed, or the run page) when you review the result: if the producer ignored a finding, Resume with guidance naming it; if the finding is wrong, tighten the checklist or the `blockOn` set. Set `onExhausted: escalate` for the stage if you want that gate to stop the run instead. |
+| Gate escalates with `NO_PROGRESS` | The project opted into `onExhausted: escalate` and the loop stalled | Read the round timeline, then Resume with guidance or Approve anyway with a reason. |
 | Reviewer too strict — MINOR/NIT findings block progress | `blockOn` widened beyond `BLOCKER`/`MAJOR`, or the checklist asks for more than the stage needs | Reset `blockOn` to the default; trim `instructions/checklist_<stage>.md` in the artifact-review package (it is on the agent's harness surface). |
 | Reviewer too lenient — bad artifacts pass | The stage checklist is thin, or the reviewer model profile is too weak | Strengthen the checklist; point `agents.artifact-review.modelProfile` at a stronger profile. Mechanical checks only cover structure/traceability — judgement is the model's. |
 | Cost: too many model calls per run | Every round is one reviewer call plus one producer revision call; `maxRevisions` 4 × 3 gates is the worst case of 12 rounds | Lower `maxRevisions` per project or per stage; put a cheaper model on the reviewer for early stages; watch `aiReviewAvgRounds` to see the real average. |

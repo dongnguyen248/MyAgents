@@ -38,7 +38,12 @@ APPROVAL_MODES = ("ai", "human", "none")
 ON_EXHAUSTED_ACTIONS = ("escalate", "accept_with_warnings")
 FINDING_SEVERITIES = ("BLOCKER", "MAJOR", "MINOR", "NIT")
 DEFAULT_BLOCK_ON = ("BLOCKER", "MAJOR")
-DEFAULT_ON_EXHAUSTED = "escalate"
+#: What a gate does when its AI-review loop stops converging. The default
+#: is to accept the artifact with the open findings attached as warnings:
+#: the loop still reviews and reports, but it never parks a run on a human
+#: decision. A project that wants the human gate back sets
+#: ``configuration.approval.onExhausted: escalate``.
+DEFAULT_ON_EXHAUSTED = "accept_with_warnings"
 MIN_PROFILE_MAX_REVISIONS = 1
 MAX_PROFILE_MAX_REVISIONS = 10
 DEFAULT_MAX_REVIEW_ROUNDS = 12
