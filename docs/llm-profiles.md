@@ -126,8 +126,18 @@ WARNING asf.agents.spec.agent: Spec model response rejected due to missing secti
 
 The failure banner lists every missing section on one line, so the
 counts (`replyChars`, `finishReason`, `repairsAttempted`) stay visible
-next to them. A chat-UI bridge
-(such as muse2api, which flattens the prompt into one user message) may
-answer conversationally; if the retry also comes back without headings,
-the model behind the proxy is not following the template and a different
-model or provider is the fix.
+next to them.
+
+The second attempt is sent as a **new turn** — the first prompt is left
+untouched and a `user` turn that names the missing headings and says
+"never ask questions" is appended to it. That matters for a chat-UI bridge such as
+muse2api: it flattens the prompt into one message and keeps the thread,
+so a prefix-extending request lets it send only the new text, and the
+assistant answers the question it has just asked ("shall I draft it?").
+Rewriting the first message instead re-sent the whole prompt and the
+model simply asked the same question again.
+
+If the retry also comes back without headings, the model behind the
+proxy is not following the template: a chat assistant replies in prose
+no matter how the contract is worded, so a different model or provider
+(one that accepts `system` messages as instructions) is the fix.

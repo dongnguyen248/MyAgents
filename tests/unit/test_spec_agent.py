@@ -611,6 +611,14 @@ class SpecAgentTests(unittest.TestCase):
         retry_user_msg = gateway.requests[1].messages[-1].content
         self.assertIn(missing_sec, retry_user_msg)
         self.assertIn("Never ask questions", retry_user_msg)
+        # The retry is a new turn, not a rewrite of the first prompt: a
+        # chat-UI bridge keeps the thread and only sends the new text.
+        first_prompt = gateway.requests[0].messages
+        self.assertEqual(gateway.requests[1].messages[: len(first_prompt)], first_prompt)
+        self.assertEqual(
+            [m.role for m in gateway.requests[1].messages[len(first_prompt) :]],
+            ["user"],
+        )
 
         usage = res.artifacts[0].metadata["usage"]
         self.assertGreater(usage["promptTokens"], 0)
