@@ -14,6 +14,7 @@ open / merged / closed, whatever the provider calls them natively.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from asf.tools.changeset import ChangeSet
@@ -71,6 +72,10 @@ class HostingError(Exception):
 class HostingProvider(Protocol):
     """The operations the CI / merge workflow steps need from a host."""
 
+    def verify_access(self, *, local_repo: Path | None = None) -> None:
+        """Validate read and write access before starting a hosted run."""
+        ...
+
     def push_changeset(
         self,
         *,
@@ -81,6 +86,10 @@ class HostingProvider(Protocol):
     ) -> PushResult:
         """Commit the change set onto ``branch`` (created from
         ``base_branch`` when missing; appended to when it exists)."""
+        ...
+
+    def remote_branch_head(self, *, branch: str) -> str | None:
+        """Return the remote head commit SHA for ``branch``, or None."""
         ...
 
     def open_change_request(
@@ -103,7 +112,7 @@ class HostingProvider(Protocol):
         self,
         *,
         branch: str,
+        commit_sha: str | None = None,
     ) -> PipelineRef | None:
-        """The latest CI pipeline for ``branch``; None when the project
-        has no pipeline for it (e.g. no CI configured)."""
+        """The latest CI pipeline for ``branch`` (or ``commit_sha``); None when absent."""
         ...
