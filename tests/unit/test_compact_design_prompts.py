@@ -383,18 +383,17 @@ def test_clean_retry_history():
     missing = ["## Background / Goal", "## Acceptance criteria"]
     retry_msgs = _build_retry_messages(initial_msgs, missing)
 
-    # Retry messages must NOT contain an assistant turn
+    # The first prompt is untouched and the rejected reply is not echoed
+    # back: the note is one new user turn, so a chat-UI bridge that keeps
+    # the thread sends only that turn and the model can answer it.
     roles = [m.role for m in retry_msgs]
-    assert roles == ["system", "user"]
-    assert "assistant" not in roles
-    # User message contains original content plus the clean retry note
-    assert "User requirement" in retry_msgs[1].content
-    expected_note = (
-        "Previous attempt omitted required template section(s):"
-        " ## Background / Goal, ## Acceptance criteria"
-    )
-    assert expected_note in retry_msgs[1].content
-    assert "Never ask questions" in retry_msgs[1].content
+    assert roles == ["system", "user", "user"]
+    assert retry_msgs[0].content == "System instruction"
+    assert retry_msgs[1].content == "User requirement"
+    for heading in missing:
+        assert heading in retry_msgs[-1].content
+    assert "Never ask questions" in retry_msgs[-1].content
+    assert "conversation" in retry_msgs[-1].content
 
 
 def test_runtime_pipeline_ts_and_python_tasks(tmp_path):

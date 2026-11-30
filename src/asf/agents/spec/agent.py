@@ -59,22 +59,33 @@ def _log_rejected(attempt: int, missing: list[str], content: str) -> None:
     )
 
 
+def _retry_note(missing: list[str]) -> str:
+    """The follow-up turn that asks for the document a second time."""
+    headings = "\n".join(missing)
+    return (
+        "Yes — write the specification now. The message above is the assignment, "
+        "not a conversation.\n"
+        "Reply with the document only and put each of these headings on its own line, "
+        f"exactly as written:\n{headings}\n"
+        "Start at the first line with the specification title. Never ask questions, "
+        "never request clarification, never describe the prompt back."
+    )
+
+
 def _build_retry_messages(
     messages: list[ModelMessage],
     missing: list[str],
 ) -> list[ModelMessage]:
-    missing_str = ", ".join(missing)
-    note = (
-        f"\n\nNote: Previous attempt omitted required template section(s): {missing_str}.\n"
-        "Write each of those headings exactly as shown, on its own line, starting with ## .\n"
-        "Output the complete specification immediately with all required sections.\n"
-        "Never ask questions, request clarification, or engage in conversation."
-    )
-    user_msg = messages[-1]
-    return [
-        *messages[:-1],
-        ModelMessage(role="user", content=user_msg.content + note),
-    ]
+    """The conversation to send for the second attempt.
+
+    The first prompt stays exactly as it was and the note is appended as
+    a new user turn — the rejected reply is not echoed back. A chat-UI
+    bridge (muse2api) keeps the thread and sends only the text of a
+    prefix-extending request, so the assistant answers the question it
+    has just asked ("shall I draft it?") instead of being handed the whole
+    prompt again, which only made it ask the same thing twice.
+    """
+    return [*messages, ModelMessage(role="user", content=_retry_note(missing))]
 
 
 def _merge_response(first: ModelResponse, second: ModelResponse) -> ModelResponse:
