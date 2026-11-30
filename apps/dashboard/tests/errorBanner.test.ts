@@ -68,6 +68,27 @@ test('detail lines render numbers and booleans, not only strings', () => {
   ]);
 });
 
+test('a list of values renders on one line so the counts stay visible', () => {
+  assert.deepEqual(
+    errorDetailLines({
+      missingSections: ['## Background / Goal', '## Scope (in / out)'],
+      replyChars: 321,
+      finishReason: 'stop',
+    }),
+    [
+      'missingSections: ## Background / Goal, ## Scope (in / out)',
+      'replyChars: 321',
+      'finishReason: stop',
+    ],
+  );
+});
+
+test('a very long list is cut with an ellipsis', () => {
+  const many = errorDetailLines({ missingSections: Array(40).fill('## Heading') });
+  assert.equal(many.length, 1);
+  assert.ok(many[0].endsWith('…'));
+});
+
 test('no banner for a run that has not failed', () => {
   assert.equal(errorBannerText(workflow({ status: 'RUNNING' })), null);
   assert.equal(errorBannerText(workflow({ status: 'FAILED', error: null })), null);

@@ -81,3 +81,12 @@ def test_titles_are_compared_after_normalisation() -> None:
 def test_the_canonical_form_is_idempotent() -> None:
     once = canonicalize_sections("### 1. Background / Goal", REQUIRED)
     assert canonicalize_sections(once, REQUIRED) == once == "## Background / Goal"
+
+
+def test_spacing_inside_a_title_is_optional() -> None:
+    reply = "## Background/Goal\n## Scope (in/out)\n## Acceptance criteria"
+    assert missing_sections(reply, REQUIRED) == []
+    assert canonicalize_sections(reply, REQUIRED).splitlines()[:2] == [
+        "## Background / Goal",
+        "## Scope (in / out)",
+    ]
