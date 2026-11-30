@@ -491,3 +491,22 @@ class QueueMixin:
             if self._drive_stopped:
                 return None
             self._drive_condition.wait()
+
+
+def run_claimed_manual(service: Any, run_id: str, action: Callable[[], Any]) -> None:
+    """Atomically take over a queued or idle run for manual execution."""
+    with service._drive_condition:
+        service._drive_condition.wait_for(lambda: run_id not in service._drive_active)
+        was_queued = service._queue.remove(run_id)
+        service._drive_active.add(run_id)
+    try:
+        action()
+    finally:
+        service._invalidate_runs_cache()
+        service._apply_requested_cancel(run_id)
+        service._advance_split_chain(run_id)
+        with service._drive_condition:
+            service._drive_active.discard(run_id)
+            service._drive_condition.notify_all()
+    if was_queued:
+        service._drive_in_background(run_id)

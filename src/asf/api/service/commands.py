@@ -40,6 +40,7 @@ from asf.api.service.approval_context import (
     record_decision,
 )
 from asf.api.service.escalation_ops import EscalationResume, resume_escalated_run
+from asf.api.service.queue import run_claimed_manual
 from asf.approval.errors import ApprovalError
 from asf.configuration.project import (
     NEW_PROJECT_WORKSPACE_MODE,
@@ -725,10 +726,9 @@ class CommandsMixin:
 
     def tick_run(self, run_id: str) -> dict[str, Any] | None:
         self._invalidate_runs_cache()
-        # A manual tick must not race the run's background drive: wait
-        # for the drive to park the run, then tick (usually a no-op).
-        self._wait_for_drive(run_id)
-        self._engine.tick(run_id)
+        # A manual tick must not race the run's background drive: claim the
+        # run atomically under _drive_condition before calling engine.tick.
+        run_claimed_manual(self, run_id, lambda: self._engine.tick(run_id))
         # Observation delivery is at-least-once; a retry happens later.
         with suppress(RuntimeError):
             self._engine.flush_observations(run_id)
