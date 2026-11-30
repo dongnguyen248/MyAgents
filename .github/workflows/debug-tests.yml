@@ -1,0 +1,37 @@
+name: Debug tests
+on: push
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[dev]'
+      - name: Publish pytest output
+        if: always()
+        run: |
+          set +e
+          pytest -q --tb=short -p no:cacheprovider > /tmp/pytest.txt 2>&1
+          echo "exit=$?"
+          tail -c 12000 /tmp/pytest.txt > /tmp/tail.txt
+          python - <<'PY' > /tmp/body.json
+          import json, pathlib
+          text = pathlib.Path('/tmp/tail.txt').read_text(errors='replace')
+          print(json.dumps({"text": text[:60000]}))
+          PY
+          STATUS=$( [ -s /tmp/pytest.txt ] && grep -q "failed" /tmp/pytest.txt && echo failure || echo success )
+          gh api -X POST /repos/${GITHUB_REPOSITORY}/check-runs \
+            -H "Accept: application/vnd.github+json" \
+            -f name="pytest output" -f head_sha="${GITHUB_SHA}" \
+            -f status=completed -f conclusion=neutral \
+            -f output[title]="pytest" -f output[summary]="see text" \
+            --input <(python - <<'PY'
+          import json
+          text = open('/tmp/tail.txt').read()[:60000]
+          print(json.dumps({"name":"pytest output","head_sha":__import__('os').environ['GITHUB_SHA'],"status":"completed","conclusion":"neutral","output":{"title":"pytest","summary":"tail","text":text}}))
+          PY
+          )
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
