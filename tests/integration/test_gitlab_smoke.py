@@ -1,4 +1,13 @@
-"""Opt-in integration smoke test against a live/local GitLab instance."""
+"""Opt-in integration smoke test against a live/local GitLab instance.
+
+Run explicitly with ``ASF_RUN_SMOKE=1`` in the process environment::
+
+    $env:ASF_RUN_SMOKE = "1"
+    pytest tests/integration/test_gitlab_smoke.py -v -rA
+
+Connection variables (``ASF_SMOKE_GITLAB_URL``, ``ASF_SMOKE_GITLAB_TOKEN``,
+``ASF_SMOKE_GITLAB_RO_TOKEN``) are loaded from ``.env`` if not already set.
+"""
 
 from __future__ import annotations
 
@@ -60,6 +69,8 @@ def _run_git(cwd: Path, args: list[str], token: str | None = None) -> str:
 
 
 def test_gitlab_local_smoke_write_ro_and_push(tmp_path: Path) -> None:
+    if os.environ.get("ASF_RUN_SMOKE") != "1":
+        pytest.skip("Set ASF_RUN_SMOKE=1 to run local GitLab integration smoke test")
     problems = validate_smoke_vars(_ENV_VARS)
     if problems:
         pytest.skip(f"Missing/invalid smoke env var(s): {', '.join(problems)}")
