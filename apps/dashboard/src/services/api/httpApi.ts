@@ -2,7 +2,9 @@ import type { Agent } from '../../types/agent';
 import type { MapEvent, MapSnapshot } from '../../types/map';
 import type { Project } from '../../types/project';
 import type { LlmModelRequest, LlmProfile, LlmProfileInput, LlmTestResult } from '../../types/llm';
+import type { QueueSnapshot } from '../../types/queue';
 import type { Skill } from '../../types/skill';
+import type { StartRunInput } from '../../types/task';
 import type { RunDiagnostics, Workflow } from '../../types/workflow';
 import type { FactoryApi } from './contract';
 
@@ -10,6 +12,21 @@ import type { FactoryApi } from './contract';
  * REST implementation of FactoryApi. Endpoint paths are a proposal for the future
  * backend contract (see docs/architecture). Enabled by setting VITE_API_BASE_URL.
  */
+/** The POST /runs body for one StartRunInput (bulk reuses it per entry). */
+function runBody(input: StartRunInput) {
+  return {
+    taskId: input.taskId,
+    projectId: input.projectId,
+    inputs: { spec: { requirement: input.requirement } },
+    context: {
+      ...(input.title ? { title: input.title } : {}),
+      ...(input.priority ? { priority: input.priority } : {}),
+      ...(input.workflowType ? { workflowType: input.workflowType } : {}),
+      ...(input.skipApprovals?.length ? { skipApprovals: input.skipApprovals } : {}),
+    },
+  };
+}
+
 export function createHttpApi(baseUrl: string): FactoryApi {
   const qs = (o: object = {}) => {
     const p = new URLSearchParams();
@@ -59,18 +76,12 @@ export function createHttpApi(baseUrl: string): FactoryApi {
 
     listTasks: (f) => get(`/tasks${qs(f)}`),
     getTask: (id) => getOpt(`/tasks/${id}`),
-    startRun: (input) =>
-      send<Workflow>('/runs', 'POST', {
-        taskId: input.taskId,
-        projectId: input.projectId,
-        inputs: { spec: { requirement: input.requirement } },
-        context: {
-          ...(input.title ? { title: input.title } : {}),
-          ...(input.priority ? { priority: input.priority } : {}),
-          ...(input.workflowType ? { workflowType: input.workflowType } : {}),
-          ...(input.skipApprovals?.length ? { skipApprovals: input.skipApprovals } : {}),
-        },
+    startRun: (input) => send<Workflow>('/runs', 'POST', runBody(input)),
+    startRunsBulk: (inputs) =>
+      send<{ runs: Workflow[]; queue: QueueSnapshot }>('/runs/bulk', 'POST', {
+        runs: inputs.map(runBody),
       }),
+    getQueue: () => get<QueueSnapshot>('/queue'),
 
     listWorkflows: () => get('/workflows'),
     getWorkflow: (id) => getOpt(`/workflows/${id}`),

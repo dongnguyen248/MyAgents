@@ -37,6 +37,7 @@ from asf.api.service import (
     now_activity,
     run_selection,
 )
+from asf.api.service.queue import RunQueue
 from asf.api.service.review_state import (
     ai_review_waiting,
     approval_view_fields,
@@ -57,6 +58,10 @@ _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
 
 class QueriesMixin:
     _engine: Orchestrator
+    _queue: RunQueue
+    _max_concurrent_runs: int
+    is_waiting_for_slot: Callable[[str], bool]
+    queue_view: Callable[[str], dict[str, Any] | None]
     _metrics: MetricsProtocol | None
     _projects: dict[str, dict[str, Any]]
     _agent_id_for_type: Callable[[str | None], str | None]
@@ -206,6 +211,11 @@ class QueriesMixin:
         return value if value in _WORKFLOW_TYPES else "feature-development"
 
     def _task_status(self, run: WorkflowExecution) -> str:
+        # Registered but waiting for a drive slot: the task has not
+        # started, so naming the stage it will start at would imply
+        # work in progress.
+        if self.is_waiting_for_slot(run.id):
+            return "QUEUED"
         stage = run.state.stage
         if stage in _TASK_STATUSES:
             return stage
@@ -415,6 +425,10 @@ class QueriesMixin:
             return raw
         if run.paused:
             return "PAUSED"
+        # Admitted but still waiting for a drive slot: nothing is
+        # running yet, so calling it RUNNING would be a lie.
+        if self.is_waiting_for_slot(run.id):
+            return "QUEUED"
         if self._is_review_stage(run):
             return review_status(run, self._step_for_stage(run, run.state.stage))
         # The engine's coarse status calls both of these "WAITING",
@@ -472,6 +486,20 @@ class QueriesMixin:
             "suggestedActions": [],
         }
         if status in _TERMINAL_STAGES:
+            return waiting
+        if status == "QUEUED":
+            entry = self._queue.entry(run.id)
+            position = self._queue.position_of(run.id)
+            waiting["kind"] = "QUEUED"
+            if entry is not None:
+                waiting["since"] = _iso(entry.enqueued_at)
+                waiting["reason"] = (
+                    f"Waiting for a drive slot — position {position} in the "
+                    f"{entry.lane} lane ({self._max_concurrent_runs} runs at a time)"
+                )
+            else:
+                waiting["reason"] = "Waiting for a drive slot"
+            waiting["suggestedActions"] = ["cancel"]
             return waiting
         if status == "PAUSED":
             waiting["kind"] = "PAUSED"
@@ -925,6 +953,10 @@ class QueriesMixin:
             # an operator needs before deciding what to do with a
             # run that is not moving.
             "waiting": self._waiting(run, status),
+            # Admission queue: present only while the run is waiting for
+            # a drive slot, with its position, lane and the agent its
+            # next step will occupy.
+            "queue": self.queue_view(run.id),
             "driver": self._driver_view(run.id),
             # Local workspace of the run (direct/worktree mode, folder,
             # files written, undo-journal state) when the assembly

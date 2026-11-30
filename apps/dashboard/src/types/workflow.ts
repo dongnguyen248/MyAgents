@@ -1,3 +1,4 @@
+import type { QueueEntry } from './queue';
 import type { WorkflowType } from './task';
 
 export type WorkflowStepId =
@@ -12,7 +13,9 @@ export interface WorkflowStep {
   state: StepState;
 }
 
-export type WorkflowStatus = 'RUNNING' | 'WAITING_APPROVAL' | 'AI_REVIEWING' | 'WAITING_RETRY' | 'ESCALATED' | 'PAUSED' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN';
+export type WorkflowStatus =
+  | 'QUEUED'
+  | 'RUNNING' | 'WAITING_APPROVAL' | 'AI_REVIEWING' | 'WAITING_RETRY' | 'ESCALATED' | 'PAUSED' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN';
 
 /** The failure that ended a FAILED workflow run (absent otherwise). */
 export interface WorkflowError {
@@ -87,7 +90,16 @@ export interface WorkflowCurrentActivity {
 
 /** What a non-terminal run is waiting for, in operator terms. */
 export interface WorkflowWaiting {
-  kind: 'APPROVAL' | 'AI_REVIEW' | 'ESCALATED' | 'RETRY_WAIT' | 'STEP_RUNNING' | 'STALLED' | 'PAUSED' | 'NONE';
+  kind:
+    | 'QUEUED'
+    | 'APPROVAL'
+    | 'AI_REVIEW'
+    | 'ESCALATED'
+    | 'RETRY_WAIT'
+    | 'STEP_RUNNING'
+    | 'STALLED'
+    | 'PAUSED'
+    | 'NONE';
   since: string;
   reason?: string | null;
   retryAt?: string | null;
@@ -222,6 +234,8 @@ export interface Workflow {
   skippedApprovals?: string[];
   currentActivity?: WorkflowCurrentActivity | null;
   waiting?: WorkflowWaiting;
+  /** Set only while the run waits for a drive slot (see GET /queue). */
+  queue?: QueueEntry | null;
   driver?: WorkflowDriver;
   /** Local workspace block; null when the project has no local folder. */
   workspace?: WorkflowWorkspace | null;

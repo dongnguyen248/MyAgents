@@ -7,7 +7,7 @@ function describe(s: TaskStatus): [Tone, string] {
   if (s === 'FAILED' || s.endsWith('_REJECTED')) {return ['danger', '✕'];}
   if (s === 'CANCELLED') {return ['muted', '⊘'];}
   if (s.endsWith('_REVIEW') || s === 'READY_TO_MERGE') {return ['warn', '◔'];}
-  if (s === 'NEW') {return ['neutral', '○'];}
+  if (s === 'NEW' || s === 'QUEUED') {return ['neutral', s === 'NEW' ? '○' : '⋯'];}
   return ['info', '◐'];
 }
 

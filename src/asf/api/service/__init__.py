@@ -22,13 +22,13 @@ import logging
 import re
 import threading
 import time
-from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from asf.api.hosting_tokens import HostingTokens
 from asf.api.scheduler import RunScheduler
+from asf.api.service.queue import RunQueue
 from asf.configuration.project import (
     ProjectProfile,
     keep_changes_on_failure_of,
@@ -111,6 +111,7 @@ _RESULT_STATUS_MAP = {
 
 _TASK_STATUSES = {
     "NEW",
+    "QUEUED",
     "SPEC_DRAFT",
     "SPEC_REVIEW",
     "SPEC_REJECTED",
@@ -374,7 +375,9 @@ class FactoryService(QueriesMixin, CommandsMixin, DriverMixin, DiscoveryWatchMix
         self._drive_lock = threading.Lock()
         self._drive_condition = threading.Condition(self._drive_lock)
         self._drive_active: set[str] = set()
-        self._drive_queue: deque[str] = deque()
+        # Admission queue: runs admitted for driving but waiting for a
+        # slot (or ordered behind work in progress). See service/queue.py.
+        self._queue = RunQueue(clock=self._scheduler_clock)
         self._drive_workers: list[threading.Thread] = []
         self._drive_stopped = False
         # Cooperative cancellation: runs whose drive thread is mid-dispatch

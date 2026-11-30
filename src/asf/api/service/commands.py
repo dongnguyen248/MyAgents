@@ -13,7 +13,7 @@ import contextlib
 import os
 import threading
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import datetime
 from typing import Any
@@ -39,6 +39,7 @@ from asf.api.service.approval_context import (
     record_decision,
 )
 from asf.api.service.escalation_ops import EscalationResume, resume_escalated_run
+from asf.api.service.queue import LANE_RESUME
 from asf.approval.errors import ApprovalError
 from asf.configuration.project import (
     NEW_PROJECT_WORKSPACE_MODE,
@@ -333,7 +334,19 @@ class CommandsMixin:
         if view["status"] != "PENDING":
             # The gate is cleared: the run continues on its own to the
             # next approval gate (or to completion) — no manual tick.
-            self._drive_in_background(run.id)
+            # It jumps ahead of fresh work either way, because it already
+            # holds artifacts; a rejection sends it into rework.
+            rework = engine_decision in ("REJECT", "REQUEST_CHANGES")
+            self._drive_in_background(
+                run.id,
+                lane=LANE_RESUME,
+                reason="rework" if rework else "resume",
+                note=(
+                    "Sent back for rework after review"
+                    if rework
+                    else "Approval decided — continuing"
+                ),
+            )
         return view
 
     def _record_approval_decision(
@@ -449,6 +462,30 @@ class CommandsMixin:
                 requirement,
             )
         return self._start_run_once(task_id, project_id, inputs, context)
+
+    def start_runs(self, payloads: Sequence[Mapping[str, Any]]) -> list[WorkflowExecution]:
+        """Registers many runs at once; the queue decides what starts first.
+
+        Registering is not starting: each run is created and admitted to
+        the drive queue, and only ``maxConcurrentRuns`` of them get a
+        slot immediately — the rest wait their turn, in registration
+        order, and start as drives finish.
+        """
+        started: list[WorkflowExecution] = []
+        for payload in payloads:
+            task_id = str(payload.get("taskId") or "").strip()
+            project_id = str(payload.get("projectId") or "").strip()
+            if not task_id or not project_id:
+                raise ValueError("Every run needs a taskId and a projectId")
+            started.append(
+                self.start_run(
+                    task_id,
+                    project_id,
+                    inputs=payload.get("inputs"),
+                    context=payload.get("context"),
+                )
+            )
+        return started
 
     def _start_run_once(
         self,
@@ -598,11 +635,18 @@ class CommandsMixin:
             },
         }
         with contextlib.suppress(Exception):
-            self._start_run_once(
+            child = self._start_run_once(
                 str(nxt["taskId"]),
                 run.project_id,
                 child_inputs,
                 child_context,
+            )
+            # The next part is the same task continuing, not new work.
+            self._drive_in_background(
+                child.id,
+                lane=LANE_RESUME,
+                reason="resume",
+                note="Next part of a split task",
             )
 
     # ------------------------------------------------------------------
@@ -709,6 +753,11 @@ class CommandsMixin:
         self, run_id: str, *, reason: str = "", operator: str = "operator"
     ) -> dict[str, Any] | None:
         self._operator_target(run_id)
+        # A paused run will not be driven: releasing its queue slot is
+        # what lets the next task dispatch.
+        with self._drive_condition:
+            self._queue.remove(run_id)
+            self._drive_condition.notify_all()
         return self._operator_call(
             "pause",
             lambda: self._engine.set_paused(run_id, True, reason=reason, operator=operator),
@@ -730,6 +779,12 @@ class CommandsMixin:
         # A manual tick must not race the run's background drive: wait
         # for the drive to park the run, then tick (usually a no-op).
         self._wait_for_drive(run_id)
+        # A manual tick takes the run over from the queue: the operator
+        # wants this run to move now, and the freed slot goes to the next
+        # waiting task.
+        with self._drive_condition:
+            self._queue.remove(run_id)
+            self._drive_condition.notify_all()
         self._engine.tick(run_id)
         # Observation delivery is at-least-once; a retry happens later.
         with suppress(RuntimeError):
@@ -756,6 +811,10 @@ class CommandsMixin:
                 "only an active run can be cancelled",
             )
         with self._drive_lock:
+            # A queued run that never started is cancelled by leaving the
+            # queue: nothing is in flight to undo.
+            self._queue.remove(run_id)
+            self._drive_condition.notify_all()
             driving = run_id in self._drive_active
             if driving:
                 self._cancel_requested.add(run_id)
@@ -836,5 +895,5 @@ class CommandsMixin:
         self._invalidate_runs_cache()
         run = self._engine.resume_failed(run_id)
         self.track(run.id)
-        self._drive_in_background(run.id)
+        self._drive_in_background(run.id, lane=LANE_RESUME, reason="resume")
         return self.get_workflow(run.id)

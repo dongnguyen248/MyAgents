@@ -1,4 +1,5 @@
 import { pickTaskWorkflow } from '../../lib/currentRun';
+import type { QueueSnapshot } from '../../types/queue';
 import type { StartRunInput, Task, TaskFilter } from '../../types/task';
 import type { Workflow } from '../../types/workflow';
 import { api } from '../api';
@@ -7,6 +8,17 @@ export const listTasks = (filter?: TaskFilter): Promise<Task[]> => api.listTasks
 
 /** Create a task by starting its workflow run; resolves to the workflow. */
 export const createTask = (input: StartRunInput): Promise<Workflow> => api.startRun(input);
+
+/**
+ * Register several tasks at once. The backend starts as many as it can
+ * drive and queues the rest, which start as slots free up.
+ */
+export const startRunsBulk = (
+  inputs: StartRunInput[],
+): Promise<{ runs: Workflow[]; queue: QueueSnapshot }> => api.startRunsBulk(inputs);
+
+/** The admission queue: driving now, waiting next. */
+export const getQueue = (): Promise<QueueSnapshot> => api.getQueue();
 
 export async function getTaskDetail(taskId: string) {
   const [task, events, workflows] = await Promise.all([api.getTask(taskId), api.listActivity({ taskId }), api.listWorkflows()]);

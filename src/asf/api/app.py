@@ -50,6 +50,12 @@ class RunBody(BaseModel):
     context: dict[str, Any] | None = None
 
 
+class BulkRunBody(BaseModel):
+    """Many tasks registered at once; the queue decides what starts first."""
+
+    runs: list[RunBody]
+
+
 class ModelSettingsBody(BaseModel):
     provider: str
     model: str = ""
@@ -446,6 +452,21 @@ def create_app(service: FactoryService) -> FastAPI:
         except ValueError as error:
             return JSONResponse(status_code=422, content={"detail": str(error)})
         return service.get_workflow(run.id)
+
+    @app.post("/runs/bulk", status_code=201)
+    async def start_runs(body: BulkRunBody) -> Any:
+        try:
+            runs = service.start_runs([run.model_dump() for run in body.runs])
+        except ValueError as error:
+            return JSONResponse(status_code=422, content={"detail": str(error)})
+        return {
+            "runs": [service.get_workflow(run.id) for run in runs],
+            "queue": service.list_queue(),
+        }
+
+    @app.get("/queue")
+    async def get_queue() -> Any:
+        return service.list_queue()
 
     @app.post("/runs/{run_id}/tick")
     async def tick_run(run_id: str) -> Any:

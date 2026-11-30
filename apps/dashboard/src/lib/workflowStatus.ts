@@ -17,6 +17,7 @@ export interface StatusBadge {
 }
 
 const MAP: Record<WorkflowStatus, [Tone, string]> = {
+  QUEUED: ['neutral', '⋯'],
   RUNNING: ['info', '◐'],
   AI_REVIEWING: ['info', '◐'],
   WAITING_APPROVAL: ['warn', '◔'],

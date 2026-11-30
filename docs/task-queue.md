@@ -1,0 +1,52 @@
+# Task admission queue
+
+Registering many tasks at once is cheap; driving them all at once is not.
+Every drive occupies a model gateway slot, a project workspace and an agent,
+and `execution.max_concurrent_runs` (default `2`) is the cap that keeps a
+burst of tasks from swamping either. A cap implies waiting, and waiting needs
+an explicit order — that order is this queue.
+
+## Contract
+
+| Surface | What it shows |
+| --- | --- |
+| `POST /runs/bulk` | Registers every task in one request (`201` with `{runs, queue}`; `422` when one entry is rejected). Runs beyond capacity come back `QUEUED`. |
+| `GET /queue` | `{capacity, active[], queued[], queuedCount}` — who drives now and who waits next. |
+| `WorkflowStatus` / task status | `QUEUED` while the run has no slot. The workflow view carries a `queue` block only in that state. |
+| Dashboard | Tasks page: "Many tasks at once" (one requirement per line) and a Dispatch queue card. |
+
+## Order
+
+Two lanes, resumed work first:
+
+* `resume` — the run already produced artifacts and needs another drive:
+  an approval was decided, a retry came due, an escalation was cleared, or a
+  review sent the task back for rework.
+* `new` — a freshly registered task.
+
+Within a lane the order is FIFO by the moment the run was *first* queued, so
+duplicate pushes (a lost wake-up, an adoption sweep) never cost the run its
+place. A run that leaves the queue and comes back later — cancelled and
+re-registered — starts again at the tail, like any new arrival.
+
+## Dispatch
+
+`driver._drive_pool_loop` claims a slot and asks the queue for the head; the
+claim and the "how many drives are active" count happen under the same
+condition variable, so two workers cannot both take the last slot. When a
+drive ends, `wait_for_drives`, cancel and every terminal transition notify
+the pool, which drains the queue in order. A manual `POST /runs/{id}/tick`
+takes a waiting run over: it leaves the queue and starts immediately, and its
+old place goes to the next task.
+
+## Why review/rework stays fast
+
+The expensive part of a review round-trip is the context already in the run:
+artifacts, review history and the fix budget. Sending that run to the back of
+a long `new` backlog would idle the agent that has to rework it and delay the
+whole chain. Hence `resume` outranks `new`: the rework continues as soon as a
+slot frees, and only then do fresh tasks start.
+
+The rate cap is not a new switch: `max_concurrent_runs` already existed, so a
+single-task flow behaves exactly as before (a run reports `QUEUED` only when
+it genuinely cannot start).
