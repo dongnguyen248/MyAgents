@@ -16,6 +16,7 @@ from asf.integrations.hosting.ports import HostingError, PushResult
 __all__ = [
     "create_askpass_script",
     "dry_run_push",
+    "is_git_repository",
     "push_branch",
     "resolve_github_remote_url",
     "resolve_gitlab_remote_url",
@@ -53,6 +54,23 @@ def resolve_github_remote_url(api_base: str, owner: str, repo: str) -> str | Non
         origin = base[: -len("/api/v3")]
         return f"{origin}/{owner}/{repo}.git"
     return None
+
+
+def is_git_repository(path: Path | None) -> bool:
+    """Return True when ``path`` is a valid git repository."""
+    if path is None or not path.is_dir():
+        return False
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--git-dir"],
+            capture_output=True,
+            text=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _validate_remote_url(remote_url: str) -> str:

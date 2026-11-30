@@ -13,15 +13,18 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from asf.integrations.hosting.ci_status import (
-    is_git_repository,
     normalize_github_check_runs,
     normalize_github_combined_status,
     scrub_hosting_error,
 )
-from asf.integrations.hosting.git_push import dry_run_push, resolve_github_remote_url
+from asf.integrations.hosting.git_push import (
+    dry_run_push,
+    is_git_repository,
+    resolve_github_remote_url,
+)
 from asf.integrations.hosting.http import JsonHttpClient, Transport
 from asf.integrations.hosting.ports import (
     ChangeRequestRef,
@@ -195,9 +198,10 @@ class GitHubProvider:
 
     # -- helpers -------------------------------------------------------------
     def _ref_sha(self, branch: str) -> str:
+        encoded = quote(branch, safe="/")
         data = self._http.request(
             "GET",
-            f"{self._repo_path}/git/ref/heads/{branch}",
+            f"{self._repo_path}/git/ref/heads/{encoded}",
         )
         return str(data["object"]["sha"])
 

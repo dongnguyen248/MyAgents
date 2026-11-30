@@ -11,6 +11,7 @@ import pytest
 from asf.integrations.hosting.git_push import (
     create_askpass_script,
     dry_run_push,
+    is_git_repository,
     push_branch,
 )
 from asf.integrations.hosting.ports import HostingError
@@ -257,3 +258,45 @@ def test_dry_run_push_timeout_raises_neutral_retryable_message(
         )
     assert str(exc_info.value) == "git command timed out"
     assert exc_info.value.retryable is True
+
+
+def test_is_git_repository_checks_subprocess_and_handles_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    assert is_git_repository(None) is False
+    assert is_git_repository(tmp_path / "missing") is False
+
+    def fake_ok(cmd: list[str], **_kwargs: object) -> object:
+        assert cmd == ["git", "-C", str(tmp_path), "rev-parse", "--git-dir"]
+
+        class _Proc:
+            returncode = 0
+
+        return _Proc()
+
+    monkeypatch.setattr("asf.integrations.hosting.git_push.subprocess.run", fake_ok)
+    assert is_git_repository(tmp_path) is True
+
+    def fake_nonzero(_cmd: list[str], **_kwargs: object) -> object:
+        class _Proc:
+            returncode = 128
+
+        return _Proc()
+
+    monkeypatch.setattr("asf.integrations.hosting.git_push.subprocess.run", fake_nonzero)
+    assert is_git_repository(tmp_path) is False
+
+    def fake_oserror(_cmd: list[str], **_kwargs: object) -> object:
+        raise OSError("no git")
+
+    monkeypatch.setattr("asf.integrations.hosting.git_push.subprocess.run", fake_oserror)
+    assert is_git_repository(tmp_path) is False
+
+    def fake_timeout(cmd: list[str], **_kwargs: object) -> object:
+        raise subprocess.TimeoutExpired(cmd, 10)
+
+    monkeypatch.setattr("asf.integrations.hosting.git_push.subprocess.run", fake_timeout)
+    assert is_git_repository(tmp_path) is False

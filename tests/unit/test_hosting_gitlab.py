@@ -189,10 +189,13 @@ def test_gitlab_verify_access_ok_runs_dry_run(
     )
     dry_calls: list[dict[str, object]] = []
     monkeypatch.setattr(
+        "asf.integrations.hosting.gitlab.is_git_repository",
+        lambda _p: True,
+    )
+    monkeypatch.setattr(
         "asf.integrations.hosting.gitlab.dry_run_push",
         lambda **kw: dry_calls.append(kw),
     )
-    (tmp_path / ".git").mkdir()
     _provider(transport).verify_access(local_repo=tmp_path)
     assert len(dry_calls) == 1
     assert dry_calls[0]["branch"] == "asf/preflight-access-check"
@@ -282,3 +285,24 @@ def test_gitlab_pipeline_status_without_commit_sha_uses_branch() -> None:
     hit = _provider(transport).pipeline_status(branch="asf/task-1", commit_sha=None)
     assert hit is not None and hit.id == "77" and hit.status == "RUNNING"
     assert "ref=asf%2Ftask-1" in transport.calls[0]["url"]
+
+
+def test_gitlab_remote_branch_head_quotes_slashes_and_special_chars() -> None:
+    transport = FakeTransport()
+    transport.add("GET", "/repository/branches/asf%2Fx%231", {"commit": {"id": "sha-gl"}})
+    assert _provider(transport).remote_branch_head(branch="asf/x#1") == "sha-gl"
+    assert transport.calls[0]["url"].endswith("/repository/branches/asf%2Fx%231")
+
+
+@pytest.mark.parametrize(("status", "expected_retryable"), [(503, True), (429, True), (403, False)])
+def test_gitlab_verify_access_preserves_retryable(
+    status: int,
+    expected_retryable: bool,
+) -> None:
+    transport = FakeTransport()
+    transport.add("GET", f"/projects/{PROJECT}", {"message": "secret-token"}, status=status)
+    with pytest.raises(HostingError) as caught:
+        _provider(transport).verify_access()
+    assert caught.value.status == status
+    assert caught.value.retryable is expected_retryable
+    assert "secret-token" not in str(caught.value)

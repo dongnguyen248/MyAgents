@@ -15,8 +15,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from asf.integrations.hosting.ci_status import is_git_repository, scrub_hosting_error
-from asf.integrations.hosting.git_push import dry_run_push, resolve_gitlab_remote_url
+from asf.integrations.hosting.ci_status import scrub_hosting_error
+from asf.integrations.hosting.git_push import (
+    dry_run_push,
+    is_git_repository,
+    resolve_gitlab_remote_url,
+)
 from asf.integrations.hosting.http import JsonHttpClient, Transport
 from asf.integrations.hosting.ports import (
     ChangeRequestRef,

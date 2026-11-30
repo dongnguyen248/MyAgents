@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
 from typing import Any
 
 from asf.agents._shared.security import redact_text
 from asf.integrations.hosting.ports import HostingError, PipelineRef
 
 __all__ = [
-    "is_git_repository",
     "normalize_github_check_runs",
     "normalize_github_combined_status",
     "scrub_hosting_error",
@@ -21,24 +18,11 @@ _PASS_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 
 
 def scrub_hosting_error(error: HostingError, token: str | None) -> HostingError:
-    """Return a non-retryable HostingError with any token occurrences scrubbed."""
+    """Return a HostingError with any token occurrences scrubbed, preserving status/retryable."""
     msg = redact_text(str(error))
     if token:
         msg = msg.replace(token, "[REDACTED]")
-    return HostingError(msg, status=error.status, retryable=False)
-
-
-def is_git_repository(path: Path | None) -> bool:
-    """Return True when ``path`` is inside an existing git working tree."""
-    if path is None or not path.is_dir():
-        return False
-    current = path.resolve()
-    while True:
-        if os.path.exists(current / ".git"):
-            return True
-        if current.parent == current:
-            return False
-        current = current.parent
+    return HostingError(msg, status=error.status, retryable=error.retryable)
 
 
 def normalize_github_check_runs(ref: str, data: Any) -> PipelineRef | None:

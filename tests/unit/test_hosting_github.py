@@ -174,10 +174,13 @@ def test_github_verify_access_ok_runs_dry_run(
     transport.add("GET", REPO, {"id": 1, "permissions": {"push": True}})
     dry_calls: list[dict[str, object]] = []
     monkeypatch.setattr(
+        "asf.integrations.hosting.github.is_git_repository",
+        lambda _p: True,
+    )
+    monkeypatch.setattr(
         "asf.integrations.hosting.github.dry_run_push",
         lambda **kw: dry_calls.append(kw),
     )
-    (tmp_path / ".git").mkdir()
     _provider(transport).verify_access(local_repo=tmp_path)
     assert len(dry_calls) == 1
     assert dry_calls[0]["remote_url"] == "https://github.com/octo/demo.git"
@@ -238,3 +241,35 @@ def test_github_pipeline_status_no_matching_sha_returns_none() -> None:
     transport.add("GET", "/commits/deadbeef/check-runs", {"total_count": 0, "check_runs": []})
     transport.add("GET", "/commits/deadbeef/status", {"state": "pending", "total_count": 0})
     assert _provider(transport).pipeline_status(branch="asf/task-1", commit_sha="deadbeef") is None
+
+
+def test_github_remote_branch_head_quotes_special_chars_preserving_slash() -> None:
+    transport = FakeTransport()
+    transport.add("GET", "/git/ref/heads/asf/x%231", {"object": {"sha": "sha-hash"}})
+    transport.add("GET", "/git/ref/heads/asf/ok", {"object": {"sha": "sha-ok"}})
+    provider = _provider(transport)
+
+    assert provider.remote_branch_head(branch="asf/x#1") == "sha-hash"
+    assert transport.calls[0]["url"].endswith("/git/ref/heads/asf/x%231")
+
+    assert provider.remote_branch_head(branch="asf/ok") == "sha-ok"
+    assert transport.calls[1]["url"].endswith("/git/ref/heads/asf/ok")
+
+
+@pytest.mark.parametrize(("status", "expected_retryable"), [(503, True), (429, True), (401, False)])
+def test_github_verify_access_preserves_retryable_and_scrubs_secrets(
+    status: int,
+    expected_retryable: bool,
+) -> None:
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        REPO,
+        {"message": "err secret-token ASF_TEST_SECRET=abc123456"},
+        status=status,
+    )
+    with pytest.raises(HostingError) as caught:
+        _provider(transport).verify_access()
+    assert caught.value.status == status
+    assert caught.value.retryable is expected_retryable
+    assert "secret-token" not in str(caught.value)
