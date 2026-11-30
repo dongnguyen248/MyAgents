@@ -236,3 +236,24 @@ def test_push_branch_rev_parse_failures_raise_hosting_error(
             token=secret,
         )
     assert secret not in str(exc_info.value)
+
+
+def test_dry_run_push_timeout_raises_neutral_retryable_message(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    def fake_timeout(cmd: list[str], **_kwargs: object) -> object:
+        raise subprocess.TimeoutExpired(cmd, 10)
+
+    monkeypatch.setattr("asf.integrations.hosting.git_push.subprocess.run", fake_timeout)
+    with pytest.raises(HostingError) as exc_info:
+        dry_run_push(
+            worktree=tmp_path,
+            remote_url="https://gitlab.local/group/repo.git",
+            branch="asf/task-1-run-1",
+            token="example-token-value-4321",
+        )
+    assert str(exc_info.value) == "git command timed out"
+    assert exc_info.value.retryable is True
