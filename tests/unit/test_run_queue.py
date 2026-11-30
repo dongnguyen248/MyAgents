@@ -13,8 +13,9 @@ from __future__ import annotations
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
-from asf.api.service.queue import LANE_NEW, LANE_RESUME, RunQueue
+from asf.api.service.queue import LANE_NEW, LANE_RESUME, Admission, QueueMixin, RunQueue
 from tests.unit.test_api_service import build_service
 
 NOW = datetime(2026, 11, 3, 9, 0, tzinfo=UTC)
@@ -41,9 +42,9 @@ def _requirement(text: str) -> dict[str, dict[str, str]]:
 
 def test_queue_dispatches_fifo_and_resume_lane_first() -> None:
     queue = RunQueue(clock=lambda: NOW)
-    queue.push("new-1", lane=LANE_NEW)
-    queue.push("new-2", lane=LANE_NEW)
-    queue.push("resume-1", lane=LANE_RESUME)
+    queue.push("new-1", Admission(lane=LANE_NEW))
+    queue.push("new-2", Admission(lane=LANE_NEW))
+    queue.push("resume-1", Admission(lane=LANE_RESUME))
 
     assert [entry.run_id for entry in queue.ordered()] == ["resume-1", "new-1", "new-2"]
     assert queue.position_of("resume-1") == 1
@@ -57,9 +58,9 @@ def test_queue_dispatches_fifo_and_resume_lane_first() -> None:
 
 def test_requeue_keeps_the_place_and_can_only_upgrade_the_lane() -> None:
     queue = RunQueue(clock=lambda: NOW)
-    queue.push("run-a", lane=LANE_NEW)
-    queue.push("run-b", lane=LANE_NEW)
-    queue.push("run-a", lane=LANE_RESUME, reason="rework", note="Sent back for rework")
+    queue.push("run-a", Admission(lane=LANE_NEW))
+    queue.push("run-b", Admission(lane=LANE_NEW))
+    queue.push("run-a", Admission(lane=LANE_RESUME, reason="rework", note="Sent back for rework"))
 
     # The second push refreshed the entry without moving it: a lost
     # wake-up or an adoption sweep must not cost a run its position.
@@ -72,14 +73,14 @@ def test_requeue_keeps_the_place_and_can_only_upgrade_the_lane() -> None:
     assert entry.pushed_again == 1
 
     # A stale "new" push never demotes a resume entry.
-    queue.push("run-a", lane=LANE_NEW)
+    queue.push("run-a", Admission(lane=LANE_NEW))
     assert queue.entry("run-a").lane == LANE_RESUME
 
 
 def test_pop_ready_skips_entries_that_cannot_start() -> None:
     queue = RunQueue(clock=lambda: NOW)
-    queue.push("blocked", lane=LANE_RESUME)
-    queue.push("free", lane=LANE_NEW)
+    queue.push("blocked", Admission(lane=LANE_RESUME))
+    queue.push("free", Admission(lane=LANE_NEW))
 
     entry = queue.pop_ready(lambda candidate: candidate.run_id != "blocked")
 
@@ -89,8 +90,8 @@ def test_pop_ready_skips_entries_that_cannot_start() -> None:
 
 def test_snapshot_reports_position_lane_and_waiting_time() -> None:
     queue = RunQueue(clock=lambda: NOW - timedelta(seconds=30))
-    queue.push("run-a", task_id="task-a", project_id="proj-1", agent_type="spec")
-    queue.push("run-b", lane=LANE_RESUME, reason="rework", agent_type="implement")
+    queue.push("run-a", Admission(task_id="task-a", project_id="proj-1", agent_type="spec"))
+    queue.push("run-b", Admission(lane=LANE_RESUME, reason="rework", agent_type="implement"))
     queue.remove("nope")
 
     snapshot = RunQueue.snapshot(queue)
@@ -180,32 +181,6 @@ def test_tasks_beyond_capacity_report_queued_with_a_position() -> None:
     assert service.list_queue()["queued"] == []
 
 
-def test_rework_outranks_freshly_registered_tasks() -> None:
-    service, gate, order = _blocking_service(1)
-    running = service.start_run("task-a", "proj-1", inputs=_requirement("Running"))
-    _wait_until(lambda: order == [running.id])
-    older = service.start_run("task-b", "proj-1", inputs=_requirement("Older"))
-    newer = service.start_run("task-c", "proj-1", inputs=_requirement("Newer"))
-
-    # A run coming back from review jumps ahead of both, even though it
-    # was registered last.
-    rework = service.start_run("task-d", "proj-1", inputs=_requirement("Rework"))
-    service._drive_in_background(
-        rework.id, lane=LANE_RESUME, reason="rework", note="Sent back for rework"
-    )
-
-    assert [entry["runId"] for entry in service.list_queue()["queued"]] == [
-        rework.id,
-        older.id,
-        newer.id,
-    ]
-    assert service.get_workflow(rework.id)["queue"]["reason"] == "rework"
-
-    gate.set()
-    service.wait_for_drives(timeout=10)
-    assert order == [running.id, rework.id, older.id, newer.id]
-
-
 def test_a_decided_review_requeues_in_the_resume_lane() -> None:
     service = _service(1)
     # Park a run at its spec gate with the real drive, then take the
@@ -245,11 +220,12 @@ def test_cancelling_a_waiting_task_frees_its_place() -> None:
     cancelled = service.cancel_run(waiting.id)
 
     assert cancelled is not None and cancelled["status"] == "CANCELLED"
-    assert service._queue.contains(waiting.id) is False
+    # Its entry is stale from here on: it is pruned when a slot frees and
+    # never occupies one in between.
     gate.set()
     service.wait_for_drives(timeout=10)
-    # It never occupied a slot.
     assert order == [running.id]
+    assert service.list_queue()["queued"] == []
 
 
 def test_start_runs_registers_a_batch_in_one_call() -> None:
@@ -295,3 +271,99 @@ def test_a_run_with_artifacts_resumes_in_the_resume_lane() -> None:
 
     # Re-driving it (as an approval would) lands it in the resume lane.
     assert service._lane_for(parked) == LANE_RESUME
+
+
+# ----------------------------------------------------------------------
+# the mixin on its own: pruning, the QUEUED display and the waiting block
+# ----------------------------------------------------------------------
+
+
+class _StubRun:
+    """Only what the queue mixin reads off a run."""
+
+    def __init__(self, run_id: str, status: str) -> None:
+        self.id = run_id
+        self.task_id = f"task-{run_id}"
+        self.project_id = "proj-1"
+        self.context: dict[str, str] = {"title": f"Title {run_id}"}
+        self.status = status
+        self.paused = status == "PAUSED"
+
+
+class _StubQueueService(QueueMixin):
+    """The queue mixin with a stubbed engine, so no orchestrator is needed."""
+
+    def __init__(self, runs: dict[str, _StubRun], capacity: int = 1) -> None:
+        self.runs = runs
+        self._queue = RunQueue(clock=lambda: NOW)
+        self._drive_condition = threading.Condition(threading.Lock())
+        self._drive_active: set[str] = set()
+        self._drive_stopped = False
+        self._max_concurrent_runs = capacity
+        self._scheduler_clock = lambda: NOW
+        self._runs = lambda: list(self.runs.values())
+        self._engine = SimpleNamespace(get=self.runs.get)
+        self._workflow_status = lambda run: run.status
+
+
+def _stub(*statuses: str, capacity: int = 1) -> _StubQueueService:
+    runs = {
+        f"run-{index}": _StubRun(f"run-{index}", status) for index, status in enumerate(statuses)
+    }
+    return _StubQueueService(runs, capacity=capacity)
+
+
+def test_a_cancelled_or_paused_entry_is_pruned_when_a_slot_frees() -> None:
+    service = _stub("RUNNING", "CANCELLED", "PAUSED", "RUNNING")
+    service._drive_active.add("run-0")  # the only slot is busy
+    for run_id in ("run-1", "run-2", "run-3"):
+        service._queue.push(run_id)
+
+    with service._drive_condition:
+        service._prune_locked()
+
+    # Cancelling or pausing never chases the queue; the stale entries are
+    # what a claim drops, and the live one keeps its place.
+    assert [entry.run_id for entry in service._queue.ordered()] == ["run-3"]
+
+
+def test_a_run_that_is_no_longer_drivable_is_not_reported_queued() -> None:
+    service = _stub("RUNNING", "RUNNING", "CANCELLED", "PAUSED")
+    service._drive_active.add("run-0")
+    for run_id in ("run-1", "run-2", "run-3"):
+        service._queue.push(run_id)
+
+    # A parked run in the queue reads QUEUED...
+    assert service._display_status(service.runs["run-1"]) == "QUEUED"
+    # ...but a cancelled or paused one keeps its own status, even while its
+    # entry is still waiting to be pruned.
+    assert service._queued_status(service.runs["run-2"]) is None
+    assert service._display_status(service.runs["run-2"]) == "CANCELLED"
+    assert service._display_status(service.runs["run-3"]) == "PAUSED"
+
+
+def test_the_waiting_block_names_the_lane_and_the_position() -> None:
+    service = _stub("RUNNING", "RUNNING", capacity=1)
+    service._drive_active.add("run-0")
+    service._queue.push("run-1", Admission(lane=LANE_NEW, agent_type="spec"))
+
+    waiting = service._queue_waiting(service.runs["run-1"])
+
+    assert waiting["kind"] == "QUEUED"
+    assert waiting["suggestedActions"] == ["cancel"]
+    assert "position 1" in waiting["reason"]
+    assert "new lane" in waiting["reason"]
+    assert "1 runs at a time" in waiting["reason"]
+
+
+def test_the_queue_block_is_only_present_while_a_run_waits() -> None:
+    service = _stub("RUNNING", "RUNNING", capacity=1)
+    service._drive_active.add("run-0")
+    service._queue.push("run-1", Admission(task_id="task-run-1", agent_type="spec"))
+
+    block = service.queue_view("run-1")
+    assert block is not None
+    assert block["state"] == "QUEUED"
+    assert block["position"] == 1
+    assert block["taskId"] == "task-run-1"
+    assert service.queue_view("run-0") is None

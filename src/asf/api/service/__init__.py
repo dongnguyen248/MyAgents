@@ -375,8 +375,6 @@ class FactoryService(QueriesMixin, CommandsMixin, DriverMixin, DiscoveryWatchMix
         self._drive_lock = threading.Lock()
         self._drive_condition = threading.Condition(self._drive_lock)
         self._drive_active: set[str] = set()
-        # Admission queue: runs admitted for driving but waiting for a
-        # slot (or ordered behind work in progress). See service/queue.py.
         self._queue = RunQueue(clock=self._scheduler_clock)
         self._drive_workers: list[threading.Thread] = []
         self._drive_stopped = False

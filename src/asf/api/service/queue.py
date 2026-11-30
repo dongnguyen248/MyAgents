@@ -32,16 +32,39 @@ from __future__ import annotations
 
 import itertools
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
-__all__ = ["LANE_NEW", "LANE_RESUME", "QueueEntry", "RunQueue"]
+from asf.orchestrator.code_loop import REWORK_STAGE
+
+if TYPE_CHECKING:
+    from asf.orchestrator.engine import Orchestrator
+    from asf.orchestrator.execution import WorkflowExecution
+    from asf.workflow.definition import WorkflowStepDef
+
+__all__ = ["LANE_NEW", "LANE_RESUME", "Admission", "QueueEntry", "QueueMixin", "RunQueue"]
 
 LANE_NEW = "new"
 LANE_RESUME = "resume"
 
 _LANE_RANK = {LANE_RESUME: 0, LANE_NEW: 1}
+
+#: Statuses of a run that will never ask for a slot again: its entry is stale.
+_UNCLAIMABLE = frozenset({"COMPLETED", "FAILED", "CANCELLED", "PAUSED"})
+
+
+@dataclass(frozen=True)
+class Admission:
+    """What a caller knows about a run that wants a drive slot."""
+
+    task_id: str = ""
+    project_id: str = ""
+    lane: str = LANE_NEW
+    reason: str = "capacity"
+    agent_type: str | None = None
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -93,52 +116,30 @@ class RunQueue:
         self._entries: dict[str, QueueEntry] = {}
         self._sequence = itertools.count()
 
-    # -- writes -------------------------------------------------------
-
-    def push(
-        self,
-        run_id: str,
-        *,
-        task_id: str = "",
-        project_id: str = "",
-        lane: str = LANE_NEW,
-        reason: str = "capacity",
-        agent_type: str | None = None,
-        note: str | None = None,
-    ) -> QueueEntry:
-        """Queues ``run_id``, or refreshes the entry it already has.
-
-        Refreshing never moves the run: the original sequence and
-        enqueue time win, and a lane can only improve (new -> resume).
-        """
+    def push(self, run_id: str, admission: Admission | None = None) -> QueueEntry:
+        """Queues ``run_id``, or refreshes the entry it already has."""
+        admitted = admission or Admission()
         with self._lock:
-            now = self._now()
             existing = self._entries.get(run_id)
-            if existing is not None:
-                entry = replace(
-                    existing,
-                    lane=_better_lane(existing.lane, lane),
-                    reason=reason,
-                    agent_type=agent_type or existing.agent_type,
-                    note=note or existing.note,
-                    task_id=task_id or existing.task_id,
-                    project_id=project_id or existing.project_id,
-                    pushed_again=existing.pushed_again + 1,
-                )
+            if existing is None:
+                entry = self._fresh(run_id, admitted)
             else:
-                entry = QueueEntry(
-                    run_id=run_id,
-                    task_id=task_id,
-                    project_id=project_id,
-                    lane=lane,
-                    reason=reason,
-                    agent_type=agent_type,
-                    note=note,
-                    enqueued_at=now,
-                    sequence=next(self._sequence),
-                )
+                entry = _refresh(existing, admitted)
             self._entries[run_id] = entry
             return entry
+
+    def _fresh(self, run_id: str, admission: Admission) -> QueueEntry:
+        return QueueEntry(
+            run_id=run_id,
+            task_id=admission.task_id,
+            project_id=admission.project_id,
+            lane=admission.lane,
+            reason=admission.reason,
+            agent_type=admission.agent_type,
+            note=admission.note,
+            enqueued_at=self._now(),
+            sequence=next(self._sequence),
+        )
 
     def remove(self, run_id: str) -> bool:
         with self._lock:
@@ -153,8 +154,6 @@ class RunQueue:
                 del self._entries[entry.run_id]
                 return entry
             return None
-
-    # -- reads --------------------------------------------------------
 
     def entry(self, run_id: str) -> QueueEntry | None:
         with self._lock:
@@ -190,8 +189,6 @@ class RunQueue:
         with self._lock:
             return len(self._entries)
 
-    # -- internals ----------------------------------------------------
-
     def _ordered(self) -> list[QueueEntry]:
         return sorted(self._entries.values(), key=lambda entry: entry.sort_key)
 
@@ -208,3 +205,293 @@ def _better_lane(current: str, new: str) -> str:
     if _LANE_RANK.get(new, 1) < _LANE_RANK.get(current, 1):
         return new
     return current
+
+
+def _refresh(existing: QueueEntry, admission: Admission) -> QueueEntry:
+    """Refresh a waiting entry without moving it.
+
+    The original sequence and enqueue time win, so a duplicate push (a
+    lost wake-up, an adoption sweep) never costs the run its place; only
+    the lane can improve, new -> resume.
+    """
+    return replace(
+        existing,
+        lane=_better_lane(existing.lane, admission.lane),
+        reason=admission.reason,
+        agent_type=admission.agent_type or existing.agent_type,
+        note=admission.note or existing.note,
+        task_id=admission.task_id or existing.task_id,
+        project_id=admission.project_id or existing.project_id,
+        pushed_again=existing.pushed_again + 1,
+    )
+
+
+class QueueMixin:
+    """What the service exposes about admission: who drives, who waits.
+
+    Registration (``start_runs``), the drive-pool claim and the queue
+    readers live together here so the run-control and query mixins only
+    ask "does this run wait, and why" instead of owning the mechanics.
+    """
+
+    _queue: RunQueue
+    _drive_condition: threading.Condition
+    _drive_active: set[str]
+    _drive_stopped: bool
+    _drive_workers: list[threading.Thread]
+    _max_concurrent_runs: int
+    _engine: Orchestrator
+    _scheduler_clock: Callable[[], datetime]
+    _runs: Callable[[], list[WorkflowExecution]]
+    _step_for_stage: Callable[[WorkflowExecution, str], WorkflowStepDef | None]
+    _ensure_drive_workers_locked: Callable[[], None]
+    _waiting: Callable[[WorkflowExecution, str], dict[str, Any]]
+    _workflow_status: Callable[[WorkflowExecution], str]
+    _task_status: Callable[[WorkflowExecution], str]
+    start_run: Callable[..., WorkflowExecution]
+
+    def _drive_in_background(self, run_id: str) -> None:
+        """Admits a run for driving (coalesced per run, ordered by the queue).
+
+        Beyond the pool's capacity the run waits in the admission queue
+        instead of piling up threads. A run that is already being driven is
+        left alone; a run that is already waiting keeps its position but may
+        move to the resume lane, which is how a decided approval, a cleared
+        escalation or a review that sent the task back for rework gets ahead
+        of the fresh backlog.
+        """
+        with self._drive_condition:
+            if self._drive_stopped or run_id in self._drive_active:
+                return
+            run = self._run_quietly(run_id)
+            self._queue.push(run_id, self._admission_for(run))
+            self._ensure_drive_workers_locked()
+            self._drive_condition.notify_all()
+
+    def _admission_for(self, run: WorkflowExecution | None) -> Admission:
+        """Every admission: identity, lane, why it waits, who it waits for.
+
+        A run in the rework loop is labelled as such, so the queue reads
+        "review sent it back" rather than a generic resume.
+        """
+        lane = self._lane_for(run)
+        rework = run is not None and run.state.stage == REWORK_STAGE
+        reason = "rework" if rework else ("resume" if lane == LANE_RESUME else "capacity")
+        return Admission(
+            task_id=str(getattr(run, "task_id", "") or ""),
+            project_id=str(getattr(run, "project_id", "") or ""),
+            lane=lane,
+            reason=reason,
+            agent_type=self._next_agent_type(run),
+        )
+
+    @staticmethod
+    def _task_title(run: WorkflowExecution) -> str:
+        title = run.context.get("title") if isinstance(run.context, Mapping) else None
+        return title if isinstance(title, str) and title else run.task_id
+
+    def _waiting_block(self, run: WorkflowExecution, status: str) -> dict[str, Any]:
+        """The waiting block for a run: the queue's own, or the stage's."""
+        if status == "QUEUED":
+            return self._queue_waiting(run)
+        return self._waiting(run, status)
+
+    def _display_status(self, run: WorkflowExecution) -> str:
+        """The status a view shows: QUEUED while it waits, else the real one."""
+        return self._queued_status(run) or self._workflow_status(run)
+
+    def _display_task_status(self, run: WorkflowExecution) -> str:
+        """The task's status, QUEUED while the run waits for a slot."""
+        return self._queued_status(run) or self._task_status(run)
+
+    def _queued_status(self, run: WorkflowExecution) -> str | None:
+        """``QUEUED`` while the run waits for a slot, else None.
+
+        Views ask this first: a run that was admitted but never drove is
+        not RUNNING, and naming the stage it will start at would imply
+        work in progress.
+        """
+        if self._workflow_status(run) in _UNCLAIMABLE:
+            return None
+        return "QUEUED" if self.is_waiting_for_slot(run.id) else None
+
+    def start_runs(self, payloads: Sequence[Mapping[str, Any]]) -> list[WorkflowExecution]:
+        """Registers many runs at once; the queue decides what starts first.
+
+        Registering is not starting: each run is created and admitted to
+        the drive queue, and only ``maxConcurrentRuns`` of them get a
+        slot immediately — the rest wait their turn, in registration
+        order, and start as drives finish.
+        """
+        started: list[WorkflowExecution] = []
+        for payload in payloads:
+            task_id = str(payload.get("taskId") or "").strip()
+            project_id = str(payload.get("projectId") or "").strip()
+            if not task_id or not project_id:
+                raise ValueError("Every run needs a taskId and a projectId")
+            started.append(
+                self.start_run(
+                    task_id,
+                    project_id,
+                    inputs=payload.get("inputs"),
+                    context=payload.get("context"),
+                )
+            )
+        return started
+
+    def queued_ids(self) -> set[str]:
+        """Runs currently waiting for a drive slot."""
+        return {entry.run_id for entry in self._queue.ordered()}
+
+    def queue_position(self, run_id: str) -> int | None:
+        """1-based place of a waiting run in the dispatch order."""
+        return self._queue.position_of(run_id)
+
+    def is_waiting_for_slot(self, run_id: str) -> bool:
+        """True when the run is queued *and* nothing could start it yet.
+
+        The head of the queue is only really waiting when every slot is
+        taken: with a free slot a worker claims it within a scheduling
+        tick, and reporting that instant as QUEUED would make a run look
+        parked when it is about to move.
+        """
+        if self._queue.position_of(run_id) is None:
+            return False
+        if self._queue.position_of(run_id) != 1:
+            return True
+        with self._drive_condition:
+            return len(self._drive_active) >= self._max_concurrent_runs
+
+    def queue_view(self, run_id: str) -> dict[str, Any] | None:
+        """The run's queue block for the workflow view (None when driving/done)."""
+        entry = self._queue.entry(run_id)
+        position = self._queue.position_of(run_id)
+        if entry is None or position is None:
+            return None
+        view = entry.to_contract(position, self._scheduler_clock())
+        view["state"] = "QUEUED" if self.is_waiting_for_slot(run_id) else "DISPATCHED"
+        return view
+
+    def list_queue(self) -> dict[str, Any]:
+        """The whole admission queue: capacity, what is driving, what waits."""
+        runs = {run.id: run for run in self._runs()}
+        with self._drive_condition:
+            self._prune_locked()
+            active_ids = list(self._drive_active)
+        return {
+            "capacity": self._max_concurrent_runs,
+            "active": [self._active_entry(run_id, runs.get(run_id)) for run_id in active_ids],
+            "queued": self._queue.snapshot(),
+            "queuedCount": len(self._queue),
+        }
+
+    def _queue_waiting(self, run: WorkflowExecution) -> dict[str, Any]:
+        """The waiting block for a run that has not been handed a slot."""
+        entry = self._queue.entry(run.id)
+        position = self._queue.position_of(run.id)
+        if entry is None:
+            reason = "Waiting for a drive slot"
+            waiting: dict[str, Any] = {
+                "kind": "QUEUED",
+                "since": self._scheduler_clock().isoformat(),
+                "reason": reason,
+                "retryAt": None,
+                "budget": None,
+                "suggestedActions": ["cancel"],
+            }
+            return waiting
+        reason = (
+            f"Waiting for a drive slot — position {position} in the {entry.lane} lane "
+            f"({self._max_concurrent_runs} runs at a time)"
+        )
+        return {
+            "kind": "QUEUED",
+            "since": entry.enqueued_at.isoformat(),
+            "reason": reason,
+            "retryAt": None,
+            "budget": None,
+            "suggestedActions": ["cancel"],
+        }
+
+    def _active_entry(self, run_id: str, run: WorkflowExecution | None) -> dict[str, Any]:
+        return {
+            "runId": run_id,
+            "taskId": "" if run is None else run.task_id,
+            "projectId": "" if run is None else run.project_id,
+            "title": "" if run is None else self._task_title(run),
+            "agentType": self._next_agent_type(run),
+        }
+
+    def _release_slot(self, run_id: str) -> None:
+        """Drops a run from the queue and lets the next task claim the slot."""
+        with self._drive_condition:
+            self._queue.remove(run_id)
+            self._drive_condition.notify_all()
+
+    def _tick_now(self, run_id: str) -> None:
+        """A manual tick: the operator wants this run to move, so it leaves the queue."""
+        self._release_slot(run_id)
+        self._engine.tick(run_id)
+
+    def _prune_locked(self) -> None:
+        """Forget entries whose run will never drive again.
+
+        Cancelling or pausing a run need not chase the queue: the entry it
+        left behind is stale, and dropping it here is what hands the slot to
+        the next task. Called with the drive condition held.
+        """
+        for entry in self._queue.ordered():
+            run = self._run_quietly(entry.run_id)
+            if run is not None and self._workflow_status(run) in _UNCLAIMABLE:
+                self._queue.remove(entry.run_id)
+
+    def _run_quietly(self, run_id: str) -> WorkflowExecution | None:
+        """The run, or None when the engine cannot produce it right now."""
+        try:
+            return self._engine.get(run_id)
+        except Exception:
+            return None
+
+    def _lane_for(self, run: WorkflowExecution | None) -> str:
+        """Resume lane for a run that already produced something, else new.
+
+        A run parked at an approval gate, waiting out a retry or coming
+        back from a review has artifacts, so it is work in progress and
+        outranks the fresh backlog.
+        """
+        if run is None:
+            return LANE_NEW
+        if run.results or run.artifact_history:
+            return LANE_RESUME
+        return LANE_NEW
+
+    def _next_agent_type(self, run: WorkflowExecution | None) -> str | None:
+        """The agent the run's next step will occupy (dispatch hint)."""
+        if run is None:
+            return None
+        try:
+            step = self._step_for_stage(run, run.state.stage)
+        except Exception:
+            return None
+        return None if step is None else step.agent_type
+
+    def _claim_locked(self) -> str | None:
+        """Waits for a slot, then claims the queue head for this worker.
+
+        Called with the drive condition held: counting the active drives
+        and popping the queue head must be one decision, or two workers
+        could both see a free slot. Returns None only when the pool is
+        shutting down.
+        """
+        while True:
+            if self._drive_stopped and not self._queue:
+                return None
+            if len(self._drive_active) < self._max_concurrent_runs:
+                self._prune_locked()
+                entry = self._queue.pop_ready()
+                if entry is not None:
+                    self._drive_active.add(entry.run_id)
+                    return entry.run_id
+            if self._drive_stopped:
+                return None
+            self._drive_condition.wait()

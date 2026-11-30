@@ -37,7 +37,7 @@ from asf.api.service import (
     now_activity,
     run_selection,
 )
-from asf.api.service.queue import RunQueue
+from asf.api.service.queue import QueueMixin
 from asf.api.service.review_state import (
     ai_review_waiting,
     approval_view_fields,
@@ -56,12 +56,8 @@ from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
 
 
-class QueriesMixin:
+class QueriesMixin(QueueMixin):
     _engine: Orchestrator
-    _queue: RunQueue
-    _max_concurrent_runs: int
-    is_waiting_for_slot: Callable[[str], bool]
-    queue_view: Callable[[str], dict[str, Any] | None]
     _metrics: MetricsProtocol | None
     _projects: dict[str, dict[str, Any]]
     _agent_id_for_type: Callable[[str | None], str | None]
@@ -201,21 +197,11 @@ class QueriesMixin:
     # tasks
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _task_title(run: WorkflowExecution) -> str:
-        title = run.context.get("title") if isinstance(run.context, Mapping) else None
-        return title if isinstance(title, str) and title else run.task_id
-
     def _workflow_type(self, run: WorkflowExecution) -> str:
         value = run.context.get("workflowType") if isinstance(run.context, Mapping) else None
         return value if value in _WORKFLOW_TYPES else "feature-development"
 
     def _task_status(self, run: WorkflowExecution) -> str:
-        # Registered but waiting for a drive slot: the task has not
-        # started, so naming the stage it will start at would imply
-        # work in progress.
-        if self.is_waiting_for_slot(run.id):
-            return "QUEUED"
         stage = run.state.stage
         if stage in _TASK_STATUSES:
             return stage
@@ -245,7 +231,7 @@ class QueriesMixin:
             "title": self._task_title(run),
             "projectId": run.project_id,
             "workflowType": self._workflow_type(run),
-            "status": self._task_status(run),
+            "status": self._display_task_status(run),
             "priority": self._task_priority(run),
             "createdAt": _iso(run.started_at),
             "updatedAt": _iso(run.updated_at),
@@ -425,10 +411,6 @@ class QueriesMixin:
             return raw
         if run.paused:
             return "PAUSED"
-        # Admitted but still waiting for a drive slot: nothing is
-        # running yet, so calling it RUNNING would be a lie.
-        if self.is_waiting_for_slot(run.id):
-            return "QUEUED"
         if self._is_review_stage(run):
             return review_status(run, self._step_for_stage(run, run.state.stage))
         # The engine's coarse status calls both of these "WAITING",
@@ -486,20 +468,6 @@ class QueriesMixin:
             "suggestedActions": [],
         }
         if status in _TERMINAL_STAGES:
-            return waiting
-        if status == "QUEUED":
-            entry = self._queue.entry(run.id)
-            position = self._queue.position_of(run.id)
-            waiting["kind"] = "QUEUED"
-            if entry is not None:
-                waiting["since"] = _iso(entry.enqueued_at)
-                waiting["reason"] = (
-                    f"Waiting for a drive slot — position {position} in the "
-                    f"{entry.lane} lane ({self._max_concurrent_runs} runs at a time)"
-                )
-            else:
-                waiting["reason"] = "Waiting for a drive slot"
-            waiting["suggestedActions"] = ["cancel"]
             return waiting
         if status == "PAUSED":
             waiting["kind"] = "PAUSED"
@@ -902,8 +870,8 @@ class QueriesMixin:
         """
         if run.state.stage in _TERMINAL_STAGES:
             return None
-        status = self._workflow_status(run)
-        waiting = self._waiting(run, status)
+        status = self._display_status(run)
+        waiting = self._waiting_block(run, status)
         active = next((s for s in steps if s.get("state") == "active"), None)
         base: dict[str, Any] = {
             "stepId": active["id"] if active else None,
@@ -919,12 +887,11 @@ class QueriesMixin:
 
     def _workflow_view(self, run: WorkflowExecution, *, detail: bool = False) -> dict[str, Any]:
         definition = self._definition(run)
-        status = self._workflow_status(run)
+        status = self._display_status(run)
         steps = self._step_states(run, definition, status) if definition else []
-        split = run.context.get("split") if isinstance(run.context, Mapping) else None
-        if not isinstance(split, Mapping):
-            split = {}
-        split_error = run.context.get("splitError") if isinstance(run.context, Mapping) else None
+        context = run.context if isinstance(run.context, Mapping) else {}
+        split = context.get("split") if isinstance(context.get("split"), Mapping) else {}
+        split_error = context.get("splitError")
         return {
             "id": run.id,
             "taskId": run.task_id,
@@ -952,10 +919,7 @@ class QueriesMixin:
             # retry / stall) and the drive's own state — the fields
             # an operator needs before deciding what to do with a
             # run that is not moving.
-            "waiting": self._waiting(run, status),
-            # Admission queue: present only while the run is waiting for
-            # a drive slot, with its position, lane and the agent its
-            # next step will occupy.
+            "waiting": self._waiting_block(run, status),
             "queue": self.queue_view(run.id),
             "driver": self._driver_view(run.id),
             # Local workspace of the run (direct/worktree mode, folder,
@@ -997,8 +961,8 @@ class QueriesMixin:
         run = next((item for item in self._runs() if item.id == run_id), None)
         if run is None:
             return None
-        status = self._workflow_status(run)
-        waiting = self._waiting(run, status)
+        status = self._display_status(run)
+        waiting = self._waiting_block(run, status)
         now = self._service_now(run)
         events = [
             {

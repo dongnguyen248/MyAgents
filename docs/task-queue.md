@@ -31,13 +31,23 @@ re-registered — starts again at the tail, like any new arrival.
 
 ## Dispatch
 
-`driver._drive_pool_loop` claims a slot and asks the queue for the head; the
-claim and the "how many drives are active" count happen under the same
-condition variable, so two workers cannot both take the last slot. When a
-drive ends, `wait_for_drives`, cancel and every terminal transition notify
-the pool, which drains the queue in order. A manual `POST /runs/{id}/tick`
-takes a waiting run over: it leaves the queue and starts immediately, and its
-old place goes to the next task.
+`QueueMixin` (same module) owns the admission surface: `start_runs`,
+`_drive_in_background` (the entry point every start/decision/resume/retry
+uses), `_claim_locked` and the readers behind the views. The claim counts the
+active drives and pops the queue head under one condition variable, so two
+workers cannot both take the last slot. When a drive ends, `wait_for_drives`,
+cancel and every terminal transition notify the pool, which drains the queue in
+order — that is the "hand the next task down as soon as an agent is free" part.
+
+A front-of-queue entry only reports `QUEUED` when every slot is taken: with a
+free slot a worker claims it within a scheduling tick, and calling that instant
+queued would make a run look parked while it is about to move.
+
+Cancelling or pausing never chases the queue: the entry a run leaves behind is
+stale, and `_prune_locked` drops it the next time a slot frees (a paused or
+cancelled view reports its own status meanwhile). A manual
+`POST /runs/{id}/tick` does take a waiting run over — it leaves the queue,
+ticks at once, and its old place goes to the next task.
 
 ## Why review/rework stays fast
 
