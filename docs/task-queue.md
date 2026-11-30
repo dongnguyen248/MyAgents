@@ -44,10 +44,13 @@ free slot a worker claims it within a scheduling tick, and calling that instant
 queued would make a run look parked while it is about to move.
 
 Cancelling or pausing never chases the queue: the entry a run leaves behind is
-stale, and `_prune_locked` drops it the next time a slot frees (a paused or
-cancelled view reports its own status meanwhile). A manual
-`POST /runs/{id}/tick` does take a waiting run over — it leaves the queue,
-ticks at once, and its old place goes to the next task.
+stale, and the pool drops it when it pops it (the drive of a cancelled or paused
+run is a no-op, so the next candidate gets the slot). Until then the views keep
+reporting the run's own status, and `GET /queue` does not list it as waiting.
+
+A manual `POST /runs/{id}/tick` advances a waiting run one step without taking
+it out of the queue: a tick is a nudge, and the run still gets a slot in its own
+turn.
 
 ## Why review/rework stays fast
 

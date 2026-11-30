@@ -302,7 +302,8 @@ class _StubQueueService(QueueMixin):
         self._max_concurrent_runs = capacity
         self._scheduler_clock = lambda: NOW
         self._runs = lambda: list(self.runs.values())
-        self._engine = SimpleNamespace(get=self.runs.get)
+        self._engine = SimpleNamespace(get=self.runs.get, tick=lambda run_id: None)
+        self._step_for_stage = lambda run, stage: None
         self._workflow_status = lambda run: run.status
 
 
@@ -313,18 +314,19 @@ def _stub(*statuses: str, capacity: int = 1) -> _StubQueueService:
     return _StubQueueService(runs, capacity=capacity)
 
 
-def test_a_cancelled_or_paused_entry_is_pruned_when_a_slot_frees() -> None:
+def test_a_cancelled_or_paused_entry_is_not_reported_as_queued() -> None:
     service = _stub("RUNNING", "CANCELLED", "PAUSED", "RUNNING")
     service._drive_active.add("run-0")  # the only slot is busy
     for run_id in ("run-1", "run-2", "run-3"):
         service._queue.push(run_id)
 
-    with service._drive_condition:
-        service._prune_locked()
+    snapshot = service.list_queue()
 
-    # Cancelling or pausing never chases the queue; the stale entries are
-    # what a claim drops, and the live one keeps its place.
-    assert [entry.run_id for entry in service._queue.ordered()] == ["run-3"]
+    # Cancelling or pausing never chases the queue: the entry the run left
+    # behind is dropped when the pool pops it (the drive is a no-op), and
+    # until then the views do not call that run queued.
+    assert [item["runId"] for item in snapshot["queued"]] == ["run-3"]
+    assert snapshot["queuedCount"] == 1
 
 
 def test_a_run_that_is_no_longer_drivable_is_not_reported_queued() -> None:

@@ -260,11 +260,11 @@ class QueueMixin:
         escalation or a review that sent the task back for rework gets ahead
         of the fresh backlog.
         """
+        admission = self._admission_for(self._run_quietly(run_id))
         with self._drive_condition:
             if self._drive_stopped or run_id in self._drive_active:
                 return
-            run = self._run_quietly(run_id)
-            self._queue.push(run_id, self._admission_for(run))
+            self._queue.push(run_id, admission)
             self._ensure_drive_workers_locked()
             self._drive_condition.notify_all()
 
@@ -289,6 +289,10 @@ class QueueMixin:
     def _task_title(run: WorkflowExecution) -> str:
         title = run.context.get("title") if isinstance(run.context, Mapping) else None
         return title if isinstance(title, str) and title else run.task_id
+
+    def _admission_fields(self, run: WorkflowExecution, status: str) -> dict[str, Any]:
+        """The two admission fields of a workflow view: waiting and queue."""
+        return {"waiting": self._waiting_block(run, status), "queue": self.queue_view(run.id)}
 
     def _waiting_block(self, run: WorkflowExecution, status: str) -> dict[str, Any]:
         """The waiting block for a run: the queue's own, or the stage's."""
@@ -376,14 +380,26 @@ class QueueMixin:
         """The whole admission queue: capacity, what is driving, what waits."""
         runs = {run.id: run for run in self._runs()}
         with self._drive_condition:
-            self._prune_locked()
             active_ids = list(self._drive_active)
+        queued = [item for item in self._queue.snapshot() if self._worth_driving(runs, item)]
         return {
             "capacity": self._max_concurrent_runs,
             "active": [self._active_entry(run_id, runs.get(run_id)) for run_id in active_ids],
-            "queued": self._queue.snapshot(),
-            "queuedCount": len(self._queue),
+            "queued": queued,
+            "queuedCount": len(queued),
         }
+
+    def _worth_driving(
+        self, runs: Mapping[str, WorkflowExecution], item: Mapping[str, Any]
+    ) -> bool:
+        """False for an entry whose run was cancelled or paused.
+
+        The pool drops such an entry when it pops it (the drive is a no-op),
+        but the views should not call that run "queued" in the meantime.
+        Called without the drive condition held: deciding this reads the run.
+        """
+        run = runs.get(str(item.get("runId")))
+        return run is None or self._workflow_status(run) not in _UNCLAIMABLE
 
     def _queue_waiting(self, run: WorkflowExecution) -> dict[str, Any]:
         """The waiting block for a run that has not been handed a slot."""
@@ -428,23 +444,6 @@ class QueueMixin:
             self._queue.remove(run_id)
             self._drive_condition.notify_all()
 
-    def _tick_now(self, run_id: str) -> None:
-        """A manual tick: the operator wants this run to move, so it leaves the queue."""
-        self._release_slot(run_id)
-        self._engine.tick(run_id)
-
-    def _prune_locked(self) -> None:
-        """Forget entries whose run will never drive again.
-
-        Cancelling or pausing a run need not chase the queue: the entry it
-        left behind is stale, and dropping it here is what hands the slot to
-        the next task. Called with the drive condition held.
-        """
-        for entry in self._queue.ordered():
-            run = self._run_quietly(entry.run_id)
-            if run is not None and self._workflow_status(run) in _UNCLAIMABLE:
-                self._queue.remove(entry.run_id)
-
     def _run_quietly(self, run_id: str) -> WorkflowExecution | None:
         """The run, or None when the engine cannot produce it right now."""
         try:
@@ -487,7 +486,6 @@ class QueueMixin:
             if self._drive_stopped and not self._queue:
                 return None
             if len(self._drive_active) < self._max_concurrent_runs:
-                self._prune_locked()
                 entry = self._queue.pop_ready()
                 if entry is not None:
                     self._drive_active.add(entry.run_id)

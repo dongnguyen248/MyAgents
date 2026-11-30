@@ -889,8 +889,9 @@ class QueriesMixin(QueueMixin):
         definition = self._definition(run)
         status = self._display_status(run)
         steps = self._step_states(run, definition, status) if definition else []
-        context = run.context if isinstance(run.context, Mapping) else {}
-        split = context.get("split") if isinstance(context.get("split"), Mapping) else {}
+        context: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
+        raw_split = context.get("split")
+        split: Mapping[str, Any] = raw_split if isinstance(raw_split, Mapping) else {}
         split_error = context.get("splitError")
         return {
             "id": run.id,
@@ -919,8 +920,7 @@ class QueriesMixin(QueueMixin):
             # retry / stall) and the drive's own state — the fields
             # an operator needs before deciding what to do with a
             # run that is not moving.
-            "waiting": self._waiting_block(run, status),
-            "queue": self.queue_view(run.id),
+            **self._admission_fields(run, status),
             "driver": self._driver_view(run.id),
             # Local workspace of the run (direct/worktree mode, folder,
             # files written, undo-journal state) when the assembly

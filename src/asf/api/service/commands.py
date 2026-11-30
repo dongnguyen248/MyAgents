@@ -730,7 +730,7 @@ class CommandsMixin:
         # A manual tick must not race the run's background drive: wait
         # for the drive to park the run, then tick (usually a no-op).
         self._wait_for_drive(run_id)
-        self._tick_now(run_id)
+        self._engine.tick(run_id)
         # Observation delivery is at-least-once; a retry happens later.
         with suppress(RuntimeError):
             self._engine.flush_observations(run_id)
