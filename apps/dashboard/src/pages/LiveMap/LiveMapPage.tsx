@@ -29,7 +29,7 @@ function RunPicker({
   onRunId: (id: string) => void;
 }) {
   return (
-    <label className="field inline">
+    <label className="field inline lm-run-picker">
       <span>Run</span>
       <select value={runId} onChange={(e) => onRunId(e.target.value)}>
         {workflows.length === 0 && <option value="">No runs</option>}
@@ -57,6 +57,7 @@ function SideStack({
       <Card title="Agents">
         <AgentList agents={agentStates(board)} onPick={selection.pickAgent} />
       </Card>
+      <FeedCard board={board} selection={selection} />
       <Card title="Detail">
         <EntryDetail
           board={board}
@@ -71,16 +72,18 @@ function SideStack({
 
 function FeedCard({ board, selection }: { board: BoardState; selection: MapSelection }) {
   return (
-    <Card title="Feed">
-      <MapFeed
-        items={feedItems(board, selection.filter)}
-        agents={agentStates(board)}
-        filter={selection.filter}
-        selectedSpanId={selection.selected?.spanId ?? null}
-        onFilter={selection.setFilter}
-        onSelect={selection.selectEntry}
-      />
-    </Card>
+    <div className="lm-feed-card">
+      <Card title="Feed">
+        <MapFeed
+          items={feedItems(board, selection.filter)}
+          agents={agentStates(board)}
+          filter={selection.filter}
+          selectedSpanId={selection.selected?.spanId ?? null}
+          onFilter={selection.setFilter}
+          onSelect={selection.selectEntry}
+        />
+      </Card>
+    </div>
   );
 }
 
@@ -89,18 +92,19 @@ function MapLayout({ live, selection }: { live: LiveMapData; selection: MapSelec
   const budgetText = percent === null ? compactTokens(live.usedTokens) : `${percent}%`;
   return (
     <div className="grid lm-layout">
-      <Card title="Map" flush>
-        <MapCanvas
-          board={live.board}
-          counters={live.counters}
-          pulses={live.pulses}
-          budgetPercent={percent}
-          budgetText={budgetText}
-          runStatus={live.runStatus}
-        />
-      </Card>
+      <div className="lm-map-card">
+        <Card title="Map" flush>
+          <MapCanvas
+            board={live.board}
+            counters={live.counters}
+            pulses={live.pulses}
+            budgetPercent={percent}
+            budgetText={budgetText}
+            runStatus={live.runStatus}
+          />
+        </Card>
+      </div>
       <SideStack board={live.board} hosting={live.hosting} selection={selection} />
-      <FeedCard board={live.board} selection={selection} />
     </div>
   );
 }

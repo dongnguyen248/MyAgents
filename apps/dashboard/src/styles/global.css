@@ -390,13 +390,28 @@ textarea.artifact-content { width: 100%; min-height: 92px; resize: vertical; fon
   grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
   align-items: start;
 }
-.lm-layout > .card:last-child {
-  grid-column: 1 / -1;
+.lm-run-picker { min-width: 0; max-width: 100%; }
+.lm-run-picker select { max-width: min(480px, 38vw); }
+.lm-map-card .card-body {
+  display: flex;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--lm-stage);
+  border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
 }
 .lm-map {
+  display: block;
   width: 100%;
   height: auto;
-  display: block;
+  /* Keep the 640:560 canvas within the viewport, leaving room for the shell and header. */
+  max-width: min(720px, max(360px, calc(114.2857vh - 285.714px)));
+}
+.lm-layout .stack > .card .card-body { max-height: 240px; overflow-y: auto; }
+.lm-feed-card .card-body { max-height: 300px; overflow-y: auto; }
+@media (max-width: 760px) {
+  .lm-layout { grid-template-columns: minmax(0, 1fr); }
+  .lm-run-picker select { max-width: 75vw; }
+  .lm-map { max-width: 720px; }
 }
 .lm-stage-dot {
   fill: var(--lm-muted);
