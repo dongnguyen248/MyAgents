@@ -94,5 +94,145 @@ def test_push_branch_fails_closed_on_self_signed_tls(
         )
 
     assert all("sslVerify=false" not in arg for arg in seen_args)
-    assert "GIT_SSL_CAINFO" in str(exc_info.value) or "TLS" in str(exc_info.value)
+    assert "TLS certificate verification failed; configure a trusted CA bundle" in str(
+        exc_info.value
+    )
+    assert "GIT_SSL_CAINFO" in str(exc_info.value)
     assert exc_info.value.retryable is False
+
+
+def test_push_branch_success_uses_safe_refspec_and_no_force(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        calls.append(cmd)
+        env = kwargs.get("env")
+        if isinstance(env, dict):
+            seen_envs.append(env)
+
+        class _Proc:
+            returncode = 0
+            stdout = "deadbeef1234\n" if "rev-parse" in cmd else ""
+            stderr = ""
+
+        return _Proc()
+
+    monkeypatch.setattr("asf.integrations.hosting.git_push.subprocess.run", fake_run)
+    result = push_branch(
+        worktree=tmp_path,
+        remote_url="http://gitlab.local:8080/group/repo.git",
+        branch="asf/task-1-run-1",
+        token="example-token-value-4321",
+    )
+    assert result.branch == "asf/task-1-run-1"
+    assert result.commit_sha == "deadbeef1234"
+    push_cmd = calls[0]
+    assert "HEAD:refs/heads/asf/task-1-run-1" in push_cmd
+    assert "--force" not in push_cmd and "-f" not in push_cmd
+    assert not any(arg.startswith("+") for arg in push_cmd)
+    assert "credential.helper=" in push_cmd
+    assert seen_envs[0].get("GIT_TERMINAL_PROMPT") == "0"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://user:pass@gitlab.local/group/repo.git",
+        "https://user@gitlab.local/group/repo.git",
+        "file:///tmp/repo.git",
+        "ssh://git@gitlab.local/group/repo.git",
+    ],
+)
+def test_push_rejects_userinfo_and_non_http_schemes(
+    tmp_path: Path,
+    bad_url: str,
+) -> None:
+    with pytest.raises(HostingError):
+        dry_run_push(
+            worktree=tmp_path,
+            remote_url=bad_url,
+            branch="asf/task-1-run-1",
+            token="example-token-value-4321",
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_branch",
+    [
+        "",
+        "-bad",
+        "/bad",
+        "bad/",
+        "bad.",
+        "bad.lock",
+        "a..b",
+        "a//b",
+        "a@{b}",
+        "a b",
+        "a~b",
+        "a^b",
+        "a:b",
+        "a?b",
+        "a*b",
+        "a[b",
+        "a\\b",
+        "a\x01b",
+        ".hidden",
+        "a/.hidden",
+        "@",
+    ],
+)
+def test_push_rejects_invalid_branch_refs(tmp_path: Path, bad_branch: str) -> None:
+    with pytest.raises(HostingError):
+        dry_run_push(
+            worktree=tmp_path,
+            remote_url="https://gitlab.local/group/repo.git",
+            branch=bad_branch,
+            token="example-token-value-4321",
+        )
+
+
+@pytest.mark.parametrize("rev_mode", ["nonzero", "empty", "oserror", "timeout"])
+def test_push_branch_rev_parse_failures_raise_hosting_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rev_mode: str,
+) -> None:
+    import subprocess
+
+    secret = "example-token-value-4321"
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> object:
+        if "rev-parse" in cmd:
+            if rev_mode == "oserror":
+                raise OSError(f"boom {secret}")
+            if rev_mode == "timeout":
+                raise subprocess.TimeoutExpired(cmd, 10)
+
+            class _FailRev:
+                returncode = 1 if rev_mode == "nonzero" else 0
+                stdout = "" if rev_mode == "empty" else ""
+                stderr = f"err {secret}" if rev_mode == "nonzero" else ""
+
+            return _FailRev()
+
+        class _OkPush:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return _OkPush()
+
+    monkeypatch.setattr("asf.integrations.hosting.git_push.subprocess.run", fake_run)
+    with pytest.raises(HostingError) as exc_info:
+        push_branch(
+            worktree=tmp_path,
+            remote_url="https://gitlab.local/group/repo.git",
+            branch="asf/task-1-run-1",
+            token=secret,
+        )
+    assert secret not in str(exc_info.value)
