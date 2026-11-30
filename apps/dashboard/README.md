@@ -39,5 +39,30 @@ Implement it in `httpApi.ts` with `EventSource` or `WebSocket` that calls `onEve
 ## Notes
 - Agent statuses are the union of both requested lists: ONLINE, BUSY, IDLE, WAITING, ERROR, DISABLED, OFFLINE. Each has a distinct glyph and text label.
 - Agent **Health Score** (`utils/health.ts`) = success 30% + human approval 20% + CI pass 20% + test pass 15% + low revisions 15%.
-- Approval actions and agent settings are mock-only and not persisted.
+- In mock mode, agent settings are held in memory only. The demo API persists per-agent LLM and skill settings in its data directory.
 - Dependencies were not installed or built in the authoring environment (no network); run `npm install && npm run typecheck` first.
+
+## Skill library
+
+With `VITE_API_BASE_URL` set to the ASF API URL, Skills reads every immediate
+`skills/<id>/SKILL.md` folder from the backend's skill directory and lets the
+operator browse and edit existing UTF-8 files. Refresh discovers new folders.
+The API is not an authentication or authorization boundary: editing files changes
+agent instructions on subsequent runs, so only expose it to trusted operators.
+The mock dashboard shows sample catalogue data and does not edit repository files.
+Skills can be assigned per agent in its setup drawer. A project must also enable
+the skill for it to be injected; stack and digest rules still apply. Assignments
+are saved in the demo data directory and apply to new runs.
+
+## Rules for agents
+
+The Rules library reads and edits existing Markdown files under `rules/`.
+Choose shared files in the project create/edit form, or add agent-specific files
+in an agent's Rules tab. Project selections are persisted as `enabledRules` in
+the project profile; agent assignments are persisted
+in the demo data directory and resolved into each new run's context. Existing `configuration.review.rulesFiles` and inline rules remain supported and
+are preserved when editing a project. Language packs are selected automatically
+from its technologies, and each agent's packaged guardrails remain in place. Design agents filter rules by task stack and scope, and apply the
+project's design-rule budget. Test runs commands and has no model prompt. Editing
+a shared file affects all projects and agents that use it on subsequent runs.
+The API has no authentication and must be restricted to trusted operators.

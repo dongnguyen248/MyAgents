@@ -6,10 +6,10 @@ exact JSON shapes the dashboard frontend consumes (see
 can be unit-tested (and reused) without FastAPI installed.
 
 The implementation is split by concern into submodules of this
-package — ``queries`` (views/lists), ``commands`` (mutations) and
-``driver`` (background drives/scheduler) — with ``FactoryService``
-below as the facade combining them; shared constants and helpers
-live here, above the mixin imports.
+package — ``queries`` (views/lists), ``commands`` (mutations),
+``driver`` (drives/scheduler) and ``queue`` (admission into the
+drive pool) — with ``FactoryService`` below as the facade that
+combines them; shared parts live here, above the mixin imports.
 
 Lossy points of the mapping are documented in ``src/asf/api/README.md``.
 Time is never read from the system clock here: timestamps come from the
@@ -28,12 +28,9 @@ from typing import Any, Protocol
 
 from asf.api.hosting_tokens import HostingTokens
 from asf.api.scheduler import RunScheduler
+from asf.api.service.project_rules_view import project_rule_fields, project_rule_fields_from_data
 from asf.api.service.queue import RunQueue
-from asf.configuration.project import (
-    ProjectProfile,
-    keep_changes_on_failure_of,
-    workspace_mode_of,
-)
+from asf.configuration.project import ProjectProfile, keep_changes_on_failure_of, workspace_mode_of
 from asf.contracts.models import ActivityEvent
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
@@ -434,13 +431,12 @@ class FactoryService(QueriesMixin, CommandsMixin, DriverMixin, DiscoveryWatchMix
                 "repositoryPath": str(profile.repository.get("path") or ""),
                 "workspaceMode": workspace_mode_of(profile.repository),
                 "keepChangesOnFailure": keep_changes_on_failure_of(profile.repository),
-                "testCommands": _valid_test_commands(
-                    profile.configuration.get("testCommands"),
-                ),
+                "testCommands": _valid_test_commands(profile.configuration.get("testCommands")),
                 "technologies": technologies,
                 "description": profile.description,
                 "workflow": profile.workflow,
-                "enabledSkills": [str(skill) for skill in profile.enabled_skills],
+                **project_rule_fields(profile.configuration, profile.enabled_rules),
+                "enabledSkills": list(profile.enabled_skills),
                 "technologyGroups": groups,
                 **approval_settings_view(approval),
             }
@@ -496,6 +492,7 @@ class FactoryService(QueriesMixin, CommandsMixin, DriverMixin, DiscoveryWatchMix
                 if isinstance(raw_skills, list)
                 else []
             ),
+            **project_rule_fields_from_data(configuration, data),
             "technologyGroups": groups,
             **approval_settings_view(approval),
         }

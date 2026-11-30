@@ -1,5 +1,6 @@
 import type { ActivityEvent, ActivityFilter } from '../../types/activity';
 import type { Agent, AgentConfig, AgentInput, AgentRun } from '../../types/agent';
+import type { AgentModelInput, ModelSettings } from '../../types/agentSetup';
 import type { Approval, ApprovalDecisionInput } from '../../types/approval';
 import type { MapEvent, MapSnapshot } from '../../types/map';
 import type { MetricsOverview } from '../../types/metrics';
@@ -7,6 +8,7 @@ import type { Project, ProjectProfileInput } from '../../types/project';
 import type { QueueSnapshot } from '../../types/queue';
 import type { LlmModelRequest, LlmProfile, LlmProfileInput, LlmTestResult } from '../../types/llm';
 import type { Skill } from '../../types/skill';
+import type { RuleFile } from '../../types/rule';
 import type { StartRunInput, Task, TaskFilter } from '../../types/task';
 import type { RunDiagnostics, RunReviews, Workflow } from '../../types/workflow';
 
@@ -26,6 +28,17 @@ export interface FactoryApi {
   createAgent(input: AgentInput): Promise<Agent>;
   /** The skill catalogue (skills/<id>/SKILL.md); [] when the backend has none. */
   listSkills(): Promise<Skill[]>;
+  listRules(): Promise<RuleFile[]>;
+  getAgentRules(id: string): Promise<string[]>;
+  saveAgentRules(id: string, rules: string[]): Promise<string[]>;
+  readRuleFile(id: string): Promise<string>;
+  saveRuleFile(id: string, content: string): Promise<void>;
+  getAgentSkills(id: string): Promise<string[]>;
+  saveAgentSkills(id: string, skills: string[]): Promise<string[]>;
+  getModelSettings(): Promise<ModelSettings>;
+  saveAgentModel(input: AgentModelInput): Promise<ModelSettings>;
+  readSkillFile(id: string, path: string): Promise<string>;
+  saveSkillFile(id: string, path: string, content: string): Promise<void>;
 
   /** Named model profiles; the agents point at one of these. */
   listLlmProfiles(): Promise<LlmProfile[]>;
