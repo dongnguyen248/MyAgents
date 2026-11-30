@@ -50,6 +50,7 @@ from asf.api.decomposer import RequirementDecomposer
 from asf.api.demo_gateway import DemoRoutingGateway
 from asf.api.demo_selftest import run_selftest
 from asf.api.hosting_tokens import HostingTokens
+from asf.api.llm_profiles import LlmProfiles
 from asf.api.map_routes import register_map_routes
 from asf.api.model_settings import ModelSettings, SettingsRoutingGateway
 from asf.api.project_rule_resolution import project_rules_text
@@ -267,6 +268,7 @@ class DemoFactoryService(FactoryService):
         self._max_review_rounds: int | None = None
         self._agent_skill_settings = AgentSkillSettings()
         self._agent_rule_settings = AgentRuleSettings()
+        self._llm_profiles = LlmProfiles()
         self._projects_dir = projects_dir
         # The skills catalogue lives at the repository root beside
         # projects/ and templates/; tests may point it elsewhere.
@@ -896,6 +898,8 @@ def build_demo(
     )
     service._agent_skill_settings = AgentSkillSettings(data_dir / "agent-skills.json")
     service._agent_rule_settings = AgentRuleSettings(data_dir / "agent-rules.json")
+    # Named LLM endpoints from the LLM page, beside the model settings.
+    service._llm_profiles = LlmProfiles.at(data_dir)
     service._max_review_rounds = _max_review_rounds_of(platform)
     service_ref["service"] = service
 

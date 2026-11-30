@@ -56,6 +56,7 @@ from asf.api.agent_connections import (
 from asf.api.agent_connections import effective_settings as merge_connection
 from asf.api.configured_gateway import DEFAULT_BASE_URLS, build_configured_gateway
 from asf.api.model_ids import checked_model_id, normalize_stored_model_id
+from asf.api.providers import MODEL_AGENTS, PROVIDERS, agent_key
 from asf.contracts.map_events import endpoint_label
 from asf.contracts.models import ModelMessage, ModelRequest, ModelResponse
 from asf.integrations.openai_compatible import (
@@ -73,28 +74,6 @@ __all__ = [
     "SettingsRoutingGateway",
     "build_configured_gateway",
 ]
-
-PROVIDERS = ("scripted", "gemini", "openai", "github-models", "meta", "custom")
-
-#: Agents that call a model and may carry a per-agent model override.
-#: Test (no model calls) and the decomposer (complex tier: always the
-#: shared model) are absent. Test-all cap: len(MODEL_AGENTS) + 1.
-MODEL_AGENTS = ("spec", "plan", "task", "implement", "review", "fix", "artifact-review")
-
-
-def agent_key(raw: Any) -> str | None:
-    """Normalize a request-metadata agent id to a MODEL_AGENTS key.
-
-    Agents stamp their full metadata id (``agent-spec``); settings are
-    keyed by the short type (``spec``). Anything unrecognized yields
-    None, i.e. "use the shared model".
-    """
-    if not isinstance(raw, str):
-        return None
-    key = raw.strip()
-    if key.startswith("agent-"):
-        key = key[len("agent-") :]
-    return key if key in MODEL_AGENTS else None
 
 
 def _load_agent_models(raw: Any) -> dict[str, str]:

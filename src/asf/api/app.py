@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from asf.agents.test.agent import checked_test_commands
 from asf.api.agent_skill_settings import register_agent_skill_routes
+from asf.api.llm_routes import register_llm_routes
 from asf.api.schemas import (
     BulkRunBody,
     DecisionBody,
@@ -217,6 +218,7 @@ def create_app(service: FactoryService) -> FastAPI:
     """Build the dashboard REST + SSE application around ``service``."""
     app = FastAPI(title="AI Software Agents API")
     register_agent_skill_routes(app, service)
+    register_llm_routes(app, service)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],

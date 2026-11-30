@@ -2,7 +2,25 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
+
 _MIN_FENCE_LINES = 2
+
+#: An ATX heading: up to three spaces, one to six ``#``, the text, an
+#: optional closing run of ``#`` (``## Title ##``).
+_ATX = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+
+#: A line that is nothing but a bold run: ``**Background / Goal**``.
+_BOLD = re.compile(r"^ {0,3}\*\*(.+?)\*\*[ \t]*:?[ \t]*$")
+
+#: Leading list or section numbering: ``1.``, ``2)``, ``1.2``, ``A.``, ``-``.
+_NUMBERING = re.compile(r"^(?:[-*+][ \t]+)?\(?(?:\d{1,2}(?:\.\d{1,2})*|[A-Za-z])[ .)]+")
+
+_EMPHASIS = re.compile(r"[*_`]+")
+
+#: Punctuation models wrap or trail a hand-written title with.
+_EDGE = " #\t:：–—-"
 
 
 def unwrap_code_fence(reply: str) -> str:
@@ -15,5 +33,69 @@ def unwrap_code_fence(reply: str) -> str:
     return reply
 
 
-def heading_lines(reply: str, prefix: str = "## ") -> set[str]:
-    return {line.strip() for line in reply.splitlines() if line.strip().startswith(prefix)}
+def section_title(text: str) -> str:
+    """The comparable form of a section title.
+
+    Providers differ in how they render a heading: ``## Title``,
+    ``### Title``, ``## 1. Title``, ``**Title**``, ``Title:``,
+    ``## Title ##``. All of them name the same section, so titles are
+    compared without hashes, numbering, emphasis, surrounding
+    punctuation or case, and with runs of whitespace collapsed.
+    """
+    title = _EMPHASIS.sub("", text).strip(_EDGE)
+    title = _NUMBERING.sub("", title).strip(_EDGE)
+    return " ".join(title.split()).casefold()
+
+
+def _heading_title(line: str) -> str | None:
+    """The normalised title when `line` is heading-shaped, else None."""
+    atx = _ATX.match(line)
+    if atx is not None:
+        return section_title(atx.group(2))
+    bold = _BOLD.match(line)
+    return section_title(bold.group(1)) if bold is not None else None
+
+
+def _required_titles(required: Sequence[str]) -> dict[str, str]:
+    """Normalised title -> the title as the template spells it."""
+    return {section_title(section): section.strip().lstrip("#").strip() for section in required}
+
+
+def _matched_title(line: str, titles: dict[str, str]) -> str | None:
+    """The template title this line introduces, or None.
+
+    A markdown heading in any level, a bold-only line and a plain line
+    that is exactly the title all count; prose lines never do.
+    """
+    heading = _heading_title(line)
+    if heading is not None and heading in titles:
+        return titles[heading]
+    return titles.get(section_title(line))
+
+
+def missing_sections(reply: str, required: Sequence[str]) -> list[str]:
+    """The template sections `reply` never introduces, in template order."""
+    titles = _required_titles(required)
+    found = {
+        title
+        for line in reply.splitlines()
+        for title in [_matched_title(line, titles)]
+        if title is not None
+    }
+    return [section for section in required if titles[section_title(section)] not in found]
+
+
+def canonicalize_sections(reply: str, required: Sequence[str]) -> str:
+    """Rewrite recognised section titles as canonical ``## Title`` lines.
+
+    The reply is otherwise untouched: the agents store and render it,
+    and a section the model spelled ``**Background / Goal**`` or
+    ``### 1. Background / Goal`` reads as a section there too. A line
+    that introduces no template section is left exactly as it came.
+    """
+    titles = _required_titles(required)
+    lines = [
+        f"## {title}" if (title := _matched_title(line, titles)) is not None else line
+        for line in reply.splitlines()
+    ]
+    return "\n".join(lines)
