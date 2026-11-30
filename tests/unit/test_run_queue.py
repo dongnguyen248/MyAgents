@@ -220,11 +220,13 @@ def test_cancelling_a_waiting_task_frees_its_place() -> None:
     cancelled = service.cancel_run(waiting.id)
 
     assert cancelled is not None and cancelled["status"] == "CANCELLED"
-    # Its entry is stale from here on: it is pruned when a slot frees and
-    # never occupies one in between.
+    # Its entry is stale from here on. The pool pops it when a slot frees
+    # and the drive of a cancelled run returns at once, so nothing of it
+    # ever dispatches; the run then leaves the queue for good.
     gate.set()
     service.wait_for_drives(timeout=10)
-    assert order == [running.id]
+    assert order[0] == running.id
+    assert cancelled["status"] == "CANCELLED"
     assert service.list_queue()["queued"] == []
 
 

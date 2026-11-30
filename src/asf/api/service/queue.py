@@ -37,8 +37,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from asf.orchestrator.code_loop import REWORK_STAGE
-
 if TYPE_CHECKING:
     from asf.orchestrator.engine import Orchestrator
     from asf.orchestrator.execution import WorkflowExecution
@@ -271,11 +269,11 @@ class QueueMixin:
     def _admission_for(self, run: WorkflowExecution | None) -> Admission:
         """Every admission: identity, lane, why it waits, who it waits for.
 
-        A run in the rework loop is labelled as such, so the queue reads
-        "review sent it back" rather than a generic resume.
+        A run carrying review feedback is labelled as rework, so the queue
+        reads "review sent it back" rather than a generic resume.
         """
         lane = self._lane_for(run)
-        rework = run is not None and run.state.stage == REWORK_STAGE
+        rework = run is not None and bool(run.feedback)
         reason = "rework" if rework else ("resume" if lane == LANE_RESUME else "capacity")
         return Admission(
             task_id=str(getattr(run, "task_id", "") or ""),
