@@ -625,6 +625,8 @@ class SpecAgentTests(unittest.TestCase):
         self.assertGreater(usage["completionTokens"], 0)
 
     def test_retry_fails_both_attempts_logs_both(self):
+        # A reply that *has* headings but misses one gets two attempts:
+        # the plain-order attempt is only for a reply with no heading at all.
         sections_without_one = list(self.template.required_sections)
         missing_sec = sections_without_one.pop(2)
         reply_missing = make_valid_reply(sections_without_one)
@@ -640,6 +642,31 @@ class SpecAgentTests(unittest.TestCase):
         self.assertIn("attempt 1", log_text)
         self.assertIn("attempt 2", log_text)
         self.assertIn(missing_sec, log_text)
+
+    def test_a_chat_reply_gets_one_plain_order_before_the_step_fails(self):
+        chat_reply = "Do you want me to draft that SPEC here in chat?"
+        agent, gateway = self._make_agent([chat_reply, chat_reply, self.valid_reply])
+
+        res = agent.execute(self._make_request())
+
+        self.assertEqual(res.status, "SUCCESS")
+        self.assertEqual(len(gateway.requests), 3)
+        order = gateway.requests[2].messages
+        self.assertEqual([m.role for m in order], ["system", "user"])
+        self.assertIn("Reply with the markdown document only", order[0].content)
+        self.assertIn("## Acceptance criteria", order[1].content)
+        self.assertIn("Request:", order[1].content)
+        self.assertIn("Build user authentication service", order[1].content)
+
+    def test_a_chat_reply_that_never_complies_reports_three_attempts(self):
+        chat_reply = "Shall I draft it?"
+        agent, gateway = self._make_agent([chat_reply, chat_reply, chat_reply])
+
+        res = agent.execute(self._make_request())
+
+        self.assertEqual(res.status, "FAILED")
+        self.assertEqual(len(gateway.requests), 3)
+        self.assertEqual(res.errors[0].details["repairsAttempted"], 2)
 
     def test_no_retry_on_gateway_error(self):
         timeout_err = ModelGatewayError("LLM_TIMEOUT", "Request timed out")
