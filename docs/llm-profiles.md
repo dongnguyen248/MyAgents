@@ -106,10 +106,27 @@ lines: `## Title`, `### Title`, `## 1. Title`, `**Title**`, `Title:` and
 `## Title ##` all name the same section, and a recognised title is
 rewritten to the canonical `## Title` before the reply is stored.
 
+Spacing inside a title is optional too (`Scope (in/out)` names the same
+section as `Scope (in / out)`); the words and their case are not.
+
 A reply that names none of them still fails with
 `LLM_INVALID_RESPONSE` and `missingSections` in the error details: the
 agent asks once more, listing the headings to write, and fails the step
-rather than storing a spec the review gate cannot read. A chat-UI bridge
+rather than storing a spec the review gate cannot read.
+
+The error details stay free of model output (counts, codes and the
+missing section names only — see
+`tests/unit/test_invalid_response_diagnostics.py`), so the reply itself
+is read from the backend log, where the rejection records a redacted,
+bounded preview:
+
+```
+WARNING asf.agents.spec.agent: Spec model response rejected due to missing sections (attempt 1, missing=['## Scope (in / out)']): '# SPEC: ...'
+```
+
+The failure banner lists every missing section on one line, so the
+counts (`replyChars`, `finishReason`, `repairsAttempted`) stay visible
+next to them. A chat-UI bridge
 (such as muse2api, which flattens the prompt into one user message) may
 answer conversationally; if the retry also comes back without headings,
 the model behind the proxy is not following the template and a different

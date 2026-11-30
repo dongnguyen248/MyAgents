@@ -58,21 +58,33 @@ def _heading_title(line: str) -> str | None:
     return section_title(bold.group(1)) if bold is not None else None
 
 
+def _spaceless(title: str) -> str:
+    """The title with every space gone, so ``Background/Goal`` also matches."""
+    return "".join(title.split())
+
+
 def _required_titles(required: Sequence[str]) -> dict[str, str]:
-    """Normalised title -> the title as the template spells it."""
-    return {section_title(section): section.strip().lstrip("#").strip() for section in required}
+    """Both normalised spellings of each title -> the template's spelling."""
+    titles: dict[str, str] = {}
+    for section in required:
+        display = section.strip().lstrip("#").strip()
+        key = section_title(section)
+        titles[key] = display
+        titles[_spaceless(key)] = display
+    return titles
 
 
 def _matched_title(line: str, titles: dict[str, str]) -> str | None:
     """The template title this line introduces, or None.
 
     A markdown heading in any level, a bold-only line and a plain line
-    that is exactly the title all count; prose lines never do.
+    that is exactly the title all count; prose lines never do. Spacing
+    inside a title is optional (``Scope (in/out)`` names the same
+    section as ``Scope (in / out)``), the words and their case are not.
     """
     heading = _heading_title(line)
-    if heading is not None and heading in titles:
-        return titles[heading]
-    return titles.get(section_title(line))
+    candidate = heading if heading is not None else section_title(line)
+    return titles.get(candidate) or titles.get(_spaceless(candidate))
 
 
 def missing_sections(reply: str, required: Sequence[str]) -> list[str]:

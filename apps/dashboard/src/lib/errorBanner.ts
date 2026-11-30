@@ -8,7 +8,10 @@ export interface ErrorBannerText {
   detailLines: string[];
 }
 
-const MAX_DETAIL_LINES = 6;
+const MAX_DETAIL_LINES = 8;
+
+/** A list of plain values is one line, cut here so it stays readable. */
+const MAX_INLINE_CHARS = 140;
 
 function arrayItemLine(key: string, item: unknown): string | null {
   if (typeof item === 'string') {
@@ -25,12 +28,25 @@ function arrayItemLine(key: string, item: unknown): string | null {
   return null;
 }
 
+function isPlainValue(item: unknown): item is string | number | boolean {
+  return ['string', 'number', 'boolean'].includes(typeof item);
+}
+
+function inlineLine(key: string, items: unknown[]): string {
+  const text = items.map(String).join(', ');
+  const shown = text.length > MAX_INLINE_CHARS ? `${text.slice(0, MAX_INLINE_CHARS)}…` : text;
+  return `${key}: ${shown}`;
+}
+
 function valueLines(key: string, value: unknown): string[] {
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+  if (isPlainValue(value)) {
     return [`${key}: ${value}`];
   }
-  if (!Array.isArray(value)) {
+  if (!Array.isArray(value) || !value.length) {
     return [];
+  }
+  if (value.every(isPlainValue)) {
+    return [inlineLine(key, value)];
   }
   const lines: string[] = [];
   for (const item of value) {
