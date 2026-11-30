@@ -17,6 +17,7 @@ from asf.integrations.hosting.git_push import create_askpass_script, push_branch
 from asf.integrations.hosting.gitlab import GitLabProvider
 from asf.integrations.hosting.http import JsonHttpClient
 from asf.integrations.hosting.ports import HostingError
+from tests.integration._smoke_env import validate_smoke_vars
 
 _ENV_VARS = (
     "ASF_SMOKE_GITLAB_URL",
@@ -59,9 +60,9 @@ def _run_git(cwd: Path, args: list[str], token: str | None = None) -> str:
 
 
 def test_gitlab_local_smoke_write_ro_and_push(tmp_path: Path) -> None:
-    missing = [name for name in _ENV_VARS if not os.environ.get(name, "").strip()]
-    if missing:
-        pytest.skip(f"Missing smoke env var(s): {', '.join(missing)}")
+    problems = validate_smoke_vars(_ENV_VARS)
+    if problems:
+        pytest.skip(f"Missing/invalid smoke env var(s): {', '.join(problems)}")
 
     repo_url = os.environ["ASF_SMOKE_GITLAB_URL"].strip()
     rw_token = os.environ["ASF_SMOKE_GITLAB_TOKEN"].strip()
