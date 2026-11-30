@@ -9,7 +9,11 @@ from asf.agents._shared.harness import HarnessComponents, fingerprint
 from asf.agents._shared.map_emit import emit_output_rejected, sections_rejected_label
 from asf.agents._shared.model_call import call_model
 from asf.agents._shared.model_errors import invalid_response
-from asf.agents._shared.reply_text import heading_lines, unwrap_code_fence
+from asf.agents._shared.reply_text import (
+    canonicalize_sections,
+    missing_sections,
+    unwrap_code_fence,
+)
 from asf.agents._shared.request_checks import (
     artifacts_of,
     check_agent_id,
@@ -193,14 +197,14 @@ class PlanAgent(BaseAgent):
                 details=diagnostic_details(evidence_for(response)),
             )
         reply = stamp_linked_spec(reply, spec_art)
+        reply = canonicalize_sections(reply, self._template.required_sections)
         self._require_sections(request, reply, response)
         self._require_milestones(reply, response)
         self._require_linked_spec(reply, spec_art, response)
         return reply
 
     def _require_sections(self, request: AgentRequest, reply: str, response: ModelResponse) -> None:
-        headings = heading_lines(reply)
-        missing = [s for s in self._template.required_sections if s not in headings]
+        missing = missing_sections(reply, self._template.required_sections)
         if missing:
             emit_output_rejected(
                 request,

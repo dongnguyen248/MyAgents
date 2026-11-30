@@ -10,7 +10,11 @@ from asf.agents._shared.harness import HarnessComponents, fingerprint
 from asf.agents._shared.map_emit import emit_output_rejected, sections_rejected_label
 from asf.agents._shared.model_call import call_model
 from asf.agents._shared.model_errors import invalid_response
-from asf.agents._shared.reply_text import heading_lines, unwrap_code_fence
+from asf.agents._shared.reply_text import (
+    canonicalize_sections,
+    missing_sections,
+    unwrap_code_fence,
+)
 from asf.agents._shared.request_checks import (
     artifacts_of,
     check_agent_id,
@@ -62,6 +66,7 @@ def _build_retry_messages(
     missing_str = ", ".join(missing)
     note = (
         f"\n\nNote: Previous attempt omitted required template section(s): {missing_str}.\n"
+        "Write each of those headings exactly as shown, on its own line, starting with ## .\n"
         "Output the complete specification immediately with all required sections.\n"
         "Never ask questions, request clarification, or engage in conversation."
     )
@@ -269,9 +274,9 @@ class SpecAgent(BaseAgent):
             raise invalid_response(
                 "Model returned an empty response", details=diagnostic_details(evidence)
             )
-        headings = heading_lines(reply)
-        missing = [s for s in self._template.required_sections if s not in headings]
-        return reply, missing
+        required = self._template.required_sections
+        reply = canonicalize_sections(reply, required)
+        return reply, missing_sections(reply, required)
 
     def _build_messages(
         self, request: AgentRequest, previous: Artifact | None

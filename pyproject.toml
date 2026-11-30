@@ -111,6 +111,7 @@ max-statements = 25
 # only (mirrors the .bandit review).
 "src/asf/integrations/gemini.py" = ["S310"]
 "src/asf/integrations/openai_compatible.py" = ["S310"]
+"src/asf/api/model_catalogue.py" = ["S310"]
 "src/asf/integrations/hosting/http.py" = ["S310"]
 # Spawning the project's own configured commands with shell=False
 # and a validated argv is the sandbox's purpose.
