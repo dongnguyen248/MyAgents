@@ -157,6 +157,16 @@ request opens a fresh thread and the repair turn is just the whole
 prompt again. Two steps never share a key, and OpenAI itself reads
 `user` for abuse monitoring only.
 
+If that reply still carries **no markdown heading at all**, the agent
+makes one last attempt with a plain order (`_document_order_messages`):
+a two-message request — "you write specifications, reply with the
+markdown document only" and the title line, the template headings and
+the requirement. A chat assistant that read the harness prompt as a
+document to discuss still answers a plain order, and the harness is
+dropped for that one call so nothing in it looks like a prompt. A reply
+that *has* headings but misses some never gets this attempt: it is
+already writing a document, so the note above is sent instead.
+
 If the retry also comes back without headings, the model behind the
 proxy is not following the template: a chat assistant replies in prose
 no matter how the contract is worded, so a different model or provider

@@ -131,6 +131,54 @@ def _log_retry_shape(
     )
 
 
+#: The system line of the last-resort attempt: a chat assistant that
+#: treats the harness prompt as a document to discuss still answers a
+#: plain order, so this one carries no harness at all.
+DOCUMENT_ORDER_SYSTEM = (
+    "You write software specifications. Reply with the markdown document only: "
+    "no greeting, no question, no commentary."
+)
+
+
+def _document_order_messages(request: AgentRequest, template: SpecTemplate) -> list[ModelMessage]:
+    """A minimal, imperative request for the document.
+
+    The two prompt-shaped attempts name the template, the rules and the
+    skills; a chat-UI model reads that as a prompt to discuss and asks
+    whether to draft it. This attempt asks for the file the way an
+    operator would: the title, the headings, the request.
+    """
+    headings = "\n".join(template.required_sections)
+    requirement = str(request.input.get("requirement", "")).strip()
+    return [
+        ModelMessage(role="system", content=DOCUMENT_ORDER_SYSTEM),
+        ModelMessage(
+            role="user",
+            content=(
+                "Write the specification document for the request below. Reply with the "
+                "markdown document only.\n"
+                "First line: # SPEC: <short title>\n"
+                f"Then these sections, in this order, each heading on its own line:\n{headings}\n"
+                f"\nRequest:\n{requirement}"
+            ),
+        ),
+    ]
+
+
+def _has_no_heading(reply: str) -> bool:
+    """True when the reply contains no markdown heading at all."""
+    return not any(line.strip().startswith("#") for line in reply.splitlines())
+
+
+def _total_usage(responses: list[ModelResponse]) -> ModelResponse:
+    """The last response, with the usage of every attempt added up."""
+    prompt = sum(item.usage.prompt_tokens for item in responses)
+    completion = sum(item.usage.completion_tokens for item in responses)
+    return responses[-1].model_copy(
+        update={"usage": ModelUsage(prompt_tokens=prompt, completion_tokens=completion)}
+    )
+
+
 def _merge_response(first: ModelResponse, second: ModelResponse) -> ModelResponse:
     total_usage = ModelUsage(
         prompt_tokens=first.usage.prompt_tokens + second.usage.prompt_tokens,
@@ -289,26 +337,70 @@ class SpecAgent(BaseAgent):
         messages: list[ModelMessage],
     ) -> tuple[str, ModelResponse]:
         reply, response, missing = self._execute_turn(request, messages)
+        responses = [response]
         if not missing:
             return reply, response
-        _log_rejected(1, missing, response.content)
+        self._reject(1, request, missing, response)
+
+        retry = _build_retry_messages(messages, missing, response.content)
+        _log_retry_shape(request, messages, retry)
+        reply, response, missing = self._execute_turn(request, retry, repairs_attempted=1)
+        responses.append(response)
+        if not missing:
+            return reply, _total_usage(responses)
+
+        _log_rejected(2, missing, response.content)
+        if _has_no_heading(reply):
+            reply, missing = self._ask_plainly(request, responses)
+            if not missing:
+                return reply, _total_usage(responses)
+        raise invalid_response(
+            f"Model response is missing required template sections: {missing}",
+            details=diagnostic_details(
+                evidence_for(response, repairs_attempted=len(responses) - 1),
+                {"missingSections": missing},
+            ),
+        )
+
+    def _ask_plainly(
+        self, request: AgentRequest, responses: list[ModelResponse]
+    ) -> tuple[str, list[str]]:
+        """Last-resort attempt: one plain order instead of the harness prompt.
+
+        A model that answered the two prompt-shaped attempts with a
+        question still writes the document when it is asked for the file
+        the way an operator would (see ``_document_order_messages``).
+        """
+        logger.info(
+            "Spec reply carried no markdown heading; asking for the document "
+            "in one plain order (%d headings)",
+            len(self._template.required_sections),
+        )
+        order = _document_order_messages(request, self._template)
+        reply, response, missing = self._execute_turn(request, order, repairs_attempted=2)
+        responses.append(response)
+        return reply, missing
+
+    def _reject(
+        self,
+        attempt: int,
+        request: AgentRequest,
+        missing: list[str],
+        response: ModelResponse,
+    ) -> None:
+        """Log a rejection and pulse the map once per step.
+
+        The pulse is the operator's "the model is being asked again"
+        marker; the later attempts only add log lines, so one step never
+        shows two pulses.
+        """
+        _log_rejected(attempt, missing, response.content)
         emit_output_rejected(
             request,
             sections_rejected_label(
                 len(missing), len(self._template.required_sections), retrying=True
             ),
         )
-        retry_msgs = _build_retry_messages(messages, missing, response.content)
-        _log_retry_shape(request, messages, retry_msgs)
-        reply2, response2, missing2 = self._execute_turn(request, retry_msgs, repairs_attempted=1)
-        if missing2:
-            _log_rejected(2, missing2, response2.content)
-            evidence = evidence_for(response2, repairs_attempted=1)
-            raise invalid_response(
-                f"Model response is missing required template sections: {missing2}",
-                details=diagnostic_details(evidence, {"missingSections": missing2}),
-            )
-        return reply2, _merge_response(response, response2)
 
     def _execute_turn(
         self,
