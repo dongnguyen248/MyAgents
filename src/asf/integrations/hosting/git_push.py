@@ -13,14 +13,46 @@ from urllib.parse import urlsplit
 from asf.agents._shared.security import redact_text
 from asf.integrations.hosting.ports import HostingError, PushResult
 
-__all__ = ["create_askpass_script", "dry_run_push", "push_branch"]
+__all__ = [
+    "create_askpass_script",
+    "dry_run_push",
+    "push_branch",
+    "resolve_github_remote_url",
+    "resolve_gitlab_remote_url",
+]
 
 _GIT_TIMEOUT_SECONDS = 180
 _ASKPASS_ENV_VAR = "ASF_GIT_ASKPASS_TOKEN"
+_FORBIDDEN_REF_CHARS = frozenset("~^:?*[\\")
+_FORBIDDEN_REF_SUBSTRINGS = ("..", "//", "@{")
+_ASCII_CONTROL_MAX = 0x20
+_ASCII_DEL = 0x7F
 _TLS_HINT = (
     "TLS certificate verification failed; configure a trusted CA bundle "
     "via GIT_SSL_CAINFO or SSL_CERT_FILE (TLS verification is never disabled)."
 )
+
+
+def resolve_gitlab_remote_url(api_base: str, project_path: str) -> str | None:
+    """Derive GitLab git-over-HTTP remote URL from API base and raw project path."""
+    base = api_base.rstrip("/")
+    if not base.endswith("/api/v4") or not project_path.strip("/"):
+        return None
+    origin = base[: -len("/api/v4")]
+    return f"{origin}/{project_path.strip('/')}.git"
+
+
+def resolve_github_remote_url(api_base: str, owner: str, repo: str) -> str | None:
+    """Derive GitHub / GHE git-over-HTTP remote URL from API base."""
+    base = api_base.rstrip("/")
+    if not owner or not repo:
+        return None
+    if base == "https://api.github.com":
+        return f"https://github.com/{owner}/{repo}.git"
+    if base.endswith("/api/v3"):
+        origin = base[: -len("/api/v3")]
+        return f"{origin}/{owner}/{repo}.git"
+    return None
 
 
 def _validate_remote_url(remote_url: str) -> str:
@@ -32,8 +64,29 @@ def _validate_remote_url(remote_url: str) -> str:
     return remote_url
 
 
+def _has_forbidden_ref_char(branch: str) -> bool:
+    return any(
+        ch.isspace()
+        or ord(ch) < _ASCII_CONTROL_MAX
+        or ord(ch) == _ASCII_DEL
+        or ch in _FORBIDDEN_REF_CHARS
+        for ch in branch
+    )
+
+
 def _validate_branch_ref(branch: str) -> str:
-    if not branch or branch.startswith("-") or any(ch.isspace() for ch in branch):
+    invalid_edge = (
+        not branch
+        or branch == "@"
+        or branch.startswith(("-", "/"))
+        or branch.endswith(("/", ".", ".lock"))
+    )
+    if (
+        invalid_edge
+        or any(sub in branch for sub in _FORBIDDEN_REF_SUBSTRINGS)
+        or _has_forbidden_ref_char(branch)
+        or any(part.startswith(".") for part in branch.split("/"))
+    ):
         raise HostingError(f"Unsafe branch ref: {branch!r}")
     return branch
 
@@ -99,7 +152,7 @@ def _run_git_with_askpass(
     except OSError as error:
         raise HostingError(_scrub_error(f"Could not run git: {error}", token)) from None
     except subprocess.TimeoutExpired:
-        raise HostingError("git push timed out", retryable=True) from None
+        raise HostingError("git command timed out", retryable=True) from None
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
     if proc.returncode != 0:
@@ -125,6 +178,29 @@ def dry_run_push(
     )
 
 
+def _read_head_sha(worktree: Path, token: str | None) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except OSError as error:
+        raise HostingError(_scrub_error(f"Could not read HEAD sha: {error}", token)) from None
+    except subprocess.TimeoutExpired:
+        raise HostingError("git command timed out", retryable=True) from None
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip() or "git rev-parse HEAD failed"
+        raise HostingError(_scrub_error(detail, token), retryable=False)
+    sha = proc.stdout.strip()
+    if not sha:
+        raise HostingError("git rev-parse HEAD returned empty SHA", retryable=False)
+    return sha
+
+
 def push_branch(
     *,
     worktree: Path,
@@ -140,12 +216,4 @@ def push_branch(
         ["push", safe_url, f"HEAD:refs/heads/{safe_branch}"],
         token,
     )
-    head_sha = subprocess.run(
-        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=_GIT_TIMEOUT_SECONDS,
-        check=False,
-    )
-    return PushResult(branch=safe_branch, commit_sha=head_sha.stdout.strip())
+    return PushResult(branch=safe_branch, commit_sha=_read_head_sha(worktree, token))
