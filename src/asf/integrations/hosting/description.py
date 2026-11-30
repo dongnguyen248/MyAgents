@@ -81,6 +81,7 @@ class ChangeRequestInfo:
     base_branch: str
     test_commands: tuple[str, ...] = ()
     test_skips: tuple[TestSkip, ...] = ()
+    excluded_files: tuple[str, ...] = ()
 
 
 def render_description(fields: ChangeRequestDescription) -> str:
@@ -405,4 +406,7 @@ def _verification_lines(info: ChangeRequestInfo) -> list[str]:
         "Manual: not performed - the reviewer should read the change set "
         "diff and check the pipeline result before merging"
     )
+    if info.excluded_files:
+        joined = ", ".join(f"`{_one_line(p)}`" for p in info.excluded_files)
+        lines.append(f"Excluded files (not pushed): {joined}")
     return lines

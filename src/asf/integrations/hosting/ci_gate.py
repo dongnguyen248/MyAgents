@@ -12,6 +12,10 @@ from typing import Any
 from asf.agents._shared.security import redact_text
 from asf.contracts.models import AgentRequest, AgentResult, PlatformError, RunMetrics
 from asf.integrations.hosting.ports import HostingError, HostingProvider, PipelineRef
+from asf.integrations.hosting.pre_push_check import (
+    validate_changesets_for_push,
+    validate_worktree_for_push,
+)
 from asf.tools.changeset import ChangeSet
 
 _HEX_40 = re.compile(r"^[0-9a-f]{40}$")
@@ -290,6 +294,25 @@ def _open_cr(
     output["changeRequest"] = {"id": cr.id, "url": cr.url, "state": cr.state}
 
 
+def _run_pre_push_checks(
+    request: AgentRequest, push_args: Mapping[str, Any], now: datetime
+) -> AgentResult | None:
+    wt_raw = request.metadata.get("worktreePath")
+    if isinstance(wt_raw, str) and wt_raw:
+        errors = validate_worktree_for_push(Path(wt_raw), str(push_args["base_branch"]))
+    else:
+        pairs = _sequential_changesets(request, push_args["changes"])
+        errors = validate_changesets_for_push([cs for _, cs in pairs])
+    if not errors:
+        return None
+    spec = _FailureSpec(
+        code="VALIDATION_FAILED",
+        message="Pre-push validation failed: " + "; ".join(errors),
+        details={"prePushErrors": errors},
+    )
+    return _fail_result(request, now, now, spec)
+
+
 def _run_provider_cycle(
     provider: HostingProvider,
     request: AgentRequest,
@@ -307,6 +330,9 @@ def _run_provider_cycle(
             return base_err
         if isinstance(base_head, str) and _HEX_40.fullmatch(base_head):
             output["baseCommitSha"] = base_head
+        pre_err = _run_pre_push_checks(request, push_args, started)
+        if pre_err is not None:
+            return pre_err
         sha_or_fail = _resolve_commit_sha(provider, request, push_args, started)
         if isinstance(sha_or_fail, AgentResult):
             return sha_or_fail

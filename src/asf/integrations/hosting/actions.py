@@ -229,6 +229,8 @@ def _change_request_info(
     request: AgentRequest, branch: str, base_branch: str, profile: Mapping[str, Any]
 ) -> ChangeRequestInfo:
     skips = test_skips_of(request.context)
+    raw_excluded = request.context.get("excludedFiles")
+    excluded = tuple(str(p) for p in raw_excluded) if isinstance(raw_excluded, list) else ()
     return ChangeRequestInfo(
         title=_title(request),
         task_id=request.task_id,
@@ -237,6 +239,7 @@ def _change_request_info(
         base_branch=base_branch,
         test_commands=test_commands_of(profile),
         test_skips=skips,
+        excluded_files=excluded,
     )
 
 

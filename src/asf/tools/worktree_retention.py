@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 _MAX_BRANCH_LEN = 120
@@ -55,3 +58,58 @@ def worktree_branch_name(worktree_path: Path, run_id: str) -> str:
             if branch:
                 return branch
     return f"asf/{run_id}"
+
+
+def _run_git_rc(worktree: Path, *args: str) -> int:
+    git = shutil.which("git") or "git"
+    proc = subprocess.run(  # noqa: S603
+        [git, "-C", str(worktree), *args],
+        capture_output=True,
+        check=False,
+    )
+    return proc.returncode
+
+
+def stage_changeset_paths(worktree: Path, paths: Sequence[str]) -> list[str]:
+    """Stage only valid, non-ignored ChangeSet paths; return excluded paths."""
+    root = worktree.resolve()
+    excluded: list[str] = []
+    for raw in paths:
+        rel = raw.replace("\\", "/").lstrip("/")
+        candidate = (root / rel).resolve()
+        if not rel or not candidate.is_relative_to(root):
+            excluded.append(raw)
+            continue
+        if _run_git_rc(worktree, "check-ignore", "-q", "--", rel) == 0:
+            excluded.append(rel)
+            continue
+        if (
+            candidate.exists()
+            or _run_git_rc(worktree, "ls-files", "--error-unmatch", "--", rel) == 0
+        ):
+            _run_git_rc(worktree, "add", "--", rel)
+    return excluded
+
+
+def commit_changeset_paths(worktree: Path, message: str, paths: Sequence[str]) -> list[str]:
+    """Stage only non-ignored ChangeSet paths, commit if staged, and return excluded."""
+    excluded = stage_changeset_paths(worktree, paths)
+    git = shutil.which("git") or "git"
+    staged = subprocess.run(  # noqa: S603
+        [git, "-C", str(worktree), "diff", "--cached", "--name-only"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if staged.stdout.strip():
+        _run_git_rc(
+            worktree,
+            "-c",
+            "user.name=AI Software Agents",
+            "-c",
+            "user.email=asf@localhost",
+            "commit",
+            "-m",
+            message,
+        )
+    return excluded
