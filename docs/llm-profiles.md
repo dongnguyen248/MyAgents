@@ -137,6 +137,14 @@ assistant answers the question it has just asked ("shall I draft it?").
 Rewriting the first message instead re-sent the whole prompt and the
 model simply asked the same question again.
 
+For the same reason the OpenAI-compatible gateway sends the step's
+identity as the request's `user` field (`agentId:requestId`,
+`src/asf/integrations/openai_compatible.py`). muse2api continues a
+muse.ai conversation **only** for a non-empty `user`; without one every
+request opens a fresh thread and the repair turn is just the whole
+prompt again. Two steps never share a key, and OpenAI itself reads
+`user` for abuse monitoring only.
+
 If the retry also comes back without headings, the model behind the
 proxy is not following the template: a chat assistant replies in prose
 no matter how the contract is worded, so a different model or provider
