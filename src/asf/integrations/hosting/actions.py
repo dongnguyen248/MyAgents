@@ -37,14 +37,16 @@ from asf.integrations.hosting.description import (
     test_skips_of,
     validate_description,
 )
-from asf.integrations.hosting.factory import build_provider
 from asf.integrations.hosting.http import Transport
-from asf.integrations.hosting.ports import HostingError, HostingProvider
+from asf.integrations.hosting.ports import HostingError
+from asf.integrations.hosting.provider_source import (
+    ProfileSource,
+    ProviderLookup,
+    provider_for_project,
+)
 from asf.tools.changeset import ChangeSet
 
 __all__ = ["build_hosting_actions", "branch_for_task"]
-
-ProfileSource = Callable[[str], Mapping[str, Any] | None]
 
 
 def branch_for_task(task_id: str) -> str:
@@ -63,23 +65,17 @@ def build_hosting_actions(
 ) -> dict[str, Callable[[AgentRequest], AgentResult]]:
     """Build the ``run-pipeline`` / ``await-merge`` action handlers."""
 
-    def provider_for(request: AgentRequest) -> HostingProvider | None:
-        profile = profiles(request.project_id) or {}
-        repository = profile.get("repository")
-        repo = repository if isinstance(repository, Mapping) else None
-        if tokens is None:
-            return build_provider(repo, environ=environ, transport=transport)
-        return build_provider(
-            repo,
-            environ=environ,
-            transport=transport,
-            stored_token=tokens(request.project_id),
-        )
+    lookup = ProviderLookup(
+        profiles=profiles,
+        environ=environ,
+        transport=transport,
+        tokens=tokens,
+    )
 
     def run_pipeline(request: AgentRequest) -> AgentResult:
         started = clock()
         try:
-            provider = provider_for(request)
+            provider = provider_for_project(request.project_id, lookup)
         except HostingError as error:
             return _fail(request, started, clock, "HOSTING_CONFIG", str(error))
         if provider is None:
@@ -120,7 +116,7 @@ def build_hosting_actions(
     def await_merge(request: AgentRequest) -> AgentResult:
         started = clock()
         try:
-            provider = provider_for(request)
+            provider = provider_for_project(request.project_id, lookup)
         except HostingError as error:
             return _fail(request, started, clock, "HOSTING_CONFIG", str(error))
         if provider is None:

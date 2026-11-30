@@ -176,12 +176,12 @@ def test_evaluate_pipeline_gate_routing_and_grace() -> None:
 def test_retry_after_pipeline_running_or_open_error_does_not_repush(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import asf.integrations.hosting.actions as actions_mod
+    import asf.integrations.hosting.provider_source as ps
 
     clk = _Clock(T0)
     provider = _FakeProvider()
     provider.open_error = HostingError(f"boom {FAKE_TOKEN}", status=503, retryable=True)
-    monkeypatch.setattr(actions_mod, "build_provider", lambda *a, **kw: provider)
+    monkeypatch.setattr(ps, "build_provider", lambda *a, **kw: provider)
     actions = build_hosting_actions(profiles=lambda pid: PROFILES.get(pid), clock=clk)
 
     r1 = actions["run-pipeline"](_code_request())
@@ -205,12 +205,12 @@ def test_retry_after_pipeline_running_or_open_error_does_not_repush(
 def test_remote_head_mismatch_and_invalid_push_sha_fail_validation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import asf.integrations.hosting.actions as actions_mod
+    import asf.integrations.hosting.provider_source as ps
 
     clk = _Clock(T0)
     provider = _FakeProvider()
     provider.remote_head = SHA2
-    monkeypatch.setattr(actions_mod, "build_provider", lambda *a, **kw: provider)
+    monkeypatch.setattr(ps, "build_provider", lambda *a, **kw: provider)
     actions = build_hosting_actions(profiles=lambda pid: PROFILES.get(pid), clock=clk)
 
     mismatch = actions["run-pipeline"](
@@ -224,7 +224,7 @@ def test_remote_head_mismatch_and_invalid_push_sha_fail_validation(
 
     provider2 = _FakeProvider()
     provider2.push_sha = "not-a-sha"
-    monkeypatch.setattr(actions_mod, "build_provider", lambda *a, **kw: provider2)
+    monkeypatch.setattr(ps, "build_provider", lambda *a, **kw: provider2)
     actions2 = build_hosting_actions(profiles=lambda pid: PROFILES.get(pid), clock=clk)
     bad_sha = actions2["run-pipeline"](_code_request())
     assert bad_sha.status == "FAILED"
@@ -238,13 +238,13 @@ def test_engine_grace_schedule_30_90_210_and_ci_escalated_resume(
     from pathlib import Path
 
     import asf
-    import asf.integrations.hosting.actions as actions_mod
+    import asf.integrations.hosting.provider_source as ps
 
     caplog.set_level(logging.DEBUG)
     clk = _Clock(T0)
     provider = _FakeProvider()
     provider.pipeline = None
-    monkeypatch.setattr(actions_mod, "build_provider", lambda *a, **kw: provider)
+    monkeypatch.setattr(ps, "build_provider", lambda *a, **kw: provider)
 
     root = Path(asf.__file__).resolve().parents[2]
     full_def = load_workflow(root / "workflow-definitions" / "software-development.yaml")

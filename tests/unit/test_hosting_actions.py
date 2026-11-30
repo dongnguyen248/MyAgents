@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 import asf.integrations.hosting.actions as actions_module
+import asf.integrations.hosting.provider_source as provider_source_module
 from asf.contracts.models import AgentRequest, Artifact
 from asf.integrations.hosting.actions import branch_for_task, build_hosting_actions
 from asf.integrations.hosting.ports import (
@@ -65,7 +66,7 @@ class FakeProvider:
 def provider(monkeypatch: pytest.MonkeyPatch) -> FakeProvider:
     fake = FakeProvider()
     monkeypatch.setattr(
-        actions_module,
+        provider_source_module,
         "build_provider",
         lambda repository, environ=None, transport=None: fake,
     )
@@ -116,7 +117,7 @@ def _request(action: str, *, with_code: bool = True) -> AgentRequest:
 
 def test_not_configured_projects_keep_noop_success(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        actions_module,
+        provider_source_module,
         "build_provider",
         lambda repository, environ=None, transport=None: None,
     )

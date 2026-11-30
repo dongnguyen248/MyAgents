@@ -50,6 +50,7 @@ from asf.configuration.project import (
 )
 from asf.configuration.yamlio import deep_merge
 from asf.integrations.hosting.factory import DEFAULT_TOKEN_ENVS
+from asf.orchestrator.ci_push_state import run_preflight_for_run
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.ports import ConcurrentModificationError
@@ -469,13 +470,11 @@ class CommandsMixin:
         if tier is not None:
             merged_context.setdefault("modelTier", tier)
         run = self._engine.start(
-            task_id=task_id,
-            project_id=project_id,
-            inputs=inputs,
-            context=merged_context,
+            task_id=task_id, project_id=project_id, inputs=inputs, context=merged_context
         )
         self.track(run.id)
-        self._drive_in_background(run.id)
+        if run_preflight_for_run(self, run.id, project_id):
+            self._drive_in_background(run.id)
         return self._engine.get(run.id)
 
     def _start_split_run(
@@ -834,5 +833,6 @@ class CommandsMixin:
         self._invalidate_runs_cache()
         run = self._engine.resume_failed(run_id)
         self.track(run.id)
-        self._drive_in_background(run.id)
+        if run_preflight_for_run(self, run.id, run.project_id):
+            self._drive_in_background(run.id)
         return self.get_workflow(run.id)
