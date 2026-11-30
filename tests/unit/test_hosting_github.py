@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from asf.integrations.hosting.github import GitHubProvider
+from asf.integrations.hosting.ports import HostingError
 from asf.tools.changeset import ChangeSet, FileChange
 from tests.unit.test_hosting_fake import FakeTransport
 
@@ -161,3 +164,59 @@ def test_pipeline_status_from_check_runs_and_combined_status():
     transport4.add("GET", "/check-runs", {"total_count": 0, "check_runs": []})
     transport4.add("GET", "/status", {"state": "pending", "total_count": 0})
     assert _provider(transport4).pipeline_status(branch="asf/task-1") is None
+
+
+def test_github_verify_access_ok_and_errors(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = FakeTransport()
+    transport.add("GET", REPO, {"id": 1, "permissions": {"push": True}})
+    dry_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        "asf.integrations.hosting.github.dry_run_push",
+        lambda **kw: dry_calls.append(kw),
+    )
+    (tmp_path / ".git").mkdir()
+    _provider(transport).verify_access(local_repo=tmp_path)
+    assert len(dry_calls) == 1
+    assert dry_calls[0]["remote_url"] == "https://github.com/octo/demo.git"
+    assert dry_calls[0]["branch"] == "asf/preflight-access-check"
+
+    for status in (401, 403, 404):
+        bad = FakeTransport()
+        bad.add("GET", REPO, {"message": "bad secret-token"}, status=status)
+        with pytest.raises(HostingError) as caught:
+            _provider(bad).verify_access()
+        assert caught.value.retryable is False
+        assert "secret-token" not in str(caught.value)
+
+    ro = FakeTransport()
+    ro.add("GET", REPO, {"id": 1, "permissions": {"push": False}})
+    with pytest.raises(HostingError):
+        _provider(ro).verify_access()
+
+
+def test_github_remote_branch_head_and_commit_sha_pipeline() -> None:
+    transport = FakeTransport()
+    transport.add("GET", "/git/ref/heads/asf/task-1", {"object": {"sha": "sha-head"}})
+    assert _provider(transport).remote_branch_head(branch="asf/task-1") == "sha-head"
+
+    transport404 = FakeTransport()
+    transport404.add("GET", "/git/ref/heads/asf/missing", {"message": "Not Found"}, status=404)
+    assert _provider(transport404).remote_branch_head(branch="asf/missing") is None
+
+    transport500 = FakeTransport()
+    transport500.add("GET", "/git/ref/heads/asf/err", {"message": "err"}, status=500)
+    with pytest.raises(HostingError):
+        _provider(transport500).remote_branch_head(branch="asf/err")
+
+    sha_transport = FakeTransport()
+    sha_transport.add(
+        "GET",
+        "/commits/deadbeef/check-runs",
+        {"check_runs": [{"status": "completed", "conclusion": "success"}]},
+    )
+    hit = _provider(sha_transport).pipeline_status(branch="asf/task-1", commit_sha="deadbeef")
+    assert hit is not None and hit.status == "PASS"
+    assert "/commits/deadbeef/check-runs" in sha_transport.calls[0]["url"]
