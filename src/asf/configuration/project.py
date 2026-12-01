@@ -21,7 +21,7 @@ DEFAULT_WORKSPACE_MODE = "auto"
 
 #: The mode a project created through the dashboard gets when its
 #: profile payload does not declare one.
-NEW_PROJECT_WORKSPACE_MODE = "direct"
+NEW_PROJECT_WORKSPACE_MODE = "auto"
 
 #: Default number of days to retain completed/failed run worktrees and branches.
 DEFAULT_BRANCH_RETENTION_DAYS = 7

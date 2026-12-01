@@ -66,8 +66,8 @@
 
 ## Phase 7 (P7 — ALWAYS LAST): Flip New Project Default to `auto`
 
-- [ ] **T027** Write failing tests confirming newly created projects default `workspaceMode` to `auto` while existing saved profiles retain their explicit `workspaceMode` in `tests/unit/test_project_defaults.py` and `apps/dashboard/tests/projectFormAttrs.test.ts` | **Covers**: `FR-001`, `FR-002` | **Deps**: `T026`
-- [ ] **T028** Set `NEW_PROJECT_WORKSPACE_MODE = "auto"` in `src/asf/configuration/project.py` and default `workspaceMode` to `'auto'` in `apps/dashboard/src/components/projects/ProjectForm.tsx` | **Covers**: `FR-001`, `FR-002` | **Deps**: `T027`
+- [x] **T027** Write failing tests confirming newly created projects default `workspaceMode` to `auto` while existing saved profiles retain their explicit `workspaceMode` in `tests/unit/test_project_defaults.py` and `apps/dashboard/tests/projectFormAttrs.test.ts` | **Covers**: `FR-001`, `FR-002` | **Deps**: `T026`
+- [x] **T028** Set `NEW_PROJECT_WORKSPACE_MODE = "auto"` in `src/asf/configuration/project.py` and default `workspaceMode` to `'auto'` in `apps/dashboard/src/components/projects/ProjectForm.tsx` | **Covers**: `FR-001`, `FR-002` | **Deps**: `T027`
 
 ---
 
