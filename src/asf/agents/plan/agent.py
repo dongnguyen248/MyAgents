@@ -45,7 +45,6 @@ from asf.contracts.models import (
     ModelRequest,
     ModelResponse,
 )
-from asf.integrations.conversational_prompt import concise_followup_note, is_conversational_gateway
 
 __all__ = ["MAX_PLAN_CHARS", "PlanAgent", "PlanSettings"]
 
@@ -99,6 +98,31 @@ def _previous_plan_text(previous: Artifact | None) -> tuple[str, str] | None:
     if "text" not in previous.content:
         return None
     return (previous.version, previous.content["text"])
+
+
+def _is_conversational_model(gateway: Any) -> bool:
+    seen: set[int] = set()
+    current = gateway
+    while current is not None and id(current) not in seen:
+        if getattr(current, "is_conversational", False):
+            return True
+        seen.add(id(current))
+        current = (
+            getattr(current, "_inner", None)
+            or getattr(current, "inner", None)
+            or getattr(current, "_gateway", None)
+            or getattr(current, "_models", None)
+        )
+    return False
+
+
+def _plan_followup_note(missing: list[str]) -> str:
+    headings = "\n".join(missing)
+    return (
+        "Please update the plan to include these missing sections:\n"
+        f"{headings}\n"
+        "Output only the complete markdown document."
+    )
 
 
 class PlanAgent(BaseAgent):
@@ -166,7 +190,7 @@ class PlanAgent(BaseAgent):
         spec_art: Artifact,
     ) -> tuple[ModelResponse, str]:
         response = call_model(self._runtime.models, self._model_request(request, messages))
-        if not is_conversational_gateway(self._runtime.models):
+        if not _is_conversational_model(self._runtime.models):
             return response, self._checked_reply(request, response, spec_art)
         raw = unwrap_code_fence(response.content.strip())
         stamped = canonicalize_sections(
@@ -184,7 +208,7 @@ class PlanAgent(BaseAgent):
         retry_msgs = [
             *messages,
             ModelMessage(role="assistant", content=raw[:400]),
-            ModelMessage(role="user", content=concise_followup_note(missing, "plan")),
+            ModelMessage(role="user", content=_plan_followup_note(missing)),
         ]
         retry_resp = call_model(self._runtime.models, self._model_request(request, retry_msgs))
         return retry_resp, self._checked_reply(request, retry_resp, spec_art)

@@ -140,6 +140,7 @@ def test_the_public_view_is_the_contract_shape() -> None:
         "baseUrl",
         "model",
         "models",
+        "promptStyle",
         "keyConfigured",
         "keyHint",
     }

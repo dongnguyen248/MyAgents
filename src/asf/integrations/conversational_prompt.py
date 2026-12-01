@@ -136,6 +136,8 @@ def connection_warnings(profile: Mapping[str, Any]) -> list[str]:
 class ConversationalGateway:
     """Wraps a ModelGateway to emit conversational single-user-turn prompts."""
 
+    is_conversational: bool = True
+
     def __init__(self, inner: ModelGateway) -> None:
         self._inner = inner
 

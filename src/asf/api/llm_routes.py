@@ -125,12 +125,14 @@ def _connection(profile: Mapping[str, Any] | None) -> dict[str, Any]:
     """One agent's connection override; an empty object clears it."""
     if profile is None:
         return {}
-    return {
+    conn: dict[str, Any] = {
         "provider": profile["provider"],
         "baseUrl": profile["baseUrl"],
         "apiKey": profile["apiKey"],
-        "promptStyle": validated_prompt_style(profile.get("promptStyle")),
     }
+    if validated_prompt_style(profile.get("promptStyle")) == "conversational":
+        conn["promptStyle"] = "conversational"
+    return conn
 
 
 def _settings_payload(
