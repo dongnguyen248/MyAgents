@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import re
 from pathlib import Path
 
@@ -56,3 +57,30 @@ def test_centralized_constants_not_rehardcoded_in_src() -> None:
             continue
         text = path.read_text(encoding="utf-8")
         assert not forbidden.search(text), f"Hardcoded constant found in {path}"
+
+
+def test_compute_input_budget_chars_and_longest_prefix(caplog: pytest.LogCaptureFixture) -> None:
+    # Small 8k model: (8192 - 2048 - 4096) * 4 = 8192 chars
+    assert llm.compute_input_budget_chars("gpt-4", max_output_tokens=2048) == 8_192
+    # Longest prefix: gpt-4o (128k) wins over gpt-4 (8k)
+    assert (
+        llm.compute_input_budget_chars("gpt-4o-2024-11-20", max_output_tokens=16_384)
+        == (128_000 - 16_384 - 4_096) * 4
+    )
+    # Large 200k model capped at hard_cap_chars
+    assert llm.effective_input_limit_chars(200_000, "claude-haiku-4.5") == 200_000
+    assert llm.effective_input_limit_chars(200_000, "gpt-4", max_output_tokens=2048) == 8_192
+
+    # Too-large max_output_tokens raises clear ValueError
+    with pytest.raises(ValueError, match="Invalid token budget"):
+        llm.compute_input_budget_chars("gpt-4", max_output_tokens=8_000)
+
+    # Unknown model falls back to DEFAULT_CONTEXT_WINDOW_TOKENS and logs warning once
+    llm._WARNED_UNKNOWN_MODELS.clear()
+    with caplog.at_level(logging.WARNING):
+        w1 = llm.context_window_for("custom-unknown-model-v1")
+        w2 = llm.context_window_for("custom-unknown-model-v1")
+    assert w1 == llm.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert w2 == llm.DEFAULT_CONTEXT_WINDOW_TOKENS
+    warns = [r for r in caplog.records if "custom-unknown-model-v1" in r.message]
+    assert len(warns) == 1
