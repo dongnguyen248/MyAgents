@@ -29,6 +29,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from asf.api.configured_gateway import DEFAULT_BASE_URLS
+from asf.common.constants.llm import DEFAULT_GEMINI_BASE_URL
 
 __all__ = [
     "LIST_TIMEOUT_SECONDS",
@@ -45,7 +46,7 @@ LIST_TIMEOUT_SECONDS = 20.0
 
 _SNIPPET_CHARS = 240
 
-_GEMINI_DEFAULT = "https://generativelanguage.googleapis.com/v1beta"
+_GEMINI_DEFAULT = DEFAULT_GEMINI_BASE_URL
 
 #: ``GET`` seam: (url, headers, timeout) -> (status, body). Tests inject one.
 Fetch = Callable[[str, Mapping[str, str], float], tuple[int, bytes]]

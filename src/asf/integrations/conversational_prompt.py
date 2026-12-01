@@ -6,13 +6,13 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from asf.common.constants.llm import MIN_CONVERSATIONAL_TIMEOUT_SECONDS
 from asf.contracts.models import ModelMessage, ModelRequest, ModelResponse
 from asf.models.ports import ModelGateway
 
 PROMPT_STYLES = ("standard", "conversational")
 DEFAULT_PROMPT_STYLE = "standard"
 TOOL_CALLING_AGENTS = frozenset({"implement", "test", "fix"})
-MIN_CONVERSATIONAL_TIMEOUT_SECONDS = 120
 
 _STRIP_BLOCKS = (
     re.compile(r"\[PROJECT RULES\].*?\[/PROJECT RULES\]\s*", re.DOTALL),

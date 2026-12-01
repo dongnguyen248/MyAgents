@@ -29,6 +29,8 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+from asf.common.constants.llm import MAX_BACKOFF_SECONDS
+
 __all__ = [
     "MAX_BACKOFF_SECONDS",
     "backoff_delay",
@@ -37,8 +39,6 @@ __all__ = [
     "is_model_not_supported",
     "parse_retry_after",
 ]
-
-MAX_BACKOFF_SECONDS = 60.0
 
 # Provider wordings that mark a 400 as "the request does not fit the
 # model's context window" rather than a generically bad request.

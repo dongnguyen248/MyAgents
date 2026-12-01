@@ -16,6 +16,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from asf.common.constants.llm import (
+    DEFAULT_GEMINI_BASE_URL,
+    DEFAULT_GEMINI_TIMEOUT_SECONDS,
+    DEFAULT_LLM_MAX_RETRIES,
+)
 from asf.contracts.models import ModelMessage, ModelRequest, ModelResponse, ModelUsage
 from asf.integrations.retry import (
     backoff_delay,
@@ -27,12 +32,12 @@ from asf.integrations.retry import (
 from asf.models.errors import ALLOWED_GATEWAY_ERROR_CODES, ModelGatewayError
 
 GEMINI_API_HOST = "generativelanguage.googleapis.com"
-GEMINI_API_BASE = f"https://{GEMINI_API_HOST}/v1beta"
+GEMINI_API_BASE = DEFAULT_GEMINI_BASE_URL
 DEFAULT_MAX_REQUEST_BYTES = 1_000_000
 DEFAULT_MAX_RESPONSE_BYTES = 4_000_000
 DEFAULT_MAX_REQUESTS_PER_RUN = 12
-DEFAULT_TIMEOUT_SECONDS = 120.0
-DEFAULT_MAX_RETRIES = 2
+DEFAULT_TIMEOUT_SECONDS = DEFAULT_GEMINI_TIMEOUT_SECONDS
+DEFAULT_MAX_RETRIES = DEFAULT_LLM_MAX_RETRIES
 _SECRET_PATTERN = re.compile(
     r"(?i)(?:api[_-]?key|authorization|bearer|password|secret|token)"
     r"[\s\"':=]+[A-Za-z0-9._~+/=-]{8,}|AQ\.[A-Za-z0-9._~+/=-]{8,}"

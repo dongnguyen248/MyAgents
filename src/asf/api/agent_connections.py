@@ -37,6 +37,10 @@ from collections.abc import Callable, Collection, Mapping
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
+from asf.common.constants.llm import (
+    MAX_LLM_TIMEOUT_SECONDS,
+    MIN_LLM_TIMEOUT_SECONDS,
+)
 from asf.integrations.conversational_prompt import (
     DEFAULT_PROMPT_STYLE,
     check_tool_calling_prompt_style,
@@ -60,8 +64,8 @@ BLOCKED_HOST = "169.254.169.254"
 ANTHROPIC_HOST = "api.anthropic.com"
 MAX_HEADERS = 20
 MAX_HEADER_VALUE_CHARS = 500
-MIN_TIMEOUT_SECONDS = 1
-MAX_TIMEOUT_SECONDS = 3600
+MIN_TIMEOUT_SECONDS = MIN_LLM_TIMEOUT_SECONDS
+MAX_TIMEOUT_SECONDS = MAX_LLM_TIMEOUT_SECONDS
 MASKED = "****"
 
 #: Headers the provider adapters set themselves; a profile may not

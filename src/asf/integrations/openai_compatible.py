@@ -22,6 +22,11 @@ from collections.abc import Callable, Mapping
 from typing import Any, NoReturn, Protocol
 
 from asf.agents._shared.security import redact_text
+from asf.common.constants.llm import (
+    DEFAULT_LLM_MAX_RETRIES,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_MAX_OUTPUT_TOKENS,
+)
 from asf.contracts.models import ModelRequest, ModelResponse, ModelUsage
 from asf.integrations.retry import (
     backoff_delay,
@@ -44,7 +49,7 @@ __all__ = [
 # retried with exponential backoff, mirroring the Gemini gateway: a
 # momentary provider stall should cost seconds, not the agent step —
 # through a session proxy, stalls of a few seconds are routine.
-DEFAULT_MAX_RETRIES = 2
+DEFAULT_MAX_RETRIES = DEFAULT_LLM_MAX_RETRIES
 
 # Always send an explicit output cap. When the field is absent,
 # providers — and especially session proxies such as Copilot's —
@@ -53,7 +58,7 @@ DEFAULT_MAX_RETRIES = 2
 # agents' output contracts. 16384 fits the output limits of every
 # model ASF is used with; a request may override it via the
 # ``max_tokens`` model parameter.
-DEFAULT_MAX_TOKENS = 16384
+DEFAULT_MAX_TOKENS = DEFAULT_MAX_OUTPUT_TOKENS
 
 # Cap for the provider's own error message when it is carried in
 # error details (providerMessage): long enough to hold the actual
@@ -160,7 +165,7 @@ class OpenAICompatibleGateway:
         model: str,
         api_key: str,
         transport: HttpTransport | None = None,
-        timeout_seconds: float = 300.0,
+        timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
         max_retries: int = DEFAULT_MAX_RETRIES,
         sleep: Callable[[float], None] = time.sleep,
         rand: Callable[[float, float], float] = random.uniform,
