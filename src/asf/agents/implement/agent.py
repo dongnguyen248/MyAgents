@@ -44,6 +44,10 @@ from asf.agents.implement.prompts import (
     build_implement_messages,
     render_code_markdown,
 )
+from asf.common.constants.limits import (
+    MAX_IMPLEMENT_INPUT_CHARS,
+    MAX_IMPLEMENT_OUTPUT_CHARS,
+)
 from asf.contracts.models import (
     AgentMetadata,
     AgentRequest,
@@ -68,8 +72,8 @@ __all__ = [
 
 _STABLE_PREFIX_MESSAGES = 2
 
-MAX_CODE_REPLY_CHARS: int = 500000
-MAX_CODE_TEXT_CHARS: int = 1000000
+MAX_CODE_REPLY_CHARS: int = MAX_IMPLEMENT_INPUT_CHARS
+MAX_CODE_TEXT_CHARS: int = MAX_IMPLEMENT_OUTPUT_CHARS
 
 _ALLOWED_INPUT_KEYS = {"taskItemId", "ref", "language"}
 _ALLOWED_ARTIFACT_TYPES = {"SPEC", "PLAN", "TASK"}

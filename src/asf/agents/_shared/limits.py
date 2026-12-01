@@ -17,12 +17,13 @@ __all__ = [
 ]
 
 
-# Constants
-MAX_FILE_SIZE_BYTES = 256_000
-MAX_COMMAND_OUTPUT_BYTES = 64_000
-MAX_COMMAND_TIMEOUT_SECONDS = 120
-MAX_CHANGES_PER_CHANGESET = 50
-MAX_TOTAL_CONTENT_BYTES = 1_000_000  # 1MB total for all file contents in a ChangeSet
+from asf.common.constants.limits import (
+    MAX_CHANGES_PER_CHANGESET,
+    MAX_COMMAND_OUTPUT_BYTES,
+    MAX_COMMAND_TIMEOUT_SECONDS,
+    MAX_FILE_SIZE_BYTES,
+    MAX_TOTAL_CONTENT_BYTES,
+)
 
 
 def check_file_size(size: int, path: str) -> list[str]:

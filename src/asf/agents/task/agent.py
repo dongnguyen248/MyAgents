@@ -46,6 +46,7 @@ from asf.agents.task.repo_listing import (
     log_expected_file_warnings,
     repository_listing,
 )
+from asf.common.constants import limits as _limits
 from asf.contracts.models import (
     AgentMetadata,
     AgentRequest,
@@ -68,10 +69,10 @@ __all__ = [
     "render_task_markdown",
 ]
 
-MAX_TASK_CHARS: int = 200000
-MAX_TASKS: int = 100
-MAX_TASK_TEXT_CHARS: int = 200000
-MAX_TASK_REPLY_CHARS: int = 500000
+MAX_TASK_CHARS: int = _limits.MAX_TASK_INPUT_CHARS
+MAX_TASKS: int = _limits.MAX_TASKS_PER_RUN
+MAX_TASK_TEXT_CHARS: int = _limits.MAX_TASK_OUTPUT_CHARS
+MAX_TASK_REPLY_CHARS: int = _limits.MAX_TASK_REPLY_OUTPUT_CHARS
 
 _ALLOWED_TYPES = {"SPEC", "PLAN", "TASK"}
 _DRIVE_PREFIX = re.compile(r"^[A-Za-z]:[/\\]")

@@ -15,6 +15,7 @@ from typing import Any
 
 from asf.agents._shared.code_agents import task_items_from_content
 from asf.agents.artifact_review.prompts import Category, Finding, Severity
+from asf.common.constants.limits import MAX_ARTIFACT_REVIEW_INPUT_CHARS
 from asf.contracts.models import Artifact
 
 __all__ = [
@@ -27,7 +28,7 @@ __all__ = [
     "run_mechanical_checks",
 ]
 
-MAX_ARTIFACT_CHARS = 200_000
+MAX_ARTIFACT_CHARS = MAX_ARTIFACT_REVIEW_INPUT_CHARS
 MAX_MECHANICAL_FINDINGS = 20
 DEFAULT_MAX_TASKS = 50
 # Cycle detection recurses once per task in the longest dependency

@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from asf.common.constants.limits import MAX_MILESTONES_PER_PLAN
+
 
 class MilestoneValidationError(Exception):
     """Raised when milestone validation fails."""
@@ -21,7 +23,7 @@ __all__ = [
     "MilestoneValidationError",
 ]
 
-MAX_MILESTONES: int = 20
+MAX_MILESTONES: int = MAX_MILESTONES_PER_PLAN
 
 
 @dataclass(frozen=True)

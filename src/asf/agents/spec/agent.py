@@ -32,6 +32,7 @@ from asf.agents.spec.prompts import (
     SpecTemplate,
     build_spec_messages,
 )
+from asf.common.constants.limits import MAX_SPEC_INPUT_CHARS
 from asf.contracts.models import (
     AgentMetadata,
     AgentRequest,
@@ -190,7 +191,7 @@ def _merge_response(first: ModelResponse, second: ModelResponse) -> ModelRespons
 # Generous on purpose: users paste whole briefs/test-case documents as
 # the requirement. 200k chars matches the task agent's text cap
 # (MAX_TASK_TEXT_CHARS); the old 20k cap failed real first runs.
-MAX_REQUIREMENT_CHARS: int = 200_000
+MAX_REQUIREMENT_CHARS: int = MAX_SPEC_INPUT_CHARS
 
 
 @dataclass(frozen=True)

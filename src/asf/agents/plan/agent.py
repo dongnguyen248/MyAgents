@@ -36,6 +36,7 @@ from asf.agents.plan.prompts import (
     build_plan_messages,
     validate_milestones,
 )
+from asf.common.constants.limits import MAX_PLAN_INPUT_CHARS
 from asf.contracts.models import (
     AgentMetadata,
     AgentRequest,
@@ -48,7 +49,7 @@ from asf.integrations.conversational_prompt import concise_followup_note, is_con
 
 __all__ = ["MAX_PLAN_CHARS", "PlanAgent", "PlanSettings"]
 
-MAX_PLAN_CHARS: int = 200000
+MAX_PLAN_CHARS: int = MAX_PLAN_INPUT_CHARS
 
 _ALLOWED_TYPES = {"SPEC", "PLAN"}
 
