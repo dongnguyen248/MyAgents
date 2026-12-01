@@ -161,5 +161,6 @@ def check_text_size(
         if isinstance(artifact.content, dict) and isinstance(artifact.content.get("text"), str):
             total += len(artifact.content["text"])
     if total > limit:
-        return [Issue("artifacts", message)]
+        formatted = message.format(total=total, limit=limit) if "{total}" in message else message
+        return [Issue("artifacts", formatted)]
     return []

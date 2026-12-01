@@ -68,7 +68,7 @@ __all__ = [
     "render_task_markdown",
 ]
 
-MAX_TASK_CHARS: int = 50000
+MAX_TASK_CHARS: int = 200000
 MAX_TASKS: int = 100
 MAX_TASK_TEXT_CHARS: int = 200000
 MAX_TASK_REPLY_CHARS: int = 500000
@@ -405,7 +405,7 @@ class TaskAgent(BaseAgent):
     def _check(self, request: AgentRequest) -> list[Issue]:
         agent_id_message = f"agentId '{request.agent_id}' does not match '{self.metadata.id}'"
         revision_message = "Reviewer feedback is required when revising a task breakdown"
-        size_message = f"Combined SPEC+PLAN content exceeds {MAX_TASK_CHARS} characters"
+        size_message = f"SPEC+PLAN content is {{total}} characters, exceeds limit {MAX_TASK_CHARS}"
         validators = [
             lambda: check_agent_id(request, self.metadata.id, agent_id_message),
             lambda: _check_input_keys(request),

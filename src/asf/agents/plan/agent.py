@@ -48,7 +48,7 @@ from asf.integrations.conversational_prompt import concise_followup_note, is_con
 
 __all__ = ["MAX_PLAN_CHARS", "PlanAgent", "PlanSettings"]
 
-MAX_PLAN_CHARS: int = 50000
+MAX_PLAN_CHARS: int = 200000
 
 _ALLOWED_TYPES = {"SPEC", "PLAN"}
 
@@ -80,7 +80,9 @@ def _check_content_size(request: AgentRequest) -> list[Issue]:
         if isinstance(artifact.content, dict) and isinstance(artifact.content.get("text"), str):
             total += len(artifact.content["text"])
     if total > MAX_PLAN_CHARS:
-        message = f"Combined SPEC+PLAN content exceeds {MAX_PLAN_CHARS} characters"
+        message = (
+            f"Combined SPEC+PLAN content is {total} characters, exceeds limit {MAX_PLAN_CHARS}"
+        )
         return [Issue("artifacts", message)]
     return []
 
