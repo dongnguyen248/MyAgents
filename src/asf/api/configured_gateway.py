@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
+from asf.integrations.conversational_prompt import wrap_prompt_style
 from asf.integrations.gemini import GeminiModelGateway
 from asf.integrations.gemini import UrlLibTransport as GeminiUrlLibTransport
 from asf.integrations.header_transport import HeaderInjectingTransport
@@ -54,11 +55,8 @@ def build_configured_gateway(
     timeout = _profile_timeout(settings)
     if provider == "gemini":
         return _build_gemini(settings, _GatewayArgs(model, api_key, injected, timeout))
-    base_url = (settings.get("baseUrl") or "").strip() or DEFAULT_BASE_URLS.get(
-        provider,
-        "",
-    )
-    return OpenAICompatibleGateway(
+    base_url = (settings.get("baseUrl") or "").strip() or DEFAULT_BASE_URLS.get(provider, "")
+    gateway = OpenAICompatibleGateway(
         base_url=base_url,
         model=model,
         api_key=api_key,
@@ -69,6 +67,7 @@ def build_configured_gateway(
         # prefix hint only there.
         prompt_cache="anthropic" in base_url,
     )
+    return wrap_prompt_style(gateway, settings)
 
 
 def _profile_timeout(settings: Mapping[str, Any]) -> float | None:

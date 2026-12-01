@@ -1,0 +1,91 @@
+"""Conversational prompt formatting for text-only chat-UI proxies."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from asf.contracts.models import ModelMessage, ModelRequest, ModelResponse
+from asf.models.ports import ModelGateway
+
+PROMPT_STYLES = ("standard", "conversational")
+DEFAULT_PROMPT_STYLE = "standard"
+
+_STRIP_BLOCKS = (
+    re.compile(r"\[PROJECT RULES\].*?\[/PROJECT RULES\]\s*", re.DOTALL),
+    re.compile(r"\[PLATFORM RULES\].*?\[/PLATFORM RULES\]\s*", re.DOTALL),
+    re.compile(r"<system_instructions>.*?</system_instructions>\s*", re.DOTALL),
+)
+
+
+def validated_prompt_style(value: Any) -> str:
+    """Validate and return a promptStyle value (default ``standard``)."""
+    if value is None or value == "":
+        return DEFAULT_PROMPT_STYLE
+    if not isinstance(value, str) or value not in PROMPT_STYLES:
+        raise ValueError(
+            f"promptStyle must be one of {', '.join(PROMPT_STYLES)}; got {value!r}",
+        )
+    return value
+
+
+def _strip_redundant_blocks(text: str) -> str:
+    cleaned = text
+    for pattern in _STRIP_BLOCKS:
+        cleaned = pattern.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _last_followup_user_message(messages: Sequence[ModelMessage]) -> str | None:
+    has_assistant = any(m.role == "assistant" for m in messages)
+    if not has_assistant:
+        return None
+    for msg in reversed(messages):
+        if msg.role == "user" and msg.content.strip():
+            return msg.content.strip()
+    return None
+
+
+def _joined_role_text(messages: Sequence[ModelMessage], *, want_system: bool) -> str:
+    parts = [
+        _strip_redundant_blocks(m.content) for m in messages if (m.role == "system") == want_system
+    ]
+    return "\n\n".join(part for part in parts if part)
+
+
+def format_conversational_messages(messages: Sequence[ModelMessage]) -> list[dict[str, str]]:
+    """Package messages as a single first-person user turn or concise follow-up."""
+    followup = _last_followup_user_message(messages)
+    if followup is not None:
+        return [{"role": "user", "content": _strip_redundant_blocks(followup)}]
+    sys_text = _joined_role_text(messages, want_system=True)
+    usr_text = _joined_role_text(messages, want_system=False)
+    if sys_text and usr_text:
+        combined = f"I need your help with the following task.\n\n{sys_text}\n\n{usr_text}"
+    else:
+        combined = sys_text or usr_text
+    return [{"role": "user", "content": combined}]
+
+
+def wrap_prompt_style(gateway: ModelGateway, settings: Mapping[str, Any]) -> ModelGateway:
+    """Wrap gateway in ConversationalGateway when promptStyle is conversational."""
+    if validated_prompt_style(settings.get("promptStyle")) == "conversational":
+        return ConversationalGateway(gateway)
+    return gateway
+
+
+class ConversationalGateway:
+    """Wraps a ModelGateway to emit conversational single-user-turn prompts."""
+
+    def __init__(self, inner: ModelGateway) -> None:
+        self._inner = inner
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        formatted = format_conversational_messages(request.messages)
+        wrapped = request.model_copy(
+            update={
+                "messages": [ModelMessage(role="user", content=m["content"]) for m in formatted]
+            }
+        )
+        return self._inner.complete(wrapped)
