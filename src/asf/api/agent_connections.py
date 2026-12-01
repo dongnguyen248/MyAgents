@@ -37,9 +37,17 @@ from collections.abc import Callable, Collection, Mapping
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
+from asf.integrations.conversational_prompt import (
+    DEFAULT_PROMPT_STYLE,
+    check_tool_calling_prompt_style,
+    connection_warnings,
+    validated_prompt_style,
+)
+
 __all__ = [
     "check_profiles",
     "clean_connections",
+    "connection_warnings",
     "effective_settings",
     "endpoint_differs",
     "key_required",
@@ -61,13 +69,22 @@ MASKED = "****"
 RESERVED_HEADERS = frozenset({"authorization", "content-type", "host", "x-goog-api-key"})
 
 _HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
-_PROFILE_FIELDS = frozenset({"provider", "baseUrl", "apiKey", "headers", "timeoutSeconds"})
+_PROFILE_FIELDS = frozenset(
+    {"provider", "baseUrl", "apiKey", "headers", "timeoutSeconds", "promptStyle"}
+)
 
 type Profile = dict[str, Any]
 
 
 def _empty_profile() -> Profile:
-    return {"provider": "", "baseUrl": "", "apiKey": "", "headers": {}, "timeoutSeconds": None}
+    return {
+        "provider": "",
+        "baseUrl": "",
+        "apiKey": "",
+        "headers": {},
+        "timeoutSeconds": None,
+        "promptStyle": DEFAULT_PROMPT_STYLE,
+    }
 
 
 def _is_empty(profile: Profile) -> bool:
@@ -77,6 +94,7 @@ def _is_empty(profile: Profile) -> bool:
         or profile["apiKey"]
         or profile["headers"]
         or profile["timeoutSeconds"] is not None
+        or profile.get("promptStyle", DEFAULT_PROMPT_STYLE) != DEFAULT_PROMPT_STYLE
     )
 
 
@@ -112,6 +130,10 @@ def _sanitize_profile(raw: Mapping[str, Any], providers: Collection[str]) -> Pro
         profile["provider"] = ""
     profile["headers"] = _sanitize_headers(raw.get("headers"))
     profile["timeoutSeconds"] = _sanitize_timeout(raw.get("timeoutSeconds"))
+    try:
+        profile["promptStyle"] = validated_prompt_style(raw.get("promptStyle"))
+    except ValueError:
+        profile["promptStyle"] = DEFAULT_PROMPT_STYLE
     return profile
 
 
@@ -194,6 +216,9 @@ def _clean_profile(
         profile["headers"] = _clean_headers(name, raw["headers"])
     if "timeoutSeconds" in raw:
         profile["timeoutSeconds"] = _clean_timeout(name, raw["timeoutSeconds"])
+    if "promptStyle" in raw:
+        profile["promptStyle"] = validated_prompt_style(raw["promptStyle"])
+    check_tool_calling_prompt_style(name, profile.get("promptStyle"))
     if raw.get("clearKey") is True:
         profile["apiKey"] = ""
     return profile
@@ -320,6 +345,7 @@ def _public_profile(profile: Profile) -> dict[str, Any]:
         "keyHint": f"…{key[-4:]}" if len(key) >= 4 else "",
         "headers": {name: MASKED for name in profile["headers"]},
         "timeoutSeconds": profile["timeoutSeconds"],
+        "promptStyle": profile.get("promptStyle", DEFAULT_PROMPT_STYLE),
         "insecureHttp": profile["baseUrl"].startswith("http://"),
     }
 
@@ -371,6 +397,7 @@ def effective_settings(shared: Mapping[str, str], profile: Profile | None) -> di
             effective[field] = profile[field]
     effective["headers"] = dict(profile["headers"])
     effective["timeoutSeconds"] = profile["timeoutSeconds"]
+    effective["promptStyle"] = profile.get("promptStyle", DEFAULT_PROMPT_STYLE)
     if (
         not profile["apiKey"]
         and endpoint_differs(shared, profile)

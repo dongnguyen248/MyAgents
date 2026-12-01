@@ -11,6 +11,8 @@ from asf.models.ports import ModelGateway
 
 PROMPT_STYLES = ("standard", "conversational")
 DEFAULT_PROMPT_STYLE = "standard"
+TOOL_CALLING_AGENTS = frozenset({"implement", "test", "fix"})
+MIN_CONVERSATIONAL_TIMEOUT_SECONDS = 120
 
 _STRIP_BLOCKS = (
     re.compile(r"\[PROJECT RULES\].*?\[/PROJECT RULES\]\s*", re.DOTALL),
@@ -100,6 +102,35 @@ def concise_followup_note(missing: Sequence[str], document_kind: str) -> str:
         f"{headings}\n"
         "Output only the complete markdown document."
     )
+
+
+def check_tool_calling_prompt_style(agent: str, prompt_style: Any) -> None:
+    """Reject conversational promptStyle for agents that require tool calling."""
+    if validated_prompt_style(prompt_style) != "conversational":
+        return
+    normalized = str(agent).strip().lower().removeprefix("agent-")
+    if normalized in TOOL_CALLING_AGENTS:
+        raise ValueError(
+            f"Agent {agent!r} requires tool calling and cannot use "
+            "promptStyle='conversational'; assign a standard tool-capable provider.",
+        )
+
+
+def connection_warnings(profile: Mapping[str, Any]) -> list[str]:
+    """Non-fatal operator warnings for a connection profile."""
+    if validated_prompt_style(profile.get("promptStyle")) != "conversational":
+        return []
+    timeout = profile.get("timeoutSeconds")
+    if (
+        isinstance(timeout, (int, float))
+        and not isinstance(timeout, bool)
+        and timeout < MIN_CONVERSATIONAL_TIMEOUT_SECONDS
+    ):
+        return [
+            f"timeoutSeconds ({timeout}s) is below {MIN_CONVERSATIONAL_TIMEOUT_SECONDS}s "
+            "for a conversational profile; 180-300s is recommended.",
+        ]
+    return []
 
 
 class ConversationalGateway:

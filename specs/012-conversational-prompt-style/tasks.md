@@ -14,8 +14,8 @@
 
 ## Phase 3: LLM Profile Validation, Tool-Calling Guardrails & Timeout Warnings (`FR-001`, `FR-005`, `FR-006`)
 
-- [ ] **T005** Write failing unit tests in `tests/unit/test_llm_prompt_style_settings.py` verifying: `LlmProfiles` & `agent_connections` persist/validate `promptStyle` (default `"standard"`, reject invalid), block assigning `"conversational"` to `implement`/`test`/`fix`, and warn when `timeoutSeconds < 120` on `"conversational"` profiles (default `300s`).
-- [ ] **T006** Update `src/asf/api/llm_profiles.py`, `src/asf/api/agent_connections.py`, and `src/asf/api/llm_routes.py` with `promptStyle`, tool-calling agent guardrails, and timeout warnings.
+- [x] **T005** Write failing unit tests in `tests/unit/test_llm_prompt_style_settings.py` verifying: `LlmProfiles` & `agent_connections` persist/validate `promptStyle` (default `"standard"`, reject invalid), block assigning `"conversational"` to `implement`/`test`/`fix`, and warn when `timeoutSeconds < 120` on `"conversational"` profiles (default `300s`).
+- [x] **T006** Update `src/asf/api/llm_profiles.py`, `src/asf/api/agent_connections.py`, and `src/asf/api/llm_routes.py` with `promptStyle`, tool-calling agent guardrails, and timeout warnings.
 
 ## Phase 4: Dashboard UI (`FR-007`, `SC-004`)
 

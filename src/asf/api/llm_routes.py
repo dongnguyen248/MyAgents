@@ -33,6 +33,7 @@ from asf.api.model_catalogue import ModelCatalogueError, list_models
 from asf.api.providers import agent_key
 from asf.contracts.map_events import endpoint_label
 from asf.contracts.models import ModelMessage, ModelRequest
+from asf.integrations.conversational_prompt import validated_prompt_style
 from asf.models.errors import ModelGatewayError
 
 __all__ = ["llm_router", "probe_profile", "register_llm_routes"]
@@ -54,6 +55,7 @@ class ProfileBody(BaseModel):
     models: list[str] | None = None
     apiKey: str | None = None
     clearKey: bool = False
+    promptStyle: str | None = None
 
 
 class ModelsBody(BaseModel):
@@ -127,6 +129,7 @@ def _connection(profile: Mapping[str, Any] | None) -> dict[str, Any]:
         "provider": profile["provider"],
         "baseUrl": profile["baseUrl"],
         "apiKey": profile["apiKey"],
+        "promptStyle": validated_prompt_style(profile.get("promptStyle")),
     }
 
 

@@ -32,6 +32,10 @@ from typing import Any
 from asf.api.model_catalogue import MAX_MODELS
 from asf.api.model_ids import checked_model_id
 from asf.api.providers import PROVIDERS
+from asf.integrations.conversational_prompt import (
+    check_tool_calling_prompt_style,
+    validated_prompt_style,
+)
 
 __all__ = ["LlmProfiles", "PROFILE_ID", "profile_view"]
 
@@ -54,6 +58,7 @@ def profile_view(profile: Mapping[str, Any]) -> dict[str, Any]:
         "baseUrl": profile["baseUrl"],
         "model": profile["model"],
         "models": list(profile.get("models") or []),
+        "promptStyle": validated_prompt_style(profile.get("promptStyle")),
         "keyConfigured": bool(key),
         "keyHint": f"…{key[-_HINT_CHARS:]}" if len(key) >= _HINT_CHARS else "",
     }
@@ -139,6 +144,9 @@ def _clean_profile(
         "model": checked_model_id(f"profile {profile_id} model", _text(payload, "model", existing)),
         "apiKey": _api_key(payload, existing),
         "models": _models(payload, existing),
+        "promptStyle": validated_prompt_style(
+            payload.get("promptStyle", existing.get("promptStyle"))
+        ),
     }
     _check_endpoint(profile_id, profile)
     return profile
@@ -197,6 +205,8 @@ class LlmProfiles:
         if not profile_id:
             self._agents.pop(str(agent), None)
         elif profile_id in self._profiles:
+            profile = self._profiles[profile_id]
+            check_tool_calling_prompt_style(agent, profile.get("promptStyle"))
             self._agents[str(agent)] = str(profile_id)
         else:
             raise ValueError(f"Unknown LLM profile {profile_id!r}")
