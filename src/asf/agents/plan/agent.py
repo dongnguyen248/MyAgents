@@ -44,6 +44,7 @@ from asf.contracts.models import (
     ModelRequest,
     ModelResponse,
 )
+from asf.integrations.conversational_prompt import concise_followup_note, is_conversational_gateway
 
 __all__ = ["MAX_PLAN_CHARS", "PlanAgent", "PlanSettings"]
 
@@ -151,10 +152,39 @@ class PlanAgent(BaseAgent):
         spec_art = artifacts_of(request, "SPEC")[0]
         previous = _previous_plan(request)
         messages = self._build_messages(request, spec_art, previous)
-        response = call_model(self._runtime.models, self._model_request(request, messages))
-        reply = self._checked_reply(request, response, spec_art)
+        response, reply = self._obtain_reply(request, messages, spec_art)
         metadata = self._artifact_metadata(request, spec_art, previous, response)
         return self._assemble(previous, reply, metadata)
+
+    def _obtain_reply(
+        self,
+        request: AgentRequest,
+        messages: list[ModelMessage],
+        spec_art: Artifact,
+    ) -> tuple[ModelResponse, str]:
+        response = call_model(self._runtime.models, self._model_request(request, messages))
+        if not is_conversational_gateway(self._runtime.models):
+            return response, self._checked_reply(request, response, spec_art)
+        raw = unwrap_code_fence(response.content.strip())
+        stamped = canonicalize_sections(
+            stamp_linked_spec(raw, spec_art), self._template.required_sections
+        )
+        missing = missing_sections(stamped, self._template.required_sections) if raw else []
+        if not missing:
+            return response, self._checked_reply(request, response, spec_art)
+        emit_output_rejected(
+            request,
+            sections_rejected_label(
+                len(missing), len(self._template.required_sections), retrying=True
+            ),
+        )
+        retry_msgs = [
+            *messages,
+            ModelMessage(role="assistant", content=raw[:400]),
+            ModelMessage(role="user", content=concise_followup_note(missing, "plan")),
+        ]
+        retry_resp = call_model(self._runtime.models, self._model_request(request, retry_msgs))
+        return retry_resp, self._checked_reply(request, retry_resp, spec_art)
 
     def _build_messages(
         self,

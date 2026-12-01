@@ -9,8 +9,8 @@
 
 ## Phase 2: Concise Follow-Up Retries for Spec & Plan (`FR-004`)
 
-- [ ] **T003** Write failing unit tests in `tests/unit/test_conversational_retry.py` verifying: missing-section retry in `SpecAgent` and `PlanAgent` under `promptStyle="conversational"` sends only a concise follow-up `user` message (>= 70% smaller than initial prompt) with the same `agentId:requestId` `user` key, while `"standard"` keeps existing multi-turn repair behavior.
-- [ ] **T004** Add missing-section concise retry support to `src/asf/agents/plan/agent.py` (matching `SpecAgent`) and ensure `format_conversational_messages` collapses repair turns to the concise follow-up message.
+- [x] **T003** Write failing unit tests in `tests/unit/test_conversational_retry.py` verifying: `SpecAgent` and `PlanAgent` missing-section retries under `promptStyle="conversational"` send only a concise follow-up `user` message (>= 70% smaller than initial prompt) with the same `agentId:requestId` `user` key, while `"standard"` keeps existing multi-turn repair behavior.
+- [x] **T004** Add missing-section concise retry support to `src/asf/agents/plan/agent.py` (matching `SpecAgent`) and ensure `format_conversational_messages` collapses repair turns to the concise follow-up message.
 
 ## Phase 3: LLM Profile Validation, Tool-Calling Guardrails & Timeout Warnings (`FR-001`, `FR-005`, `FR-006`)
 

@@ -75,6 +75,33 @@ def wrap_prompt_style(gateway: ModelGateway, settings: Mapping[str, Any]) -> Mod
     return gateway
 
 
+def is_conversational_gateway(gateway: Any) -> bool:
+    """True when the gateway (or any wrapped inner gateway) is ConversationalGateway."""
+    seen: set[int] = set()
+    current = gateway
+    while current is not None and id(current) not in seen:
+        if isinstance(current, ConversationalGateway):
+            return True
+        seen.add(id(current))
+        current = (
+            getattr(current, "_inner", None)
+            or getattr(current, "inner", None)
+            or getattr(current, "_gateway", None)
+            or getattr(current, "_models", None)
+        )
+    return False
+
+
+def concise_followup_note(missing: Sequence[str], document_kind: str) -> str:
+    """Short follow-up asking only for missing template sections."""
+    headings = "\n".join(missing)
+    return (
+        f"Please update the {document_kind} to include these missing sections:\n"
+        f"{headings}\n"
+        "Output only the complete markdown document."
+    )
+
+
 class ConversationalGateway:
     """Wraps a ModelGateway to emit conversational single-user-turn prompts."""
 
