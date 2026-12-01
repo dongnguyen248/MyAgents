@@ -24,6 +24,7 @@ from asf.agents._shared.repair import (
 from asf.agents._shared.reply_text import unwrap_code_fence
 from asf.agents._shared.repomap import build_repo_map
 from asf.agents._shared.request_checks import (
+    agent_input_limit,
     artifacts_of,
     check_agent_id,
     check_artifact_types,
@@ -233,7 +234,14 @@ class ImplementAgent(BaseAgent):
 
     def _check(self, request: AgentRequest) -> list[Issue]:
         agent_id_message = f"agentId '{request.agent_id}' does not match '{self.metadata.id}'"
-        size_message = f"Combined SPEC+PLAN+TASK content exceeds {MAX_CODE_REPLY_CHARS} characters"
+        limit = agent_input_limit(
+            MAX_IMPLEMENT_INPUT_CHARS,
+            self._settings.model,
+            self._settings.parameters or {},
+        )
+        size_message = (
+            f"Combined SPEC+PLAN+TASK content is {{total}} characters, exceeds limit {limit}"
+        )
         checks = [
             lambda: check_agent_id(request, self.metadata.id, agent_id_message),
             lambda: check_task_item_id(request),
@@ -246,7 +254,7 @@ class ImplementAgent(BaseAgent):
             lambda: _check_no_code_artifacts(request),
             lambda: check_artifact_types(request, _ALLOWED_ARTIFACT_TYPES),
             lambda: check_attempt(request),
-            lambda: check_text_size(request, _SIZE_KINDS, MAX_CODE_REPLY_CHARS, size_message),
+            lambda: check_text_size(request, _SIZE_KINDS, limit, size_message),
         ]
         return [issue for check in checks for issue in check()]
 

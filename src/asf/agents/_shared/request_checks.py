@@ -11,9 +11,15 @@ agent's observable validation output changes. (The sibling
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from asf.agents.base import Issue
+from asf.common.constants.limits import MAX_TASK_INPUT_CHARS
+from asf.common.constants.llm import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    effective_input_limit_chars,
+)
 from asf.contracts.models import AgentRequest, Artifact
 
 TASK_ITEM_ID_PATTERN = re.compile(r"T[1-9][0-9]*")
@@ -149,6 +155,24 @@ def check_artifact_types(request: AgentRequest, allowed: set[str]) -> list[Issue
             message = f"Unknown artifact type '{artifact.type}'; allowed: {sorted(allowed)}"
             issues.append(Issue(f"artifacts[{index}].type", message))
     return issues
+
+
+def agent_input_limit(hard_cap: int, model: str | None, parameters: Mapping[str, Any]) -> int:
+    raw_max = parameters.get("max_tokens")
+    max_out = (
+        raw_max
+        if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0
+        else DEFAULT_MAX_OUTPUT_TOKENS
+    )
+    return effective_input_limit_chars(hard_cap, model, max_out)
+
+
+def task_size_check(
+    request: AgentRequest, model: str | None, parameters: Mapping[str, Any]
+) -> list[Issue]:
+    limit = agent_input_limit(MAX_TASK_INPUT_CHARS, model, parameters)
+    msg = f"Combined SPEC+PLAN content is {{total}} characters, exceeds limit {limit}"
+    return check_text_size(request, {"SPEC", "PLAN"}, limit, msg)
 
 
 def check_text_size(

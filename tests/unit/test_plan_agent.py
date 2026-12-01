@@ -1182,6 +1182,32 @@ Version: 2
         val_res = agent.validate(req)
         self.assertTrue(val_res.valid)
 
+    def test_small_context_model_rejects_input_over_model_budget(self):
+        """PlanAgent configured with 8k model rejects SPEC exceeding model budget."""
+        spec_art = Artifact(
+            id="spec-10k",
+            type="SPEC",
+            name="SPEC.md",
+            version="1",
+            content={"format": "markdown", "text": "x" * 10_000},
+            created_by="agent-spec",
+            created_at=T_AWARE,
+            metadata={"template": "spec"},
+        )
+        req = self._make_request(spec_artifact=spec_art)
+        agent, _ = self._make_agent(
+            [self.valid_reply],
+            model="gpt-4",
+            parameters={"max_tokens": 2048},
+        )
+        res = agent.execute(req)
+        self.assertEqual(res.status, "REJECTED")
+        self.assertEqual(res.errors[0].code, "VALIDATION_FAILED")
+        msg = res.errors[0].message
+        self.assertIn("10000", msg)
+        self.assertIn("8192", msg)
+        self.assertIn("gpt-4", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

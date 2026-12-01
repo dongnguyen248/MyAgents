@@ -15,6 +15,7 @@ from asf.agents._shared.reply_text import (
     unwrap_code_fence,
 )
 from asf.agents._shared.request_checks import (
+    agent_input_limit,
     artifacts_of,
     check_agent_id,
     check_artifact_types,
@@ -72,17 +73,18 @@ def _check_requirement_absent(request: AgentRequest) -> list[Issue]:
     return [Issue("input.requirement", message)]
 
 
-def _check_content_size(request: AgentRequest) -> list[Issue]:
+def _check_content_size(
+    request: AgentRequest, limit: int = MAX_PLAN_INPUT_CHARS, model: str | None = None
+) -> list[Issue]:
     total = 0
     for artifact in request.artifacts:
         if artifact.type not in _ALLOWED_TYPES:
             continue
         if isinstance(artifact.content, dict) and isinstance(artifact.content.get("text"), str):
             total += len(artifact.content["text"])
-    if total > MAX_PLAN_CHARS:
-        message = (
-            f"Combined SPEC+PLAN content is {total} characters, exceeds limit {MAX_PLAN_CHARS}"
-        )
+    if total > limit:
+        suffix = f" for model {model}" if model else ""
+        message = f"Combined SPEC+PLAN content is {total} characters, exceeds limit {limit}{suffix}"
         return [Issue("artifacts", message)]
     return []
 
@@ -162,6 +164,7 @@ class PlanAgent(BaseAgent):
     def _check(self, request: AgentRequest) -> list[Issue]:
         agent_id_message = f"agentId '{request.agent_id}' does not match '{self.metadata.id}'"
         revision_message = "Reviewer feedback is required when revising a plan"
+        limit = agent_input_limit(MAX_PLAN_INPUT_CHARS, self._model, self._parameters)
         validators = [
             lambda: check_agent_id(request, self.metadata.id, agent_id_message),
             lambda: _check_requirement_absent(request),
@@ -171,7 +174,7 @@ class PlanAgent(BaseAgent):
             lambda: check_orphan_feedback(request, "PLAN"),
             lambda: check_artifact_types(request, _ALLOWED_TYPES),
             lambda: check_attempt(request),
-            lambda: _check_content_size(request),
+            lambda: _check_content_size(request, limit=limit, model=self._model),
         ]
         return [issue for validate in validators for issue in validate()]
 

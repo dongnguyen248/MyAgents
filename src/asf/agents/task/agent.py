@@ -22,7 +22,7 @@ from asf.agents._shared.request_checks import (
     check_orphan_feedback,
     check_required_artifact,
     check_revision_artifact,
-    check_text_size,
+    task_size_check,
 )
 from asf.agents._shared.response_diagnostics import diagnostic_details, evidence_for
 from asf.agents._shared.routing import tier_metadata
@@ -406,7 +406,6 @@ class TaskAgent(BaseAgent):
     def _check(self, request: AgentRequest) -> list[Issue]:
         agent_id_message = f"agentId '{request.agent_id}' does not match '{self.metadata.id}'"
         revision_message = "Reviewer feedback is required when revising a task breakdown"
-        size_message = f"SPEC+PLAN content is {{total}} characters, exceeds limit {MAX_TASK_CHARS}"
         validators = [
             lambda: check_agent_id(request, self.metadata.id, agent_id_message),
             lambda: _check_input_keys(request),
@@ -419,7 +418,7 @@ class TaskAgent(BaseAgent):
             lambda: check_artifact_types(request, _ALLOWED_TYPES),
             lambda: check_attempt(request),
             lambda: _check_plan_traceability(request),
-            lambda: check_text_size(request, {"SPEC", "PLAN"}, MAX_TASK_CHARS, size_message),
+            lambda: task_size_check(request, self._model, self._parameters),
         ]
         return [issue for validate in validators for issue in validate()]
 

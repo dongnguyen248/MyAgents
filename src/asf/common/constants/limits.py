@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
-from typing import Final
+from collections.abc import Mapping
+from typing import Any, Final
+
+from asf.common.constants.llm import DEFAULT_MAX_OUTPUT_TOKENS, effective_input_limit_chars
 
 
 def _int_env(name: str, default: int) -> int:
@@ -64,3 +67,19 @@ MAX_TASKS_PER_RUN: Final[int] = 100
 
 # Max milestones allowed per PLAN artifact (count, output)
 MAX_MILESTONES_PER_PLAN: Final[int] = 20
+
+
+def agent_input_limit(hard_cap: int, model: str | None, parameters: Mapping[str, Any]) -> int:
+    """Effective char input limit: min(hard_cap, model token budget)."""
+    raw_max = parameters.get("max_tokens")
+    max_out = (
+        raw_max
+        if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0
+        else DEFAULT_MAX_OUTPUT_TOKENS
+    )
+    return effective_input_limit_chars(hard_cap, model, max_out)
+
+
+def task_input_limit(model: str | None, parameters: Mapping[str, Any]) -> int:
+    """Effective TaskAgent char input limit."""
+    return agent_input_limit(MAX_TASK_INPUT_CHARS, model, parameters)

@@ -127,6 +127,7 @@ class AgentRulesTests(unittest.TestCase):
             "asf.agents.spec.prompts",
             "asf.common.constants",
             "asf.common.constants.limits",
+            "asf.common.constants.llm",
         }
 
         for py_file in logic_modules:
