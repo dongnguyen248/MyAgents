@@ -19,5 +19,5 @@
 
 ## Phase 4: Dashboard UI (`FR-007`, `SC-004`)
 
-- [ ] **T007** Write failing dashboard tests in `apps/dashboard/tests/llmProfileDraft.test.ts` and `apps/dashboard/tests/agentLlm.test.ts` for `promptStyle` draft/input round-trip, tool-calling agent restriction (`implement`, `test`, `fix`), and `< 120s` timeout warning.
-- [ ] **T008** Update `apps/dashboard/src/types/llm.ts`, `apps/dashboard/src/lib/llmProfileDraft.ts`, `apps/dashboard/src/lib/agentLlm.ts`, and LLM profile/connection form components.
+- [x] **T007** Write failing dashboard tests in `apps/dashboard/tests/llmProfileDraft.test.ts` and `apps/dashboard/tests/agentLlm.test.ts` for `promptStyle` draft/input round-trip, tool-calling agent restriction (`implement`, `test`, `fix`), and `< 120s` timeout warning.
+- [x] **T008** Update `apps/dashboard/src/types/llm.ts`, `apps/dashboard/src/lib/llmProfileDraft.ts`, `apps/dashboard/src/lib/agentLlm.ts`, and LLM profile/connection form components.

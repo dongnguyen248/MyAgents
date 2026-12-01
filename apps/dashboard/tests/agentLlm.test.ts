@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assignedProfileId, profileSummary, sharedSummary } from '../src/lib/agentLlm.ts';
+import {
+  assignedProfileId,
+  conversationalTimeoutWarning,
+  isToolCallingAgent,
+  profileAssignmentError,
+  profileSummary,
+  sharedSummary,
+} from '../src/lib/agentLlm.ts';
 
 const profile = { provider: 'custom', model: 'muse-chat', baseUrl: 'http://127.0.0.1:18610/v1' };
 
@@ -23,4 +30,21 @@ test('the shared summary falls back when no model is chosen', () => {
 test('an unassigned agent resolves to the empty profile id', () => {
   assert.equal(assignedProfileId({ spec: 'local-proxy' }, 'spec'), 'local-proxy');
   assert.equal(assignedProfileId({ spec: 'local-proxy' }, 'plan'), '');
+});
+
+test('tool-calling agents reject conversational profiles and low timeouts warn', () => {
+  assert.equal(isToolCallingAgent('implement'), true);
+  assert.equal(isToolCallingAgent('test'), true);
+  assert.equal(isToolCallingAgent('fix'), true);
+  assert.equal(isToolCallingAgent('spec'), false);
+
+  assert.match(
+    profileAssignmentError('implement', { promptStyle: 'conversational' }) ?? '',
+    /tool/i,
+  );
+  assert.equal(profileAssignmentError('spec', { promptStyle: 'conversational' }), undefined);
+
+  assert.match(conversationalTimeoutWarning('conversational', 90) ?? '', /180/);
+  assert.equal(conversationalTimeoutWarning('conversational', 180), undefined);
+  assert.equal(conversationalTimeoutWarning('standard', 60), undefined);
 });

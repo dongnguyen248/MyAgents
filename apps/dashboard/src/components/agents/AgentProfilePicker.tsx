@@ -2,7 +2,12 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLlmProfiles } from '../../features/llm-profiles';
 import { useAsync } from '../../hooks/useAsync';
-import { assignedProfileId, profileSummary, sharedSummary } from '../../lib/agentLlm';
+import {
+  assignedProfileId,
+  profileAssignmentError,
+  profileSummary,
+  sharedSummary,
+} from '../../lib/agentLlm';
 import { messageOf } from '../../lib/message';
 import { api } from '../../services/api';
 import type { Agent } from '../../types/agent';
@@ -95,17 +100,25 @@ function AssignmentForm({
 }) {
   const { value, setValue, status, busy, save } = useAssignment(agent, current);
   const chosen = profiles.find((profile) => profile.id === value);
+  const guardError = profileAssignmentError(agent.type, chosen);
   return (
     <form
       className="stack-sm"
       onSubmit={(event) => {
         event.preventDefault();
-        void save();
+        if (!guardError) {
+          void save();
+        }
       }}
     >
       <ProfileField value={value} profiles={profiles} onChange={setValue} />
       <ChosenEndpoint profile={chosen} settings={settings} />
-      <SaveRow busy={busy} status={status} />
+      {guardError && (
+        <p className="alert" role="alert">
+          {guardError}
+        </p>
+      )}
+      <SaveRow busy={busy || Boolean(guardError)} status={status} />
     </form>
   );
 }
