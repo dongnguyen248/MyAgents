@@ -10,15 +10,23 @@ import type { Workflow, WorkflowWaiting } from '../types/workflow';
  */
 
 export type EscalationButtonId =
-  'resume' | 'approve' | 'skip_tests' | 'replace_test_commands' | 'cancel';
+  | 'resume'
+  | 'approve'
+  | 'skip_tests'
+  | 'replace_test_commands'
+  | 'recheck_ci'
+  | 'cancel';
 
 const KNOWN_BUTTONS: readonly string[] = [
   'resume',
   'approve',
   'skip_tests',
   'replace_test_commands',
+  'recheck_ci',
   'cancel',
 ];
+
+const CI_ESCALATION_BUTTONS: readonly string[] = ['recheck_ci', 'cancel'];
 
 export function escalationButtonsFor(
   waiting: WorkflowWaiting | undefined | null,
@@ -26,9 +34,14 @@ export function escalationButtonsFor(
   if (!waiting) {
     return [];
   }
+  const allowed = waiting.stage === 'CI_ESCALATED' ? CI_ESCALATION_BUTTONS : KNOWN_BUTTONS;
   return waiting.suggestedActions.filter((action): action is EscalationButtonId =>
-    KNOWN_BUTTONS.includes(action),
+    allowed.includes(action),
   );
+}
+
+export function isCiEscalation(workflow: Workflow): boolean {
+  return workflow.waiting?.stage === 'CI_ESCALATED';
 }
 
 export function isTestStop(workflow: Workflow): boolean {

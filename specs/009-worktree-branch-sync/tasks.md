@@ -58,9 +58,9 @@
 
 ## Phase 6 (P6): Dashboard UI (`CI_ESCALATED` & Excluded Files)
 
-- [ ] **T024** Write failing dashboard tests for `CI_ESCALATED` showing only `Re-check CI` + `Cancel` (no `Approve anyway`, no guidance) and `run details` displaying `branchName`, `lastPushedCommitSha`, `changeRequestUrl`, and `excludedFiles` (`SC-005`) in `apps/dashboard/tests/escalationActions.test.ts` and `apps/dashboard/tests/workflowStatus.test.ts` | **Covers**: `FR-012`, `FR-016`, `FR-017`, `SC-005` | **Deps**: `T023`
-- [ ] **T025** Update `apps/dashboard/src/types/workflow.ts`, `apps/dashboard/src/lib/escalationActions.ts`, and `apps/dashboard/src/components/workflows/EscalatedPanel.tsx` to gate `CI_ESCALATED` actions (`Re-check CI` + `Cancel` only) | **Covers**: `FR-017` | **Deps**: `T024`
-- [ ] **T026** Update `apps/dashboard/src/components/common/Badge.tsx` and `apps/dashboard/src/components/workflows/WorkflowDiagnostics.tsx` to display `excludedFiles` and traceability fields (`branchName`, `lastPushedCommitSha`, `changeRequestUrl`) | **Covers**: `FR-012`, `FR-016`, `SC-005` | **Deps**: `T025`
+- [x] **T024** Write failing dashboard tests for `CI_ESCALATED` showing only `Re-check CI` + `Cancel` (no `Approve anyway`, no guidance) and `run details` displaying `branchName`, `lastPushedCommitSha`, `changeRequestUrl`, and `excludedFiles` (`SC-005`) in `apps/dashboard/tests/escalationActions.test.ts` and `apps/dashboard/tests/workflowStatus.test.ts` | **Covers**: `FR-012`, `FR-016`, `FR-017`, `SC-005` | **Deps**: `T023`
+- [x] **T025** Update `apps/dashboard/src/types/workflow.ts`, `apps/dashboard/src/lib/escalationActions.ts`, and `apps/dashboard/src/components/workflows/EscalatedPanel.tsx` to gate `CI_ESCALATED` actions (`Re-check CI` + `Cancel` only) | **Covers**: `FR-017` | **Deps**: `T024`
+- [x] **T026** Update `apps/dashboard/src/components/common/Badge.tsx` and `apps/dashboard/src/components/workflows/WorkflowDiagnostics.tsx` to display `excludedFiles` and traceability fields (`branchName`, `lastPushedCommitSha`, `changeRequestUrl`) | **Covers**: `FR-012`, `FR-016`, `SC-005` | **Deps**: `T025`
 
 ---
 

@@ -1,5 +1,5 @@
 import type { Tone } from '../components/common/Badge.ts';
-import type { WorkflowStatus } from '../types/workflow.ts';
+import type { Workflow, WorkflowStatus } from '../types/workflow.ts';
 
 /** Mirrors utils/format.titleCase so this module stays import-free
  * for the node test runner. */
@@ -37,4 +37,27 @@ export function workflowStatusBadge(status: string): StatusBadge {
     return { tone: 'muted', icon: '?', label: titleCase(status) };
   }
   return { tone: entry[0], icon: entry[1], label: titleCase(status) };
+}
+
+export interface TraceabilityRow {
+  label: string;
+  value: string;
+}
+
+/** Traceability & excluded-file rows for run details / diagnostics. */
+export function workflowTraceabilityRows(workflow: Workflow): TraceabilityRow[] {
+  const rows: TraceabilityRow[] = [];
+  if (workflow.branchName) {
+    rows.push({ label: 'Branch', value: workflow.branchName });
+  }
+  if (workflow.lastPushedCommitSha) {
+    rows.push({ label: 'Last pushed commit', value: workflow.lastPushedCommitSha });
+  }
+  if (workflow.changeRequestUrl) {
+    rows.push({ label: 'Change request', value: workflow.changeRequestUrl });
+  }
+  if (workflow.excludedFiles && workflow.excludedFiles.length > 0) {
+    rows.push({ label: 'Excluded files', value: workflow.excludedFiles.join(', ') });
+  }
+  return rows;
 }

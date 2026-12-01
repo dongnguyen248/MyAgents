@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../services/api';
-import type { RunDiagnostics } from '../../types/workflow';
+import { workflowTraceabilityRows } from '../../lib/workflowStatus';
+import type { RunDiagnostics, Workflow } from '../../types/workflow';
 import { clock } from '../../utils/format';
 import { Card } from '../common/Layout';
 
@@ -11,7 +12,7 @@ import { Card } from '../common/Layout';
  * the fix budget, the drive's own state, the last error and the
  * most recent history events.
  */
-export function WorkflowDiagnostics({ runId }: { runId: string }) {
+export function WorkflowDiagnostics({ runId, workflow }: { runId: string; workflow?: Workflow }) {
   const [diagnostics, setDiagnostics] = useState<RunDiagnostics | undefined>();
   const [failed, setFailed] = useState(false);
 
@@ -33,9 +34,16 @@ export function WorkflowDiagnostics({ runId }: { runId: string }) {
   if (failed) {return null;}
   if (!diagnostics) {return null;}
   const d = diagnostics;
+  const traceRows = workflow ? workflowTraceabilityRows(workflow) : [];
   return (
     <Card title="Diagnostics">
       <dl className="diag-grid">
+        {traceRows.map((row) => (
+          <>
+            <dt key={`${row.label}-dt`}>{row.label}</dt>
+            <dd key={`${row.label}-dd`}>{row.value}</dd>
+          </>
+        ))}
         <dt>Stage</dt>
         <dd>
           {d.stage} <span className="muted">({d.stageKind})</span> · status {d.status}

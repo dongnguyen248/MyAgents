@@ -213,3 +213,20 @@ test('the test-stop panel offers both skip scopes and never shows a budget', () 
   assert.match(testStopSource, /testCommandError/);
   assert.doesNotMatch(testStopSource, /\.budget/);
 });
+
+import { isCiEscalation } from '../src/lib/escalationActions.ts';
+
+test('CI_ESCALATED gates buttons to recheck_ci and cancel only', () => {
+  const ciWaiting = waiting({
+    stage: 'CI_ESCALATED',
+    suggestedActions: ['recheck_ci', 'approve', 'resume', 'cancel'],
+  });
+  assert.deepEqual(escalationButtonsFor(ciWaiting), ['recheck_ci', 'cancel']);
+  assert.equal(isCiEscalation(workflow({ waiting: ciWaiting })), true);
+  assert.equal(
+    isCiEscalation(workflow({ waiting: waiting({ stage: 'CODE_FIX', suggestedActions: ['resume'] }) })),
+    false,
+  );
+  assert.match(panelSource, /isCiEscalation/);
+  assert.match(panelSource, /Re-check CI/);
+});
