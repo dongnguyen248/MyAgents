@@ -111,7 +111,7 @@ def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, A
         lambda: service._engine.resume(run_id, reason=request.reason, operator=request.operator),
     )
     guidance = request.guidance
-    if guidance and guidance.strip():
+    if agent_id is not None and guidance and guidance.strip():
         deliver_guidance(
             service._engine, run_id, guidance=guidance.strip(), operator=request.operator
         )

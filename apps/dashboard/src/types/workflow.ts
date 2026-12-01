@@ -242,5 +242,9 @@ export interface Workflow {
   steps: WorkflowStep[];
   startedAt: string;
   updatedAt: string;
+  branchName?: string | null;
+  lastPushedCommitSha?: string | null;
+  changeRequestUrl?: string | null;
+  excludedFiles?: string[];
   artifacts?: WorkflowArtifact[];
 }

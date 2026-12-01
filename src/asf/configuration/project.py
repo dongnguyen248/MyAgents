@@ -21,7 +21,20 @@ DEFAULT_WORKSPACE_MODE = "auto"
 
 #: The mode a project created through the dashboard gets when its
 #: profile payload does not declare one.
-NEW_PROJECT_WORKSPACE_MODE = "direct"
+NEW_PROJECT_WORKSPACE_MODE = "auto"
+
+#: Default number of days to retain completed/failed run worktrees and branches.
+DEFAULT_BRANCH_RETENTION_DAYS = 7
+
+
+def branch_retention_days_of(repository: Mapping[str, Any]) -> int:
+    """Validated ``repository.branchRetentionDays`` (default 7 days)."""
+    raw = repository.get("branchRetentionDays", DEFAULT_BRANCH_RETENTION_DAYS)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise ValueError(
+            f"repository.branchRetentionDays must be a positive integer; got {raw!r}",
+        )
+    return raw
 
 
 def workspace_mode_of(repository: Mapping[str, Any]) -> str:

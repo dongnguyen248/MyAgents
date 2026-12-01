@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import Any
 
 from asf.contracts.models import AgentRequest, AgentResult, PlatformError, RunMetrics
+from asf.integrations.hosting.ci_gate import execute_run_pipeline
 from asf.integrations.hosting.description import (
     ChangeRequestInfo,
     build_change_request_text,
@@ -36,14 +37,16 @@ from asf.integrations.hosting.description import (
     test_skips_of,
     validate_description,
 )
-from asf.integrations.hosting.factory import build_provider
 from asf.integrations.hosting.http import Transport
-from asf.integrations.hosting.ports import HostingError, HostingProvider
+from asf.integrations.hosting.ports import HostingError
+from asf.integrations.hosting.provider_source import (
+    ProfileSource,
+    ProviderLookup,
+    provider_for_project,
+)
 from asf.tools.changeset import ChangeSet
 
 __all__ = ["build_hosting_actions", "branch_for_task"]
-
-ProfileSource = Callable[[str], Mapping[str, Any] | None]
 
 
 def branch_for_task(task_id: str) -> str:
@@ -62,23 +65,17 @@ def build_hosting_actions(
 ) -> dict[str, Callable[[AgentRequest], AgentResult]]:
     """Build the ``run-pipeline`` / ``await-merge`` action handlers."""
 
-    def provider_for(request: AgentRequest) -> HostingProvider | None:
-        profile = profiles(request.project_id) or {}
-        repository = profile.get("repository")
-        repo = repository if isinstance(repository, Mapping) else None
-        if tokens is None:
-            return build_provider(repo, environ=environ, transport=transport)
-        return build_provider(
-            repo,
-            environ=environ,
-            transport=transport,
-            stored_token=tokens(request.project_id),
-        )
+    lookup = ProviderLookup(
+        profiles=profiles,
+        environ=environ,
+        transport=transport,
+        tokens=tokens,
+    )
 
     def run_pipeline(request: AgentRequest) -> AgentResult:
         started = clock()
         try:
-            provider = provider_for(request)
+            provider = provider_for_project(request.project_id, lookup)
         except HostingError as error:
             return _fail(request, started, clock, "HOSTING_CONFIG", str(error))
         if provider is None:
@@ -87,7 +84,7 @@ def build_hosting_actions(
         if isinstance(parsed, AgentResult):
             return parsed
         changes, base_branch = parsed
-        branch = branch_for_task(request.task_id)
+        branch = _branch_name(request)
         title = _title(request)
         info = _change_request_info(
             request, branch, base_branch, profiles(request.project_id) or {}
@@ -102,68 +99,24 @@ def build_hosting_actions(
                 "VALIDATION_FAILED",
                 "Change request description is invalid: " + "; ".join(problems),
             )
-        try:
-            push = provider.push_changeset(
-                branch=branch,
-                base_branch=base_branch,
-                changes=changes,
-                message=f"{title} (task {request.task_id})",
-            )
-            change_request = provider.open_change_request(
-                branch=branch,
-                base_branch=base_branch,
-                title=title,
-                description=description,
-            )
-            pipeline = provider.pipeline_status(branch=branch)
-        except HostingError as error:
-            return _fail(
-                request,
-                started,
-                clock,
-                "HOSTING_ERROR",
-                str(error),
-                retryable=error.retryable,
-                details={"httpStatus": error.status} if error.status else {},
-            )
-        output: dict[str, Any] = {
-            "hosting": "configured",
-            "branch": branch,
-            "commit": push.commit_sha,
-            "changeRequest": {
-                "id": change_request.id,
-                "url": change_request.url,
-                "state": change_request.state,
+        return execute_run_pipeline(
+            provider,
+            request,
+            {
+                "branch": branch,
+                "base_branch": base_branch,
+                "changes": changes,
+                "message": f"{title} (task {request.task_id})",
+                "title": title,
+                "description": description,
             },
-            "pipeline": (
-                {"id": pipeline.id, "status": pipeline.status, "url": pipeline.url}
-                if pipeline is not None
-                else None
-            ),
-        }
-        if pipeline is not None and pipeline.status == "RUNNING":
-            return _fail(
-                request,
-                started,
-                clock,
-                "PIPELINE_RUNNING",
-                f"CI pipeline {pipeline.id} is still running",
-                retryable=True,
-            )
-        if pipeline is not None and pipeline.status == "FAIL":
-            return _fail(
-                request,
-                started,
-                clock,
-                "PIPELINE_FAILED",
-                f"CI pipeline {pipeline.id} failed",
-            )
-        return _succeed(request, started, clock, output)
+            clock,
+        )
 
     def await_merge(request: AgentRequest) -> AgentResult:
         started = clock()
         try:
-            provider = provider_for(request)
+            provider = provider_for_project(request.project_id, lookup)
         except HostingError as error:
             return _fail(request, started, clock, "HOSTING_CONFIG", str(error))
         if provider is None:
@@ -221,6 +174,31 @@ def build_hosting_actions(
     return {"run-pipeline": run_pipeline, "await-merge": await_merge}
 
 
+def _branch_name(request: AgentRequest) -> str:
+    branch_meta = request.metadata.get("branchName")
+    if isinstance(branch_meta, str) and branch_meta.strip():
+        return branch_meta
+    return branch_for_task(request.task_id)
+
+
+def _skip_no_changes(
+    request: AgentRequest,
+    started: datetime,
+    clock: Callable[[], datetime],
+) -> AgentResult:
+    return _succeed(
+        request,
+        started,
+        clock,
+        {
+            "hosting": "configured",
+            "branch": _branch_name(request),
+            "skipped": True,
+            "reason": "no changes",
+        },
+    )
+
+
 def _code_changeset(
     request: AgentRequest,
     started: datetime,
@@ -229,23 +207,16 @@ def _code_changeset(
     """The request's CODE change set + base branch, or the failure result."""
     code = next((a for a in request.artifacts if a.type == "CODE"), None)
     if code is None or not isinstance(code.content, dict):
-        return _fail(
-            request,
-            started,
-            clock,
-            "VALIDATION_FAILED",
-            "The CI step needs the CODE artifact to push",
-        )
+        msg = "The CI step needs the CODE artifact to push"
+        return _fail(request, started, clock, "VALIDATION_FAILED", msg)
+    raw_cs = code.content.get("changeSet")
+    if isinstance(raw_cs, dict) and raw_cs.get("changes") == []:
+        return _skip_no_changes(request, started, clock)
     try:
-        changes = ChangeSet.model_validate(code.content.get("changeSet"))
+        changes = ChangeSet.model_validate(raw_cs)
     except Exception:
-        return _fail(
-            request,
-            started,
-            clock,
-            "VALIDATION_FAILED",
-            "The CODE artifact does not carry a valid change set",
-        )
+        msg = "The CODE artifact does not carry a valid change set"
+        return _fail(request, started, clock, "VALIDATION_FAILED", msg)
     return changes, str(code.metadata.get("baseRef") or "main")
 
 
@@ -258,6 +229,8 @@ def _change_request_info(
     request: AgentRequest, branch: str, base_branch: str, profile: Mapping[str, Any]
 ) -> ChangeRequestInfo:
     skips = test_skips_of(request.context)
+    raw_excluded = request.context.get("excludedFiles")
+    excluded = tuple(str(p) for p in raw_excluded) if isinstance(raw_excluded, list) else ()
     return ChangeRequestInfo(
         title=_title(request),
         task_id=request.task_id,
@@ -266,6 +239,7 @@ def _change_request_info(
         base_branch=base_branch,
         test_commands=test_commands_of(profile),
         test_skips=skips,
+        excluded_files=excluded,
     )
 
 

@@ -61,6 +61,14 @@ class WorkflowExecution(BaseModel):
     artifact_history: dict[str, Artifact] = Field(default_factory=dict)
     observations: list[Observation] = Field(default_factory=list)
     recovery_notes: list[str] = Field(default_factory=list)
+    last_pushed_commit_sha: str | None = None
+    pushed_at: AwareDatetime | None = None
+    branch_name: str | None = None
+    base_commit_sha: str | None = None
+    pushed_commits: list[str] = Field(default_factory=list)
+    excluded_files: list[str] = Field(default_factory=list)
+    change_request: dict[str, Any] | None = None
+    finished_at: AwareDatetime | None = None
     # Store-managed optimistic-locking counter: the version of the
     # stored row this copy was read from. Internal bookkeeping only —
     # the stores stamp it from their version column on every read and

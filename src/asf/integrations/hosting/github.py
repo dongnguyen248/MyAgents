@@ -11,9 +11,21 @@ allows reads against public repositories.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
+from asf.integrations.hosting.ci_status import (
+    normalize_github_check_runs,
+    normalize_github_combined_status,
+    scrub_hosting_error,
+)
+from asf.integrations.hosting.git_push import (
+    dry_run_push,
+    is_git_repository,
+    push_branch,
+    resolve_github_remote_url,
+)
 from asf.integrations.hosting.http import JsonHttpClient, Transport
 from asf.integrations.hosting.ports import (
     ChangeRequestRef,
@@ -44,8 +56,46 @@ class GitHubProvider:
         self._http = JsonHttpClient(api_base, headers, transport)
         self._repo_path = f"/repos/{owner}/{repo}"
         self._owner = owner
+        self._api_base = api_base
+        self._repo = repo
+        self._token = token
+
+    def verify_access(self, *, local_repo: Path | None = None) -> None:
+        try:
+            repo_data = self._http.request("GET", self._repo_path)
+        except HostingError as error:
+            raise scrub_hosting_error(error, self._token) from None
+        _check_github_push_permission(repo_data)
+        if local_repo is None or not is_git_repository(local_repo):
+            return
+        remote_url = resolve_github_remote_url(self._api_base, self._owner, self._repo)
+        if remote_url is None:
+            raise HostingError(
+                "Cannot derive GitHub git remote URL from API base",
+                retryable=False,
+            )
+        dry_run_push(
+            worktree=local_repo,
+            remote_url=remote_url,
+            branch="asf/preflight-access-check",
+            token=self._token,
+        )
 
     # -- writes ------------------------------------------------------------
+    def push_branch(
+        self,
+        *,
+        worktree: Path,
+        branch: str,
+        base_branch: str,
+    ) -> PushResult:
+        remote_url = resolve_github_remote_url(self._api_base, self._owner, self._repo)
+        if remote_url is None:
+            raise HostingError("Unable to resolve GitHub remote URL for branch push")
+        return push_branch(
+            worktree=worktree, remote_url=remote_url, branch=branch, token=self._token
+        )
+
     def push_changeset(
         self,
         *,
@@ -129,56 +179,44 @@ class GitHubProvider:
         return self._to_ref(data)
 
     # -- reads -------------------------------------------------------------
+    def remote_branch_head(self, *, branch: str) -> str | None:
+        try:
+            return self._ref_sha(branch)
+        except HostingError as error:
+            if error.status == 404:
+                return None
+            raise
+
     def change_request(self, *, branch: str) -> ChangeRequestRef | None:
         found = self._pull_requests(branch, state="all")
         return self._to_ref(found[0]) if found else None
 
-    def pipeline_status(self, *, branch: str) -> PipelineRef | None:
+    def pipeline_status(
+        self,
+        *,
+        branch: str,
+        commit_sha: str | None = None,
+    ) -> PipelineRef | None:
+        ref = commit_sha or branch
         data = self._http.request(
             "GET",
-            f"{self._repo_path}/commits/{branch}/check-runs?per_page=100",
+            f"{self._repo_path}/commits/{ref}/check-runs?per_page=100",
         )
-        runs = data.get("check_runs") if isinstance(data, dict) else None
-        if isinstance(runs, list) and runs:
-            if any(run.get("status") != "completed" for run in runs):
-                status = "RUNNING"
-            else:
-                conclusions = {str(run.get("conclusion")) for run in runs}
-                if conclusions <= {"success", "neutral", "skipped"}:
-                    status = "PASS"
-                elif conclusions & {
-                    "failure",
-                    "timed_out",
-                    "action_required",
-                    "startup_failure",
-                }:
-                    status = "FAIL"
-                else:
-                    status = "UNKNOWN"
-            return PipelineRef(id=f"check-runs:{branch}", status=status, url="")
+        from_checks = normalize_github_check_runs(ref, data)
+        if from_checks is not None:
+            return from_checks
         combined = self._http.request(
             "GET",
-            f"{self._repo_path}/commits/{branch}/status",
+            f"{self._repo_path}/commits/{ref}/status",
         )
-        if isinstance(combined, dict) and combined.get("total_count"):
-            status = {
-                "success": "PASS",
-                "pending": "RUNNING",
-                "failure": "FAIL",
-                "error": "FAIL",
-            }.get(str(combined.get("state")), "UNKNOWN")
-            return PipelineRef(
-                id=f"status:{branch}",
-                status=status,
-                url=str(combined.get("target_url", "") or ""),
-            )
-        return None
+        return normalize_github_combined_status(ref, combined)
 
     # -- helpers -------------------------------------------------------------
     def _ref_sha(self, branch: str) -> str:
+        encoded = quote(branch, safe="/")
         data = self._http.request(
             "GET",
-            f"{self._repo_path}/git/ref/heads/{branch}",
+            f"{self._repo_path}/git/ref/heads/{encoded}",
         )
         return str(data["object"]["sha"])
 
@@ -208,4 +246,15 @@ class GitHubProvider:
             url=str(data.get("html_url", "")),
             state=state,
             branch=str((data.get("head") or {}).get("ref", "")),
+        )
+
+
+def _check_github_push_permission(repo_data: Any) -> None:
+    if not isinstance(repo_data, dict):
+        return
+    perms = repo_data.get("permissions")
+    if isinstance(perms, dict) and "push" in perms and perms.get("push") is not True:
+        raise HostingError(
+            "GitHub token lacks push permission on this repository",
+            retryable=False,
         )

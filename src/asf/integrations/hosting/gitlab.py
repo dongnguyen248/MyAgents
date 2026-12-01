@@ -11,9 +11,17 @@ factory resolves it from an environment variable).
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from asf.integrations.hosting.ci_status import scrub_hosting_error
+from asf.integrations.hosting.git_push import (
+    dry_run_push,
+    is_git_repository,
+    push_branch,
+    resolve_gitlab_remote_url,
+)
 from asf.integrations.hosting.http import JsonHttpClient, Transport
 from asf.integrations.hosting.ports import (
     ChangeRequestRef,
@@ -53,8 +61,46 @@ class GitLabProvider:
         headers = {"PRIVATE-TOKEN": token} if token else {}
         self._http = JsonHttpClient(api_base, headers, transport)
         self._project = quote(project_path, safe="")
+        self._api_base = api_base
+        self._raw_project_path = project_path
+        self._token = token
+
+    def verify_access(self, *, local_repo: Path | None = None) -> None:
+        try:
+            project = self._http.request("GET", f"/projects/{self._project}")
+        except HostingError as error:
+            raise scrub_hosting_error(error, self._token) from None
+        _check_gitlab_write_level(project)
+        if local_repo is None or not is_git_repository(local_repo):
+            return
+        remote_url = resolve_gitlab_remote_url(self._api_base, self._raw_project_path)
+        if remote_url is None:
+            raise HostingError(
+                "Cannot derive GitLab git remote URL from API base",
+                retryable=False,
+            )
+        dry_run_push(
+            worktree=local_repo,
+            remote_url=remote_url,
+            branch="asf/preflight-access-check",
+            token=self._token,
+        )
 
     # -- writes ------------------------------------------------------------
+    def push_branch(
+        self,
+        *,
+        worktree: Path,
+        branch: str,
+        base_branch: str,
+    ) -> PushResult:
+        remote_url = resolve_gitlab_remote_url(self._api_base, self._raw_project_path)
+        if remote_url is None:
+            raise HostingError("Unable to resolve GitLab remote URL for branch push")
+        return push_branch(
+            worktree=worktree, remote_url=remote_url, branch=branch, token=self._token
+        )
+
     def push_changeset(
         self,
         *,
@@ -122,19 +168,43 @@ class GitLabProvider:
         return _to_ref(data)
 
     # -- reads -------------------------------------------------------------
+    def remote_branch_head(self, *, branch: str) -> str | None:
+        encoded = quote(branch, safe="")
+        try:
+            data = self._http.request(
+                "GET",
+                f"/projects/{self._project}/repository/branches/{encoded}",
+            )
+        except HostingError as error:
+            if error.status == 404:
+                return None
+            raise
+        commit = data.get("commit") if isinstance(data, dict) else None
+        sha = commit.get("id") if isinstance(commit, dict) else None
+        return str(sha) if sha else None
+
     def change_request(self, *, branch: str) -> ChangeRequestRef | None:
         found = self._merge_requests(branch, state="all")
         return _to_ref(found[0]) if found else None
 
-    def pipeline_status(self, *, branch: str) -> PipelineRef | None:
-        query = urlencode({"ref": branch, "per_page": 1})
+    def pipeline_status(
+        self,
+        *,
+        branch: str,
+        commit_sha: str | None = None,
+    ) -> PipelineRef | None:
+        params: dict[str, Any] = {"sha": commit_sha} if commit_sha else {"ref": branch}
+        params["per_page"] = 10 if commit_sha else 1
+        query = urlencode(params)
         data = self._http.request(
             "GET",
             f"/projects/{self._project}/pipelines?{query}",
         )
         if not isinstance(data, list) or not data:
             return None
-        latest = data[0]
+        latest = _select_gitlab_pipeline(data, commit_sha)
+        if latest is None:
+            return None
         return PipelineRef(
             id=str(latest["id"]),
             status=_PIPELINE_MAP.get(str(latest.get("status")), "UNKNOWN"),
@@ -169,3 +239,38 @@ def _to_ref(data: dict[str, Any]) -> ChangeRequestRef:
         state=state,
         branch=str(data.get("source_branch", "")),
     )
+
+
+_MIN_GITLAB_WRITE_ACCESS = 30
+
+
+def _check_gitlab_write_level(project: Any) -> None:
+    if not isinstance(project, dict):
+        return
+    perms = project.get("permissions")
+    if not isinstance(perms, dict):
+        return
+    levels: list[int] = []
+    for key in ("project_access", "group_access"):
+        entry = perms.get(key)
+        if isinstance(entry, dict):
+            lvl = entry.get("access_level")
+            if isinstance(lvl, int):
+                levels.append(lvl)
+    if levels and max(levels) < _MIN_GITLAB_WRITE_ACCESS:
+        raise HostingError(
+            "GitLab token lacks Developer/push access (access_level < 30)",
+            retryable=False,
+        )
+
+
+def _select_gitlab_pipeline(
+    data: list[Any],
+    commit_sha: str | None,
+) -> dict[str, Any] | None:
+    if commit_sha is None:
+        return data[0] if isinstance(data[0], dict) else None
+    for item in data:
+        if isinstance(item, dict) and item.get("sha") == commit_sha:
+            return item
+    return None

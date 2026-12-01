@@ -982,27 +982,6 @@
   },
   {
    "file": "src/asf/integrations/hosting/github.py",
-   "limit": 10,
-   "measured": 12,
-   "rule": "function-complexity",
-   "symbol": "GitHubProvider.pipeline_status"
-  },
-  {
-   "file": "src/asf/integrations/hosting/github.py",
-   "limit": 30,
-   "measured": 40,
-   "rule": "function-lines",
-   "symbol": "GitHubProvider.pipeline_status"
-  },
-  {
-   "file": "src/asf/integrations/hosting/github.py",
-   "limit": 3,
-   "measured": 4,
-   "rule": "function-nesting",
-   "symbol": "GitHubProvider.pipeline_status"
-  },
-  {
-   "file": "src/asf/integrations/hosting/github.py",
    "limit": 30,
    "measured": 58,
    "rule": "function-lines",

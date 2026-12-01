@@ -49,6 +49,7 @@ from asf.api.service.review_state import (
 from asf.api.service.status_fallback import engine_status, waiting_fallthrough
 from asf.approval.errors import ApprovalError
 from asf.contracts.models import ActivityEvent
+from asf.orchestrator.ci_push_state import run_traceability_fields
 from asf.orchestrator.code_loop import ESCALATED_STAGE, FIX_STAGE, FIX_STEP, REWORK_STAGE
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
@@ -888,10 +889,9 @@ class QueriesMixin(QueueMixin):
         definition = self._definition(run)
         status = self._display_status(run)
         steps = self._step_states(run, definition, status) if definition else []
-        context: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
-        raw_split = context.get("split")
+        raw_split = run.context.get("split") if isinstance(run.context, Mapping) else None
         split: Mapping[str, Any] = raw_split if isinstance(raw_split, Mapping) else {}
-        split_error = context.get("splitError")
+        split_error = run.context.get("splitError") if isinstance(run.context, Mapping) else None
         return {
             "id": run.id,
             "taskId": run.task_id,
@@ -921,10 +921,9 @@ class QueriesMixin(QueueMixin):
             # run that is not moving.
             **self._admission_fields(run, status),
             "driver": self._driver_view(run.id),
-            # Local workspace of the run (direct/worktree mode, folder,
-            # files written, undo-journal state) when the assembly
-            # provides it and the project has a local folder.
+            # Local workspace of the run when the assembly provides it.
             "workspace": self._workspace_info(run),
+            **run_traceability_fields(run),
             "steps": steps,
             "startedAt": _iso(run.started_at),
             "updatedAt": _iso(run.updated_at),

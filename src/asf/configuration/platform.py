@@ -77,6 +77,7 @@ _AGENT_RETRY_ON_CODES: frozenset[str] = frozenset(
         # Hosting actions report these while CI / a merge is in flight;
         # the shipped development workflow retries on exactly them.
         "PIPELINE_RUNNING",
+        "PIPELINE_PENDING_CREATION",
         "MERGE_PENDING",
     }
 )

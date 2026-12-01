@@ -14,6 +14,8 @@ from asf.contracts.models import ActivityEvent, AgentRequest, AgentResult, Platf
 from asf.orchestrator.ai_review import ai_stage, dispatch_claimed
 from asf.orchestrator.ai_review_apply import apply_review_result
 from asf.orchestrator.budget import RunBudget, budget_exceeded_message
+from asf.orchestrator.ci_escalation import apply_non_success, ci_escalation_graph
+from asf.orchestrator.ci_push_state import ci_push_metadata, record_pushed_commit, stamp_finished_at
 from asf.orchestrator.code_loop import (
     ESCALATED_STAGE,
     FIX_STAGE,
@@ -37,6 +39,7 @@ from asf.state_machine.graph import build_graph
 from asf.state_machine.machine import InvalidTransition, RunState, allowed_triggers, apply
 from asf.state_machine.status import kind_of, run_status, task_status
 from asf.state_machine.triggers import StageKind, Trigger
+from asf.tools.worktree_retention import branch_for_run
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
@@ -88,7 +91,7 @@ class Orchestrator:
             if any(len(step.produces) != 1 for step in definition.steps if step.requires_approval):
                 raise ValueError("Approval steps must produce exactly one artifact type")
         self._definition = definition.model_copy(deep=True)
-        self._graph = build_graph(self._definition)
+        self._graph = ci_escalation_graph(build_graph(self._definition), self._definition)
         self._code_loop = code_loop.model_copy(deep=True) if code_loop else None
         self._budget = budget.model_copy(deep=True) if budget else None
         if self._code_loop is not None:
@@ -147,6 +150,7 @@ class Orchestrator:
                         else "WORKFLOW_STAGE_CHANGED",
                         "Workflow stage changed",
                     )
+                stamp_finished_at(self._graph, run, self._now())
                 run.touch(self._now())
                 if self._store:
                     self._store.save_execution(run)
@@ -208,8 +212,7 @@ class Orchestrator:
     ) -> WorkflowExecution:
         if not task_id.strip() or not project_id.strip():
             raise ValueError("task_id and project_id must be nonblank")
-        step_ids = {step.id for step in self._definition.steps}
-        if inputs is not None and set(inputs) - step_ids:
+        if inputs is not None and set(inputs) - {s.id for s in self._definition.steps}:
             raise ValueError("Inputs contain an unknown workflow step")
         if self._code_loop is not None and inputs is not None:
             steps = code_steps(self._definition)
@@ -233,6 +236,7 @@ class Orchestrator:
             settings=self._settings(),
             started_at=now,
             updated_at=now,
+            branch_name=branch_for_run(task_id, run_id),
         )
         self._event(run, "WORKFLOW_STARTED", "Workflow execution started")
         if self._store:
@@ -590,11 +594,7 @@ class Orchestrator:
                         )[:500]
                     )
                 inputs["previousFixError"] = summary
-        request_metadata: dict[str, Any] = {
-            "attempt": attempt,
-            "runId": run.id,
-            "stepId": step.id,
-        }
+        request_metadata = ci_push_metadata(run, step, attempt)
         if step.timeout is not None:
             # The step's configured timeout becomes a live deadline:
             # BaseAgent turns it into per-call remaining time for the
@@ -633,6 +633,7 @@ class Orchestrator:
             self._fail(run, "VALIDATION_FAILED", "Agent result identity is invalid", "VALIDATION")
             return
         run.results.append(result.model_copy(deep=True))
+        record_pushed_commit(run, step, result, self._now())
         for event in result.events:
             run.observations.append(Observation(id=event.id, event=event.model_copy(deep=True)))
         run.observations.append(
@@ -645,13 +646,7 @@ class Orchestrator:
             run.state = apply(self._graph, run.state, Trigger.CANCEL)
             return
         if result.status != "SUCCESS" or result.errors:
-            if self._retry(run, step, result):
-                return
-            if result.errors:
-                run.errors.extend(error.model_copy(deep=True) for error in result.errors)
-                run.state = apply(self._graph, run.state, Trigger.FAIL)
-            else:
-                self._fail(run, "AGENT_EXECUTION_FAILED", "Agent did not succeed", "AGENT")
+            apply_non_success(self, run, step, result)
             return
         if step.timeout is not None and result.metrics.duration_seconds > step.timeout:
             self._fail(run, "WORKFLOW_STEP_TIMEOUT", "Step exceeded configured timeout", "WORKFLOW")
@@ -1076,6 +1071,7 @@ class Orchestrator:
             settings=self._settings(),
             started_at=now,
             updated_at=now,
+            branch_name=branch_for_run(source.task_id, new_run_id),
             task_order=list(source.task_order),
             item_index=source.item_index,
             item_results=deepcopy(source.item_results),
@@ -1083,8 +1079,7 @@ class Orchestrator:
             observations=deepcopy(source.observations),
             recovery_notes=[
                 *source.recovery_notes,
-                f"Resumed from failed run {source.id}: "
-                f"re-running the step that failed at stage {stage}",
+                f"Resumed from failed run {source.id}: re-running the step at {stage}",
                 *(
                     ["Fix budget reset by operator resume: FIX_STEP counter back to 0"]
                     if fix_budget_reset

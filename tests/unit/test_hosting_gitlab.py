@@ -175,3 +175,134 @@ def test_change_request_state_mapping_and_pipeline_mapping():
     )
     running = _provider(transport3).pipeline_status(branch="asf/task-1")
     assert running is not None and running.status == "RUNNING"
+
+
+def test_gitlab_verify_access_ok_runs_dry_run(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        f"/projects/{PROJECT}",
+        {"id": 1, "permissions": {"project_access": {"access_level": 30}}},
+    )
+    dry_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        "asf.integrations.hosting.gitlab.is_git_repository",
+        lambda _p: True,
+    )
+    monkeypatch.setattr(
+        "asf.integrations.hosting.gitlab.dry_run_push",
+        lambda **kw: dry_calls.append(kw),
+    )
+    _provider(transport).verify_access(local_repo=tmp_path)
+    assert len(dry_calls) == 1
+    assert dry_calls[0]["branch"] == "asf/preflight-access-check"
+    assert dry_calls[0]["remote_url"] == "https://gitlab.example.com/group/sub/proj.git"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_gitlab_verify_access_http_errors_scrub_token(status: int) -> None:
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        f"/projects/{PROJECT}",
+        {"message": "denied secret-token"},
+        status=status,
+    )
+    with pytest.raises(HostingError) as caught:
+        _provider(transport).verify_access()
+    assert caught.value.retryable is False
+    assert "secret-token" not in str(caught.value)
+
+
+def test_gitlab_verify_access_insufficient_role_raises() -> None:
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        f"/projects/{PROJECT}",
+        {"id": 1, "permissions": {"project_access": {"access_level": 20}}},
+    )
+    with pytest.raises(HostingError) as caught:
+        _provider(transport).verify_access()
+    assert caught.value.retryable is False
+
+
+def test_gitlab_remote_branch_head_returns_sha() -> None:
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "/repository/branches/asf%2Ftask-1",
+        {"commit": {"id": "abc123"}},
+    )
+    assert _provider(transport).remote_branch_head(branch="asf/task-1") == "abc123"
+
+
+def test_gitlab_remote_branch_head_404_returns_none() -> None:
+    transport = FakeTransport()
+    transport.add("GET", "/repository/branches/asf%2Fmissing", {"message": "404"}, status=404)
+    assert _provider(transport).remote_branch_head(branch="asf/missing") is None
+
+
+def test_gitlab_remote_branch_head_other_error_raises() -> None:
+    transport = FakeTransport()
+    transport.add("GET", "/repository/branches/asf%2Ferr", {"message": "err"}, status=500)
+    with pytest.raises(HostingError):
+        _provider(transport).remote_branch_head(branch="asf/err")
+
+
+def test_gitlab_pipeline_status_matches_commit_sha() -> None:
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "/pipelines",
+        [{"id": 99, "sha": "deadbeef", "status": "success", "web_url": "https://ci/99"}],
+    )
+    hit = _provider(transport).pipeline_status(branch="asf/task-1", commit_sha="deadbeef")
+    assert hit is not None and hit.id == "99" and hit.status == "PASS"
+    assert "sha=deadbeef" in transport.calls[0]["url"]
+    assert "ref=" not in transport.calls[0]["url"]
+
+
+def test_gitlab_pipeline_status_mismatch_sha_returns_none() -> None:
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "/pipelines",
+        [{"id": 100, "sha": "other", "status": "success", "web_url": "https://ci/100"}],
+    )
+    assert _provider(transport).pipeline_status(branch="asf/task-1", commit_sha="deadbeef") is None
+
+
+def test_gitlab_pipeline_status_without_commit_sha_uses_branch() -> None:
+    transport = FakeTransport()
+    transport.add(
+        "GET",
+        "/pipelines",
+        [{"id": 77, "sha": "any", "status": "running", "web_url": "https://ci/77"}],
+    )
+    hit = _provider(transport).pipeline_status(branch="asf/task-1", commit_sha=None)
+    assert hit is not None and hit.id == "77" and hit.status == "RUNNING"
+    assert "ref=asf%2Ftask-1" in transport.calls[0]["url"]
+
+
+def test_gitlab_remote_branch_head_quotes_slashes_and_special_chars() -> None:
+    transport = FakeTransport()
+    transport.add("GET", "/repository/branches/asf%2Fx%231", {"commit": {"id": "sha-gl"}})
+    assert _provider(transport).remote_branch_head(branch="asf/x#1") == "sha-gl"
+    assert transport.calls[0]["url"].endswith("/repository/branches/asf%2Fx%231")
+
+
+@pytest.mark.parametrize(("status", "expected_retryable"), [(503, True), (429, True), (403, False)])
+def test_gitlab_verify_access_preserves_retryable(
+    status: int,
+    expected_retryable: bool,
+) -> None:
+    transport = FakeTransport()
+    transport.add("GET", f"/projects/{PROJECT}", {"message": "secret-token"}, status=status)
+    with pytest.raises(HostingError) as caught:
+        _provider(transport).verify_access()
+    assert caught.value.status == status
+    assert caught.value.retryable is expected_retryable
+    assert "secret-token" not in str(caught.value)

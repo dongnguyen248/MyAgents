@@ -44,3 +44,7 @@ test('ProjectForm spreads the shared attributes on the URL and token inputs', ()
   assert.equal(passwordInputs.length, 1);
   assert.doesNotMatch(source, /autoComplete="off"\s*\n\s*\/>/);
 });
+
+test('ProjectForm defaults workspaceMode to auto when initial profile omits it', () => {
+  assert.match(source, /initial\?\.repository\.workspaceMode \?\? 'auto'/);
+});

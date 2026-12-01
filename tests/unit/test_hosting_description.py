@@ -250,3 +250,14 @@ def test_skips_of_falls_back_to_a_legacy_single_decision() -> None:
     replaced = {"testDecision": {"action": "replace", "operator": "dong"}}
     assert recorded_skips(replaced) == ()
     assert recorded_skips({}) == ()
+
+
+def test_excluded_files_disclosed_in_description_and_valid() -> None:
+    info = replace(_info(), excluded_files=("debug.log", "build/out.bin"))
+    changes = ChangeSet.model_validate(
+        {"changes": [{"path": "a.py", "operation": "create", "content": "x = 1\n"}]}
+    )
+    text = render_description(change_request_description(info, changes))
+    assert validate_description(text) == []
+    assert "debug.log" in text
+    assert "build/out.bin" in text

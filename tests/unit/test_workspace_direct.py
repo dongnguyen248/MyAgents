@@ -370,14 +370,14 @@ def _payload(**repository: object) -> dict:
     }
 
 
-def test_create_project_defaults_to_direct_mode():
+def test_create_project_defaults_to_auto_mode():
     service = _service()
     try:
         view = service.create_project(_payload(path="/srv/ws"))
-        assert view["workspaceMode"] == "direct"
+        assert view["workspaceMode"] == "auto"
         assert view["keepChangesOnFailure"] is False
         stored = service._project_profiles["ws-proj"]
-        assert stored["repository"]["workspaceMode"] == "direct"
+        assert stored["repository"]["workspaceMode"] == "auto"
     finally:
         service.shutdown()
 

@@ -218,6 +218,27 @@ def build_map_tool_ports(workspace: Any) -> tuple[RepositoryPort, SandboxPort]:
     return repository, sandbox
 
 
+def _with_worktree_metadata(
+    actions: dict[str, ActionHandler],
+    workspace: Any,
+) -> dict[str, ActionHandler]:
+    worktrees = workspace.worktree_manager() if hasattr(workspace, "worktree_manager") else None
+    if worktrees is None or "run-pipeline" not in actions:
+        return actions
+    orig = actions["run-pipeline"]
+
+    def _wrapped(request: Any) -> Any:
+        run_id = request.metadata.get("runId")
+        if isinstance(run_id, str) and worktrees.has_worktree(request.project_id, run_id):
+            wt_path = str(worktrees.worktree_path(request.project_id, run_id))
+            request = request.model_copy(
+                update={"metadata": {**request.metadata, "worktreePath": wt_path}}
+            )
+        return orig(request)
+
+    return {**actions, "run-pipeline": _wrapped}
+
+
 def build_map_hosting_actions(
     profiles: ProfileSource,
     clock: Callable[[], datetime],
@@ -229,6 +250,7 @@ def build_map_hosting_actions(
     actions = build_hosting_actions(
         profiles=profiles, clock=clock, tokens=tokens, transport=transport
     )
+    actions = _with_worktree_metadata(actions, workspace)
     if live_map_enabled():
         return wrap_actions_for_map(actions, clock)
     return actions

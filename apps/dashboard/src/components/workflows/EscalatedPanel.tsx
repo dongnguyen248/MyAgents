@@ -4,6 +4,7 @@ import { escalationReasonError } from '../../lib/approvalSettings';
 import {
   escalationButtonsFor,
   escalationSummaryFor,
+  isCiEscalation,
   isTestStop,
   providerMessageLine,
   type EscalationButtonId,
@@ -19,7 +20,7 @@ interface Props {
   cancelBusy: boolean;
 }
 
-type EscalationAction = 'resume' | 'approve';
+type EscalationAction = 'resume' | 'approve' | 'recheck_ci';
 
 interface ActParams {
   action: EscalationAction;
@@ -40,11 +41,11 @@ async function runEscalationAction(params: ActParams): Promise<void> {
   params.setError(undefined);
   params.setBusy(params.action);
   try {
-    if (params.action === 'resume') {
+    if (params.action === 'resume' || params.action === 'recheck_ci') {
       await resumeEscalation(
         params.workflowId,
         params.reason.trim(),
-        params.guidance.trim() || undefined,
+        params.action === 'resume' ? params.guidance.trim() || undefined : undefined,
       );
     } else {
       await approveEscalation(params.workflowId, params.reason.trim());
@@ -129,6 +130,16 @@ function EscalationButtons({ buttons, busy, cancelBusy, onAct, onCancel }: Butto
           {busy === 'approve' ? 'Approving…' : 'Approve anyway'}
         </button>
       ) : null}
+      {buttons.includes('recheck_ci') ? (
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => onAct('recheck_ci')}
+          disabled={disabled}
+        >
+          {busy === 'recheck_ci' ? 'Re-checking CI…' : 'Re-check CI'}
+        </button>
+      ) : null}
       {buttons.includes('cancel') ? (
         <button type="button" className="btn" onClick={onCancel} disabled={disabled}>
           {cancelBusy ? 'Cancelling…' : 'Cancel run'}
@@ -172,7 +183,7 @@ function EscalationBody({ workflow, form, cancelBusy, onAct, onCancel }: BodyPro
       <EscalationFields
         reason={form.reason}
         guidance={form.guidance}
-        showGuidance={buttons.includes('resume')}
+        showGuidance={!isCiEscalation(workflow) && buttons.includes('resume')}
         onReason={form.setReason}
         onGuidance={form.setGuidance}
       />

@@ -23,7 +23,7 @@ from asf.api.service import (
     _TERMINAL_STAGES,
     logger,
 )
-from asf.api.service.queue import QueueMixin
+from asf.api.service.queue import QueueMixin, run_claimed_manual
 from asf.api.service.review_state import is_human_wait
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
@@ -413,8 +413,7 @@ class DriverMixin(QueueMixin):
 
     def drive_run(self, run_id: str) -> dict[str, Any] | None:
         """Auto-advance a run to its next stopping point; returns its view."""
-        self._wait_for_drive(run_id)
-        self._drive(run_id)
+        run_claimed_manual(self, run_id, lambda: self._drive(run_id))
         return self.get_workflow(run_id)
 
     def drive_active_runs(self) -> None:

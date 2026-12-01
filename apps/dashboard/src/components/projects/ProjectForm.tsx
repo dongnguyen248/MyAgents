@@ -58,7 +58,7 @@ function useRepositoryLink(initial: ProjectProfileInput | undefined) {
 
 function useWorkspaceState(initial: ProjectProfileInput | undefined) {
   const [workspacePath, setWorkspacePath] = useState(initial?.repository.path ?? '');
-  const [workspaceMode, setWorkspaceMode] = useState(initial?.repository.workspaceMode ?? 'direct');
+  const [workspaceMode, setWorkspaceMode] = useState(initial?.repository.workspaceMode ?? 'auto');
   const [keepChanges, setKeepChanges] = useState(initial?.repository.keepChangesOnFailure ?? false);
   return { workspacePath, setWorkspacePath, workspaceMode, setWorkspaceMode, keepChanges, setKeepChanges };
 }

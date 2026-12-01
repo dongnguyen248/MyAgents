@@ -17,9 +17,73 @@ per-project token wins; the profile's environment variable
 
 from __future__ import annotations
 
+import ctypes
 import json
+import os
+import sys
 import threading
 from pathlib import Path
+
+_SE_FILE_OBJECT = 1
+_DACL_SECURITY_INFORMATION = 0x00000004
+_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+_SDDL_REVISION_1 = 1
+_OWNER_ONLY_SDDL = "D:P(A;;FA;;;OW)"
+_POSIX_OWNER_RW = 0o600
+
+
+def _apply_dacl(advapi32: object, path: Path, sd_ptr: ctypes.c_void_p) -> bool:
+    dacl_ptr = ctypes.c_void_p()
+    present = ctypes.c_int()
+    defaulted = ctypes.c_int()
+    if not advapi32.GetSecurityDescriptorDacl(  # type: ignore[attr-defined]
+        sd_ptr, ctypes.byref(present), ctypes.byref(dacl_ptr), ctypes.byref(defaulted)
+    ):
+        return False
+    flags = _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION
+    status = advapi32.SetNamedSecurityInfoW(  # type: ignore[attr-defined]
+        str(path), _SE_FILE_OBJECT, flags, None, None, dacl_ptr, None
+    )
+    return bool(status == 0)
+
+
+def _harden_windows_acl(path: Path) -> bool:
+    if sys.platform != "win32":
+        return False
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    advapi32 = windll.advapi32
+    sd_ptr = ctypes.c_void_p()
+    ok = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        _OWNER_ONLY_SDDL, _SDDL_REVISION_1, ctypes.byref(sd_ptr), None
+    )
+    if not ok:
+        return False
+    try:
+        return _apply_dacl(advapi32, path, sd_ptr)
+    finally:
+        windll.kernel32.LocalFree(sd_ptr)
+
+
+def _harden_permissions(path: Path) -> bool:
+    """Restrict token file access to the current user."""
+    if os.name == "posix":
+        os.chmod(path, _POSIX_OWNER_RW)
+        return True
+    if sys.platform == "win32":
+        return _harden_windows_acl(path)
+    return False
+
+
+def _write_private_text(path: Path, content: str) -> None:
+    if os.name == "posix":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(path, flags, _POSIX_OWNER_RW)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        return
+    path.write_text(content, encoding="utf-8")
 
 
 class HostingTokens:
@@ -29,6 +93,7 @@ class HostingTokens:
         self._path = path
         self._lock = threading.Lock()
         self._tokens: dict[str, str] = {}
+        self._owner_only_acl = False
         if path is not None and path.is_file():
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
@@ -40,6 +105,11 @@ class HostingTokens:
                     for project_id, token in stored.items()
                     if isinstance(token, str) and token
                 }
+            self._owner_only_acl = _harden_permissions(path)
+
+    @property
+    def applies_owner_only_acl(self) -> bool:
+        return self._owner_only_acl
 
     def get(self, project_id: str) -> str | None:
         with self._lock:
@@ -69,7 +139,8 @@ class HostingTokens:
         if self._path is None:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(
+        _write_private_text(
+            self._path,
             json.dumps(self._tokens, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
+        self._owner_only_acl = _harden_permissions(self._path)
