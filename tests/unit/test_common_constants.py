@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import re
+from pathlib import Path
 
 import pytest
 
@@ -41,3 +43,16 @@ def test_env_overrides_for_limits_and_max_tokens(monkeypatch: pytest.MonkeyPatch
         monkeypatch.delenv("ASF_DEFAULT_MAX_TOKENS", raising=False)
         importlib.reload(limits)
         importlib.reload(llm)
+
+
+def test_centralized_constants_not_rehardcoded_in_src() -> None:
+    forbidden = re.compile(
+        r"^(?:MAX_PLAN_CHARS|MAX_TASK_CHARS|MAX_CODE_REPLY_CHARS|DEFAULT_MAX_TOKENS)\s*(?::\s*\w+\s*)?=\s*\d+",
+        re.MULTILINE,
+    )
+    src_root = Path(__file__).resolve().parents[2] / "src" / "asf"
+    for path in src_root.rglob("*.py"):
+        if "common" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert not forbidden.search(text), f"Hardcoded constant found in {path}"

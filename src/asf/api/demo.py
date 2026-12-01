@@ -68,6 +68,7 @@ from asf.api.service.map_publisher import (
 )
 from asf.approval.mode import DEFAULT_MAX_REVIEW_ROUNDS
 from asf.approval.models import ApprovalPolicy
+from asf.common.constants.paths import HOSTING_TOKENS_FILENAME, MODEL_SETTINGS_FILENAME
 from asf.configuration.loader import load_platform_config, load_projects
 from asf.configuration.platform import PlatformConfig
 from asf.configuration.project import (
@@ -731,14 +732,14 @@ def build_demo(
     # a provider/key configured in the dashboard survives restarts.
     settings_override = os.environ.get("ASF_MODEL_SETTINGS_FILE")
     settings_path = (
-        Path(settings_override) if settings_override else data_dir / "model-settings.json"
+        Path(settings_override) if settings_override else data_dir / MODEL_SETTINGS_FILENAME
     )
     model_settings = ModelSettings(settings_path)
     # Per-project hosting tokens entered in the dashboard, kept beside
     # the run DB like the model settings — never in the project YAML.
     tokens_override = os.environ.get("ASF_HOSTING_TOKENS_FILE")
     hosting_tokens = HostingTokens(
-        Path(tokens_override) if tokens_override else data_dir / "hosting-tokens.json",
+        Path(tokens_override) if tokens_override else data_dir / HOSTING_TOKENS_FILENAME,
     )
     runtime = AgentRuntime(
         models=ConcurrencyLimitedGateway(

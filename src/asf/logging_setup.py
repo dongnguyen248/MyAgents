@@ -40,10 +40,11 @@ from pathlib import Path
 import asf
 from asf.agents._shared.log_context import log_context_values
 from asf.agents._shared.security import redact_text
+from asf.common.constants.paths import LOG_FILENAME
 
 __all__ = ["configure_logging"]
 
-LOG_FILE_NAME = "asf.log"
+LOG_FILE_NAME = LOG_FILENAME
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_BACKUPS = 10
 _FORMAT = (

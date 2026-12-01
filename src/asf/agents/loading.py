@@ -13,6 +13,11 @@ from asf.agents.plan.prompts import PlanPrompts, PlanTemplate
 from asf.agents.review.prompts import ReviewPrompts
 from asf.agents.spec.prompts import SpecPrompts, SpecTemplate
 from asf.agents.task.prompts import TaskPrompts, TaskTemplate
+from asf.common.constants.paths import (
+    PLAN_ARTIFACT_FILENAME,
+    SPEC_ARTIFACT_FILENAME,
+    TASK_ARTIFACT_FILENAME,
+)
 from asf.configuration.errors import ConfigError
 
 __all__ = [
@@ -148,7 +153,7 @@ def load_spec_prompts() -> SpecPrompts:
 
 
 def load_spec_template(templates_dir: Path) -> SpecTemplate:
-    return _load_template(templates_dir, "spec", "SPEC.md", SpecTemplate.from_text)
+    return _load_template(templates_dir, "spec", SPEC_ARTIFACT_FILENAME, SpecTemplate.from_text)
 
 
 def load_plan_prompts() -> PlanPrompts:
@@ -156,7 +161,7 @@ def load_plan_prompts() -> PlanPrompts:
 
 
 def load_plan_template(templates_dir: Path) -> PlanTemplate:
-    return _load_template(templates_dir, "plan", "PLAN.md", PlanTemplate.from_text)
+    return _load_template(templates_dir, "plan", PLAN_ARTIFACT_FILENAME, PlanTemplate.from_text)
 
 
 def load_task_prompts() -> TaskPrompts:
@@ -164,7 +169,7 @@ def load_task_prompts() -> TaskPrompts:
 
 
 def load_task_template(templates_dir: Path) -> TaskTemplate:
-    return _load_template(templates_dir, "task", "TASK.md", TaskTemplate.from_text)
+    return _load_template(templates_dir, "task", TASK_ARTIFACT_FILENAME, TaskTemplate.from_text)
 
 
 def load_implement_prompts() -> ImplementPrompts:

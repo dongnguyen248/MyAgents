@@ -32,6 +32,7 @@ from typing import Any
 from asf.api.model_catalogue import MAX_MODELS
 from asf.api.model_ids import checked_model_id
 from asf.api.providers import PROVIDERS
+from asf.common.constants.paths import LLM_PROFILES_FILENAME
 from asf.integrations.conversational_prompt import (
     check_tool_calling_prompt_style,
     validated_prompt_style,
@@ -159,7 +160,7 @@ class LlmProfiles:
     def at(cls, data_dir: Path) -> LlmProfiles:
         """The store beside the model settings, honouring the env override."""
         override = os.environ.get("ASF_LLM_PROFILES_FILE")
-        return cls(Path(override) if override else data_dir / "llm-profiles.json")
+        return cls(Path(override) if override else data_dir / LLM_PROFILES_FILENAME)
 
     def __init__(self, path: Path | None = None) -> None:
         self._path = path
