@@ -13,7 +13,7 @@ T0 = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 SHA1 = "a" * 40
 
 
-def test_branch_name_ignores_caller_context_and_resets_on_resume_fork() -> None:
+def test_branch_name_ignores_caller_context_and_reuses_on_resume() -> None:
     engine = build_engine()
     run = engine.start(
         task_id="Task #9",
@@ -27,8 +27,7 @@ def test_branch_name_ignores_caller_context_and_resets_on_resume_fork() -> None:
     engine.fail_run(run.id, reason="fail for resume test")
     forked = engine.resume_failed(run.id)
     assert forked.id != run.id
-    assert forked.branch_name is not None
-    assert forked.branch_name != run.branch_name
+    assert forked.branch_name == run.branch_name
     assert forked.pushed_commits == []
     assert forked.last_pushed_commit_sha is None
 

@@ -16,12 +16,18 @@ again (see ``asf.orchestrator.test_ops``).
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from asf.agents._shared.security import redact_text
 from asf.agents.test.agent import PYTEST_NO_TESTS_EXIT_CODE
+from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.fix_diagnostics import (
+    classify_test_env_failure,
+    is_unchanged_test_failure,
+)
 from asf.orchestrator.test_ops import apply_skip_decision, run_scoped_skip
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
@@ -29,6 +35,8 @@ from asf.workflow.definition import WorkflowStepDef
 
 if TYPE_CHECKING:
     from asf.orchestrator.engine import Orchestrator
+
+logger = logging.getLogger(__name__)
 
 _ALLOWED_VERDICTS = {
     "review": ("APPROVE", "CHANGES_REQUESTED"),
@@ -65,11 +73,35 @@ def _route_verdict(
     if verdict == "NO_TESTS":
         _handle_no_tests(engine, run, result)
     elif verdict != _EXPECTED_VERDICTS[step.agent_type or ""]:
-        engine._request_fix(run)
+        if step.agent_type == "test":
+            _route_test_failure(engine, run)
+        else:
+            engine._request_fix(run)
     elif step.agent_type == "test" and engine._next_item(run):
         return
     else:
         run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+
+
+def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
+    report = run.artifacts.get("TEST_REPORT")
+    is_env, env_msg = classify_test_env_failure(report, run.artifacts.get("CODE"))
+    if is_env:
+        run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+        engine._event(
+            run,
+            "WORKFLOW_ESCALATED",
+            env_msg,
+            metadata={"reason": BlockedReason.ENV_FAILURE.value},
+        )
+        return
+    if is_unchanged_test_failure(run, report):
+        note = (
+            "Warning: test failure signature did not change after fix; continuing within max_fixes"
+        )
+        logger.warning("Run %s: %s", run.id, note)
+        run.recovery_notes.append(note)
+    engine._request_fix(run)
 
 
 def _handle_no_tests(engine: Orchestrator, run: WorkflowExecution, result: AgentResult) -> None:

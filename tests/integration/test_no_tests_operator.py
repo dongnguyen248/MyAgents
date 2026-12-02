@@ -171,9 +171,11 @@ def test_resume_at_code_fix_escalated_resets_the_fix_budget(tmp_path):
     """The established semantics, pinned: a fresh budget on resume."""
     engine, run, store, _gateways, _repo, _sandbox = harness(
         tmp_path,
-        review_replies=[review()] * 4,
-        exits=[1, 1, 1, 1],
-        fix_replies=[change(), change(), change()],
+        review_replies=[review("CHANGES_REQUESTED")] * 4,
+        exits=[0],
+        fix_replies=[
+            change("calculator.py", f"def add(a, b): return a + b + {i}") for i in range(1, 4)
+        ],
     )
     run = _drive(engine, run)
     assert run.state.stage == "CODE_FIX_ESCALATED"

@@ -84,6 +84,46 @@ def _require_test_escalation(run: WorkflowExecution, action: str) -> None:
         )
 
 
+def _latest_escalation_reason(run: WorkflowExecution) -> str | None:
+    for obs in reversed(run.observations):
+        event = obs.event
+        if event is not None and event.event_type == "WORKFLOW_ESCALATED":
+            raw = event.metadata.get("reason")
+            return raw if isinstance(raw, str) else None
+    return None
+
+
+def _latest_test_verdict(run: WorkflowExecution) -> str | None:
+    report = run.artifacts.get("TEST_REPORT")
+    if report is None:
+        for candidate in reversed(list(run.artifact_history.values())):
+            if candidate.type == "TEST_REPORT":
+                report = candidate
+                break
+    if report is None or not isinstance(report.content, dict):
+        return None
+    inner = report.content.get("report")
+    if isinstance(inner, dict):
+        verdict = inner.get("verdict")
+        if isinstance(verdict, str):
+            return verdict
+    return None
+
+
+def _require_no_tests_escalation(run: WorkflowExecution) -> None:
+    _require_test_escalation(run, "skipped")
+    if _latest_escalation_reason(run) != "NO_TESTS":
+        raise ValueError(
+            "Only a verified NO_TESTS stop can be skipped; "
+            "missing or non-NO_TESTS escalation reason"
+        )
+    verdict = _latest_test_verdict(run)
+    if verdict != "NO_TESTS":
+        raise ValueError(
+            f"Cannot skip tests without a verified NO_TESTS TEST_REPORT (got verdict={verdict!r})"
+        )
+
+
 def record_decision(
     engine: Orchestrator, run: WorkflowExecution, decision: dict[str, Any]
 ) -> dict[str, Any]:
@@ -177,7 +217,7 @@ def skip_tests(engine: Orchestrator, request: SkipRequest) -> WorkflowExecution:
     if request.scope not in ("item", "run"):
         raise ValueError("scope must be 'item' or 'run'")
     with engine._edit(request.run_id) as run:
-        _require_test_escalation(run, "skipped")
+        _require_no_tests_escalation(run)
         if request.scope == "run":
             run.context[RUN_SCOPED_SKIP_KEY] = {
                 "reason": cleaned,

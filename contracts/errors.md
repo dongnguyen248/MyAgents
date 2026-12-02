@@ -14,6 +14,8 @@ Below is the standard catalog of built-in platform error codes. Each code maps t
 | WORKFLOW_INVALID_TRANSITION | WORKFLOW | false | state transition not allowed |
 | WORKFLOW_STEP_TIMEOUT | WORKFLOW | true | step exceeded its timeout |
 | RUN_BUDGET_EXCEEDED | WORKFLOW | false | run's accumulated model usage exceeded the configured RunBudget; stopped before the next dispatch |
+| FIX_NO_PROGRESS | WORKFLOW | false | fix step repeated an identical CODE changeset or A->B->A cycle without progress |
+| ENV_FAILURE | WORKFLOW | false | test command failed due to environment or baseline issue rather than a code defect |
 | APPROVAL_EXPIRED | APPROVAL | false | decision arrived after expiresAt |
 | APPROVAL_ALREADY_DECIDED | APPROVAL | false | a decision already exists, or the reviewer already approved |
 | APPROVAL_NOT_AUTHORIZED | APPROVAL | false | reviewer is not allowed to decide this approval |
