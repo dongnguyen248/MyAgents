@@ -38,6 +38,7 @@ from asf.agents._shared.request_checks import (
 from asf.agents._shared.routing import tier_metadata
 from asf.agents._shared.traceability import ArtifactKind, MetadataSpec, build_metadata
 from asf.agents.base import AgentRuntime, BaseAgent, Issue
+from asf.agents.fix.compose import resolve_base_provenance
 from asf.agents.implement.prompts import (
     CodeMarkdownContext,
     ImplementPromptContext,
@@ -112,6 +113,8 @@ class _ImplementRun:
     ref: str
     expected_files: list[str]
     existing_files: dict[str, str]
+    base_commit_sha: str | None = None
+    base_snapshot_fingerprint: str | None = None
 
 
 def _check_input_keys(request: AgentRequest) -> list[Issue]:
@@ -280,6 +283,8 @@ class ImplementAgent(BaseAgent):
         expected_files = task_item.get("expectedFiles", [])
         _validate_expected_files(task_item_id, expected_files)
         ref = request.input["ref"]
+        provenance = resolve_base_provenance(self._repository, ref)
+        base_sha, snap_fp = provenance if provenance is not None else (None, None)
         existing_files = self._read_existing_files(expected_files, ref)
         return _ImplementRun(
             request=request,
@@ -290,6 +295,8 @@ class ImplementAgent(BaseAgent):
             ref=ref,
             expected_files=expected_files,
             existing_files=existing_files,
+            base_commit_sha=base_sha,
+            base_snapshot_fingerprint=snap_fp,
         )
 
     def _read_existing_files(self, expected_files: list[str], ref: str) -> dict[str, str]:
@@ -470,4 +477,7 @@ class ImplementAgent(BaseAgent):
         metadata["taskArtifactId"] = run.task_art.id
         metadata["taskVersion"] = run.task_art.version
         metadata["baseRef"] = run.ref
+        if run.base_commit_sha is not None and run.base_snapshot_fingerprint is not None:
+            metadata["baseCommitSha"] = run.base_commit_sha
+            metadata["baseSnapshotFingerprint"] = run.base_snapshot_fingerprint
         return metadata

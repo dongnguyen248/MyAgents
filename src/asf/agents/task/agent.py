@@ -8,10 +8,8 @@ from typing import Any
 
 from asf.agents._shared.harness import HarnessComponents, fingerprint
 from asf.agents._shared.map_emit import TASK_STRUCTURE_REJECTED_LABEL, emit_output_rejected
-from asf.agents._shared.model_call import call_model
 from asf.agents._shared.model_errors import invalid_response
 from asf.agents._shared.paths import CONTROL_CHAR_BOUND
-from asf.agents._shared.reply_text import unwrap_code_fence
 from asf.agents._shared.repomap import TreeListing
 from asf.agents._shared.request_checks import (
     artifacts_of,
@@ -34,12 +32,18 @@ from asf.agents.plan.milestones import (
     parse_milestones,
 )
 from asf.agents.task.items import TaskContent, TaskItem
-from asf.agents.task.parse import parse_tasks
 from asf.agents.task.prompts import (
     TaskPromptContext,
     TaskPrompts,
     TaskTemplate,
     build_task_messages,
+    format_milestone_dependency_rules,
+)
+from asf.agents.task.repair import (
+    TaskCallConfig,
+    TaskGenerationResult,
+    parse_and_validate_task_reply,
+    run_task_generation,
 )
 from asf.agents.task.repo_listing import (
     expected_file_warnings,
@@ -53,7 +57,6 @@ from asf.contracts.models import (
     Artifact,
     ModelMessage,
     ModelRequest,
-    ModelResponse,
 )
 from asf.tools.ports import RepositoryPort
 
@@ -145,6 +148,7 @@ class TaskSettings:
     model: str | None = None
     parameters: Mapping[str, Any] | None = None
     harness: HarnessComponents | None = None
+    repair_attempts: int = 0
 
 
 def _check_input_keys(request: AgentRequest) -> list[Issue]:
@@ -386,8 +390,12 @@ class TaskAgent(BaseAgent):
             version="1.0.0",
             status="IDLE",
             capabilities=["write-task", "revise-task"],
-            configuration={},
+            configuration={"repairAttempts": max(0, settings.repair_attempts)},
         )
+
+    @property
+    def _repair_attempts(self) -> int:
+        return int(self._metadata.configuration.get("repairAttempts", 0))
 
     @property
     def metadata(self) -> AgentMetadata:
@@ -426,9 +434,21 @@ class TaskAgent(BaseAgent):
         run = _task_run(request)
         listing = repository_listing(self._repository)
         messages = self._build_messages(run, listing)
-        response = call_model(self._runtime.models, self._model_request(request, messages))
-        tasks = self._checked_tasks(run.request, response, run.plan)
-        return self._assemble(run, tasks, response, listing)
+        config = TaskCallConfig(
+            gateway=self._runtime.models,
+            request=self._model_request(request, messages),
+            parse_and_validate=lambda resp: parse_and_validate_task_reply(
+                run.request, resp, lambda tasks: _validate_task_list(tasks, run.plan)
+            ),
+            repair_attempts=self._repair_attempts,
+            milestone_rules=format_milestone_dependency_rules(run.plan_art.to_contract()),
+        )
+        try:
+            gen = run_task_generation(config)
+        except AgentExecutionError:
+            emit_output_rejected(request, TASK_STRUCTURE_REJECTED_LABEL)
+            raise
+        return self._assemble(run, gen, listing)
 
     def _build_messages(self, run: _TaskRun, listing: TreeListing | None) -> list[ModelMessage]:
         request = run.request
@@ -459,58 +479,29 @@ class TaskAgent(BaseAgent):
             },
         )
 
-    def _checked_tasks(
-        self, request: AgentRequest, response: ModelResponse, plan: _PlanContext
-    ) -> list[TaskItem]:
-        reply = unwrap_code_fence(response.content.strip())
-        evidence = evidence_for(response)
-        if len(reply) > MAX_TASK_REPLY_CHARS:
-            raise invalid_response(
-                f"Raw LLM reply exceeds {MAX_TASK_REPLY_CHARS} characters",
-                details=diagnostic_details(
-                    evidence, {"charCount": len(reply), "limit": MAX_TASK_REPLY_CHARS}
-                ),
-            )
-        if not reply:
-            raise invalid_response(
-                "Model returned an empty response", details=diagnostic_details(evidence)
-            )
-        try:
-            tasks = parse_tasks(reply, response, request)
-        except AgentExecutionError:
-            emit_output_rejected(request, TASK_STRUCTURE_REJECTED_LABEL)
-            raise
-        issues = _validate_task_list(tasks, plan)
-        if issues:
-            emit_output_rejected(request, TASK_STRUCTURE_REJECTED_LABEL)
-            details = diagnostic_details(evidence, {"taskIssues": issues})
-            raise invalid_response("Model response has invalid task structure", details=details)
-        return tasks
-
     def _assemble(
         self,
         run: _TaskRun,
-        tasks: list[TaskItem],
-        response: ModelResponse,
+        gen: TaskGenerationResult,
         listing: TreeListing | None,
     ) -> tuple[dict[str, Any], list[Artifact]]:
         previous = run.previous
         version = str(int(previous.version) + 1) if previous is not None else "1"
         rendered = render_task_markdown(
-            tasks, run.plan.milestones, run.spec_art.id, run.spec_art.version
+            gen.tasks, run.plan.milestones, run.spec_art.id, run.spec_art.version
         )
         if len(rendered) > MAX_TASK_TEXT_CHARS:
             raise invalid_response(
                 f"Rendered task output exceeds {MAX_TASK_TEXT_CHARS} characters",
                 details=diagnostic_details(
-                    evidence_for(response),
+                    evidence_for(gen.response),
                     {"charCount": len(rendered), "limit": MAX_TASK_TEXT_CHARS},
                 ),
             )
-        warnings = expected_file_warnings(tasks, listing)
+        warnings = expected_file_warnings(gen.tasks, listing)
         log_expected_file_warnings(warnings)
-        metadata = self._artifact_metadata(run, response, warnings)
-        artifact = self._task_artifact(tasks, rendered, version, metadata)
+        metadata = self._artifact_metadata(run, gen, warnings)
+        artifact = self._task_artifact(gen.tasks, rendered, version, metadata)
         summary = "Task breakdown revised" if previous is not None else "Task breakdown created"
         output = {"summary": summary, "artifactId": artifact.id, "version": version}
         return output, [artifact]
@@ -544,22 +535,24 @@ class TaskAgent(BaseAgent):
     def _artifact_metadata(
         self,
         run: _TaskRun,
-        response: ModelResponse,
+        gen: TaskGenerationResult,
         warnings: list[dict[str, str]],
     ) -> dict[str, Any]:
         metadata: dict[str, Any] = {
             "template": "task",
             "harnessFingerprint": self._harness_fingerprint(),
-            "model": response.model,
+            "model": gen.response.model,
             "usage": {
-                "promptTokens": response.usage.prompt_tokens,
-                "completionTokens": response.usage.completion_tokens,
+                "promptTokens": gen.total_usage.prompt_tokens,
+                "completionTokens": gen.total_usage.completion_tokens,
             },
             "specArtifactId": run.spec_art.id,
             "specVersion": run.spec_art.version,
             "planArtifactId": run.plan_art.id,
             "planVersion": run.plan_art.version,
         }
+        if gen.repairs > 0:
+            metadata["repairsAttempted"] = gen.repairs
         if run.previous is not None:
             metadata["revisionOf"] = run.previous.id
         language = run.request.input.get("language")

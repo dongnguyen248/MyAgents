@@ -54,6 +54,7 @@ from asf.api.agent_connections import (
     stored_connections,
 )
 from asf.api.agent_connections import effective_settings as merge_connection
+from asf.api.agent_fallbacks import load_agent_fallbacks, route_model_request
 from asf.api.configured_gateway import DEFAULT_BASE_URLS, build_configured_gateway
 from asf.api.model_ids import checked_model_id, normalize_stored_model_id
 from asf.api.providers import MODEL_AGENTS, PROVIDERS, agent_key
@@ -128,6 +129,7 @@ class ModelSettings:
         self._data: dict[str, str] = dict(_DEFAULTS)
         self._agent_models: dict[str, str] = {}
         self._agent_connections: dict[str, Profile] = {}
+        self._agent_fallbacks: dict[str, tuple[str, ...]] = {}
         if path is not None and path.is_file():
             try:
                 stored = json.loads(path.read_text(encoding="utf-8"))
@@ -144,6 +146,7 @@ class ModelSettings:
                     self._data["model"],
                 )
                 self._agent_models, self._agent_connections = _load_overrides(stored)
+                self._agent_fallbacks = load_agent_fallbacks(stored.get("agentFallbacks"))
 
     @staticmethod
     def _clean_agent_models(raw: Any, *, strict: bool) -> dict[str, str]:
@@ -248,7 +251,7 @@ class ModelSettings:
 
     def public(self) -> dict[str, Any]:
         key = self._data["apiKey"]
-        return {
+        view: dict[str, Any] = {
             "provider": self._data["provider"],
             "model": self._data["model"],
             "baseUrl": self._data["baseUrl"],
@@ -257,6 +260,9 @@ class ModelSettings:
             "keyConfigured": bool(key),
             "keyHint": f"…{key[-4:]}" if len(key) >= 4 else "",
         }
+        if self._agent_fallbacks:
+            view["agentFallbacks"] = {k: list(v) for k, v in self._agent_fallbacks.items()}
+        return view
 
     # -- writes --------------------------------------------------------------
     def update(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -274,6 +280,8 @@ class ModelSettings:
                     raise ValueError(f"{field} must be a string")
                 data[field] = _clean_field_value(field, value)
         agent_models, agent_connections = self._clean_overrides(payload)
+        if "agentFallbacks" in payload:
+            self._agent_fallbacks = load_agent_fallbacks(payload["agentFallbacks"], strict=True)
         if payload.get("clearKey") is True:
             data["apiKey"] = ""
         api_key = payload.get("apiKey")
@@ -370,6 +378,8 @@ class ModelSettings:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         record: dict[str, Any] = dict(self._data)
         record["agentModels"] = dict(self._agent_models)
+        if self._agent_fallbacks:
+            record["agentFallbacks"] = {k: list(v) for k, v in self._agent_fallbacks.items()}
         record["agentConnections"] = stored_connections(self._agent_connections)
         self._path.write_text(
             json.dumps(record, indent=2),
@@ -486,21 +496,16 @@ class SettingsRoutingGateway:
         gateway = self._resolve(effective)
         if gateway is None:
             return self._fallback.complete(request)
-        model = self._settings.effective_model(
-            key,
-            request.metadata.get("modelTier"),
-        ).strip()
-        if model:
-            request = request.model_copy(update={"model": model})
+        model, outgoing = route_model_request(self._settings, request, key)
         try:
-            return gateway.complete(request)
+            return gateway.complete(outgoing)
         except ModelGatewayError as error:
-            self._log_failure(request, effective, model, error)
+            self._log_failure(outgoing, effective, model, error)
             if error.code == "LLM_MODEL_NOT_SUPPORTED":
                 raise _unsupported_model_error(
                     error,
                     self._settings,
-                    request,
+                    outgoing,
                     model,
                 ) from error
             raise

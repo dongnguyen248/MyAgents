@@ -23,6 +23,7 @@ from asf.agents._shared.prompt_context import (
 from asf.agents._shared.rules import detect_task_stack
 from asf.agents.plan.milestones import (
     MAX_MILESTONES,
+    MilestoneValidationError,
     milestone_ancestors,
     parse_milestones,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "TaskTemplate",
     "build_task_messages",
     "build_user_message",
+    "format_milestone_dependency_rules",
     "validate_task_output",
     "parse_milestones",
     "milestone_ancestors",
@@ -123,6 +125,40 @@ def validate_task_output(task_text: str) -> list[str]:
     return issues
 
 
+def format_milestone_dependency_rules(plan_artifact: Mapping[str, Any] | None) -> str:
+    """Format allowed ancestor milestones per PLAN milestone for prompt & repair guidance."""
+    try:
+        milestones = parse_milestones(_artifact_text(plan_artifact))
+    except MilestoneValidationError:
+        return ""
+    if not milestones:
+        return ""
+    ancestors = milestone_ancestors(milestones)
+    lines = [
+        "## Milestone Dependency Graph (from PLAN)",
+        "Every milestone listed below MUST have >= 1 task assigned.",
+        (
+            "Cross-milestone `dependsOn` is ONLY allowed to tasks in the same milestone "
+            "or in that milestone's listed ancestor milestones. Never drop a meaningful "
+            "dependency just to pass validation; if a task requires a deliverable from a "
+            "non-ancestor milestone, report the missing PLAN milestone dependency clearly."
+        ),
+    ]
+    for m in milestones:
+        allowed = sorted(ancestors.get(m.id, frozenset()) | {m.id}, key=lambda x: int(x[1:]))
+        direct = ", ".join(m.depends_on) if m.depends_on else "none"
+        lines.append(
+            f"- {m.id} (direct dependsOn: {direct}): "
+            f"allowed task dependsOn milestones = [{', '.join(allowed)}]"
+        )
+    return "\n".join(lines)
+
+
+def _milestone_sections(plan_artifact: Mapping[str, Any] | None) -> list[str]:
+    rules = format_milestone_dependency_rules(plan_artifact)
+    return [rules] if rules else []
+
+
 def build_user_message(context: TaskPromptContext) -> str:
     """Builds the user prompt message with fixed sections."""
     tech = (context.project_context or {}).get("technology")
@@ -132,6 +168,7 @@ def build_user_message(context: TaskPromptContext) -> str:
     sections = [
         linked_artifact_section(context.spec_artifact, "Linked SPEC"),
         linked_artifact_section(context.plan_artifact, "Linked PLAN"),
+        *_milestone_sections(context.plan_artifact),
         format_language_section(context.language),
         project_context_section(context.project_context, task_stack=stack),
         *_listing_sections(context.repo_listing),
