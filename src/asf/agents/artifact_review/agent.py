@@ -12,6 +12,7 @@ from asf.agents._shared.model_errors import invalid_response
 from asf.agents._shared.response_diagnostics import diagnostic_details, evidence_for
 from asf.agents._shared.routing import tier_metadata
 from asf.agents.artifact_review.checks import DEFAULT_MAX_TASKS, run_mechanical_checks
+from asf.agents.artifact_review.path_checks import check_task_target_roots
 from asf.agents.artifact_review.prompts import (
     MAX_FINDINGS,
     STAGE_TYPES,
@@ -125,6 +126,16 @@ class ArtifactReviewAgent(BaseAgent):
         mechanical = run_mechanical_checks(
             target.stage, target.artifact, upstream, max_tasks=self._settings.max_tasks
         )
+        if target.stage == "task":
+            raw_roots = request.context.get("knownRoots")
+            if isinstance(raw_roots, list):
+                mechanical = [
+                    *mechanical,
+                    *check_task_target_roots(
+                        target.artifact,
+                        [str(r) for r in raw_roots if isinstance(r, str)],
+                    ),
+                ]
         if any(finding.severity == "BLOCKER" for finding in mechanical):
             content = ArtifactReviewContent(
                 findings=mechanical,
