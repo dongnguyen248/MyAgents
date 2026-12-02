@@ -209,6 +209,9 @@ def escalation_waiting(
         waiting["since"] = escalated.timestamp.isoformat()
         waiting["reason"] = escalated.message
         _escalation_cause(escalated, waiting)
+        for src_key in ("missingModules", "interpreter", "hostPort"):
+            if escalated.metadata.get(src_key):
+                waiting[src_key] = escalated.metadata[src_key]
     reason, open_blockers = escalation_detail(run, step)
     waiting["escalationReason"] = reason
     waiting["openBlockers"] = open_blockers

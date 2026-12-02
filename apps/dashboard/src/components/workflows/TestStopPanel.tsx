@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   replaceTestCommands,
   resumeEscalation,
+  retestEscalation,
   skipTests,
 } from '../../features/workflow-monitoring';
 import { escalationReasonError } from '../../lib/approvalSettings';
@@ -106,6 +107,27 @@ function SkipButtons({
   );
 }
 
+function EnvRetestButtons({
+  disabled,
+  busy,
+  onRetest,
+}: {
+  disabled: boolean;
+  busy: TestStopAction | undefined;
+  onRetest: () => void;
+}) {
+  return (
+    <>
+      <button type="button" className="btn btn-primary" onClick={onRetest} disabled={disabled}>
+        {busy === 'retest' ? 'Retesting…' : 'Retest'}
+      </button>
+      <button type="button" className="btn" disabled title="Fix the environment, then use Retest">
+        Resume with a fresh budget
+      </button>
+    </>
+  );
+}
+
 function TestStopButtons({
   form,
   envFailure,
@@ -119,9 +141,7 @@ function TestStopButtons({
   return (
     <div className="filters">
       {envFailure ? (
-        <button type="button" className="btn btn-primary" onClick={onRetest} disabled={disabled}>
-          {form.busy === 'retest' ? 'Retesting…' : 'Retest / Resume'}
-        </button>
+        <EnvRetestButtons disabled={disabled} busy={form.busy} onRetest={onRetest} />
       ) : (
         <SkipButtons disabled={disabled} busy={form.busy} onSkip={onSkip} />
       )}
@@ -135,14 +155,58 @@ function TestStopButtons({
   );
 }
 
+const INSTALL_COMMAND = 'pip install -e ".[dev,api,mariadb]" -c requirements.lock';
+
 const defaultGateway: TestStopGateway = {
   skipTests,
   resumeEscalation,
+  retestEscalation,
   replaceTestCommands,
   validateReason: escalationReasonError,
   parseCommands: parseTestCommands,
   validateCommands: testCommandError,
 };
+
+function MissingModulesNotice({ modules }: { modules: string[] }) {
+  const [copied, setCopied] = useState(false);
+  const copyInstall = () => {
+    void navigator.clipboard?.writeText(INSTALL_COMMAND);
+    setCopied(true);
+  };
+  return (
+    <div>
+      <p>
+        Missing modules: <code>{modules.join(', ')}</code>
+      </p>
+      <button type="button" className="btn" onClick={copyInstall}>
+        {copied ? 'Copied install command' : 'Copy install command'}
+      </button>
+    </div>
+  );
+}
+
+function EnvDiagnostics({ workflow }: { workflow: Workflow }) {
+  const w = workflow.waiting;
+  const modules = w?.missingModules ?? [];
+  if (!w || (!modules.length && !w.interpreter && !w.hostPort)) {
+    return null;
+  }
+  return (
+    <div className="panel-section">
+      {w.interpreter ? (
+        <p>
+          Interpreter: <code>{w.interpreter}</code>
+        </p>
+      ) : null}
+      {w.hostPort ? (
+        <p>
+          Provider endpoint: <code>{w.hostPort}</code>
+        </p>
+      ) : null}
+      {modules.length > 0 ? <MissingModulesNotice modules={modules} /> : null}
+    </div>
+  );
+}
 
 export function TestStopPanel({ workflow, onChanged, onCancel, cancelBusy }: Props) {
   const form = useTestStopForm(workflow);
@@ -152,6 +216,7 @@ export function TestStopPanel({ workflow, onChanged, onCancel, cancelBusy }: Pro
     <Card title={view.title}>
       {workflow.waiting?.reason ? <p>{workflow.waiting.reason}</p> : null}
       <p>{view.bodyCopy}</p>
+      <EnvDiagnostics workflow={workflow} />
       <TestStopFields form={form} view={view} />
       {form.error && (
         <p className="alert" role="alert">

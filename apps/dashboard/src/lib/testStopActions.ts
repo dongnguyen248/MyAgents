@@ -24,7 +24,8 @@ const NO_TESTS_COPY =
   'run and stated in the merge request.';
 
 export function testStopViewModel(workflow: Workflow): TestStopViewModel {
-  const envFailure = workflow.waiting?.escalationReason === 'ENV_FAILURE';
+  const reason = workflow.waiting?.escalationReason;
+  const envFailure = reason === 'ENV_FAILURE' || reason === 'PROVIDER_UNREACHABLE';
   return {
     envFailure,
     title: envFailure
@@ -54,6 +55,7 @@ export interface TestStopFormState {
 export interface TestStopGateway {
   skipTests: (id: string, reason: string, scope: 'item' | 'run') => Promise<unknown>;
   resumeEscalation: (id: string, reason: string) => Promise<unknown>;
+  retestEscalation?: (id: string, reason: string) => Promise<unknown>;
   replaceTestCommands: (id: string, commands: string[][], reason?: string) => Promise<unknown>;
   validateReason: (reason: string) => string | undefined;
   parseCommands: (raw: string) => string[][];
@@ -94,7 +96,8 @@ export async function runRetest(params: TestStopActParams): Promise<void> {
   params.form.setError(undefined);
   params.form.setBusy('retest');
   try {
-    await params.gateway.resumeEscalation(params.workflowId, params.form.reason.trim());
+    const retest = params.gateway.retestEscalation ?? params.gateway.resumeEscalation;
+    await retest(params.workflowId, params.form.reason.trim());
     params.onChanged();
   } catch (err) {
     params.form.setError(err instanceof Error ? err.message : 'The action failed');

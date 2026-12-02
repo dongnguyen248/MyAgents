@@ -40,7 +40,8 @@ export function isCiEscalation(workflow: Workflow): boolean {
 }
 
 export function isEnvFailureStop(workflow: Workflow): boolean {
-  return workflow.waiting?.escalationReason === 'ENV_FAILURE';
+  const reason = workflow.waiting?.escalationReason;
+  return reason === 'ENV_FAILURE' || reason === 'PROVIDER_UNREACHABLE';
 }
 
 export function isTestStop(workflow: Workflow): boolean {

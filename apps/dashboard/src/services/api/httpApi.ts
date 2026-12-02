@@ -125,6 +125,10 @@ export function createHttpApi(baseUrl: string): FactoryApi {
         reason,
         ...(guidance ? { guidance } : {}),
       }),
+    retestEscalation: (runId, reason) =>
+      send<Workflow>(`/runs/${runId}/escalation/retest`, 'POST', {
+        ...(reason ? { reason } : {}),
+      }),
     approveEscalation: (runId, reason) =>
       send<Workflow>(`/runs/${runId}/escalation/approve`, 'POST', { reason }),
     skipTests: (runId, reason, scope) =>

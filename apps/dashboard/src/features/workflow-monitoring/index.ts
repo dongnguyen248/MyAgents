@@ -9,6 +9,7 @@ export const retryWorkflow = svc.retryWorkflow;
 export const resumeWorkflow = svc.resumeWorkflow;
 export const cancelWorkflow = svc.cancelWorkflow;
 export const resumeEscalation = svc.resumeEscalation;
+export const retestEscalation = svc.retestEscalation;
 export const approveEscalation = svc.approveEscalation;
 export const skipTests = svc.skipTests;
 export const replaceTestCommands = svc.replaceTestCommands;

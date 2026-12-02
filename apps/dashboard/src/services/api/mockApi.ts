@@ -655,6 +655,15 @@ export const mockApi: FactoryApi = {
     return delay(workflow);
   },
 
+  retestEscalation: (runId) => {
+    const workflow = workflowStore.find((w) => w.id === runId);
+    if (!workflow) {
+      return Promise.reject(new Error(`Run '${runId}' not found`));
+    }
+    workflow.status = 'RUNNING';
+    return delay(workflow);
+  },
+
   resumeEscalation: (runId, reason) => {
     const workflow = workflowStore.find((w) => w.id === runId);
     if (!workflow) {

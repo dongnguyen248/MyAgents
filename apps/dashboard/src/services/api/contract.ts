@@ -75,6 +75,8 @@ export interface FactoryApi {
   cancelRun(runId: string): Promise<Workflow>;
   /** Grant an escalated run a fresh fix budget and drive it on (reason required; guidance reaches the producer as feedback). */
   resumeEscalation(runId: string, reason: string, guidance?: string): Promise<Workflow>;
+  /** Re-run tests/preflight for an ENV_FAILURE, PROVIDER_UNREACHABLE, or TEST_ESCALATED run without entering Fix. */
+  retestEscalation(runId: string, reason?: string): Promise<Workflow>;
   /** Approve an escalated gate's artifact anyway (reason required, recorded as the decision comment). */
   approveEscalation(runId: string, reason: string): Promise<Workflow>;
   /** Skip a no-tests run's test step (reason required); scope 'run' also covers later items that collect no tests. */

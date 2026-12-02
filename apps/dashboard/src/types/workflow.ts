@@ -104,6 +104,8 @@ export type EscalationReason =
   | 'NO_PROGRESS'
   | 'FIX_NO_PROGRESS'
   | 'ENV_FAILURE'
+  | 'PROVIDER_UNREACHABLE'
+  | 'NO_TEST_COMMANDS'
   | 'REVIEWER_FAILED'
   | 'BUDGET'
   | 'NO_TESTS';
@@ -146,6 +148,12 @@ export interface WorkflowWaiting {
   providerMessage?: string | null;
   /** For ESCALATED in the fix loop: redacted test failures, CODE diffs, and suggested actions. */
   fixDiagnostics?: FixDiagnostics | null;
+  /** For ENV_FAILURE: missing Python modules detected in the sandbox interpreter. */
+  missingModules?: string[];
+  /** For ENV_FAILURE: resolved sandbox Python interpreter path. */
+  interpreter?: string | null;
+  /** For PROVIDER_UNREACHABLE: unreachable model provider host:port. */
+  hostPort?: string | null;
 }
 
 export interface FixTestFailure {

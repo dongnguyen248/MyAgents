@@ -104,7 +104,8 @@ test('EscalatedPanel renders real ENV_FAILURE and NO_TESTS DOM differently', asy
   );
   assert.match(envHtml, /Environment \/ baseline test failure — a decision is needed/);
   assert.match(envHtml, /No module named &#x27;fastapi&#x27;/);
-  assert.match(envHtml, />Retest \/ Resume</);
+  assert.match(envHtml, />Retest</);
+  assert.match(envHtml, /disabled="" title="Fix the environment, then use Retest">Resume with a fresh budget</);
   assert.match(envHtml, />Replace test command</);
   assert.match(envHtml, />Cancel run</);
   assert.doesNotMatch(envHtml, /Skip tests for this item/);
