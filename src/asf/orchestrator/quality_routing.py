@@ -17,17 +17,15 @@ again (see ``asf.orchestrator.test_ops``).
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from asf.agents._shared.security import redact_text
 from asf.agents.test.agent import PYTEST_NO_TESTS_EXIT_CODE
 from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult
+from asf.orchestrator.env_failure import classify_test_env_failure_details
 from asf.orchestrator.execution import WorkflowExecution
-from asf.orchestrator.fix_diagnostics import (
-    classify_test_env_failure,
-    is_unchanged_test_failure,
-)
+from asf.orchestrator.fix_diagnostics import is_unchanged_test_failure
 from asf.orchestrator.test_ops import apply_skip_decision, run_scoped_skip
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
@@ -85,14 +83,22 @@ def _route_verdict(
 
 def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
     report = run.artifacts.get("TEST_REPORT")
-    is_env, env_msg = classify_test_env_failure(report, run.artifacts.get("CODE"))
+    is_env, env_msg, summary = classify_test_env_failure_details(
+        report,
+        run.artifacts.get("CODE"),
+    )
     if is_env:
         run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+        metadata: dict[str, Any] = {"reason": BlockedReason.ENV_FAILURE.value}
+        if summary is not None:
+            metadata["missingModules"] = list(summary.missing_modules)
+            metadata["interpreter"] = summary.interpreter
+            metadata["suggestedActions"] = ["retest", "replace_test_commands", "cancel"]
         engine._event(
             run,
             "WORKFLOW_ESCALATED",
             env_msg,
-            metadata={"reason": BlockedReason.ENV_FAILURE.value},
+            metadata=metadata,
         )
         return
     if is_unchanged_test_failure(run, report):

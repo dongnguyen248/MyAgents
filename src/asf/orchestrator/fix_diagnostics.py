@@ -9,12 +9,16 @@ import re
 from collections import OrderedDict
 from collections.abc import Mapping
 from copy import deepcopy
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from asf.agents._shared.security import redact_text
 from asf.contracts.models import AgentResult, Artifact
 from asf.orchestrator.code_loop import FIX_STEP
+from asf.orchestrator.env_failure import (  # noqa: F401
+    classify_test_env_failure,
+    classify_test_env_failure_details,
+    summarize_env_failure,
+)
 from asf.orchestrator.execution import WorkflowExecution
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
@@ -36,27 +40,9 @@ _VALID_OPERATIONS = frozenset({"create", "modify", "delete"})
 
 _DIFF_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 
-_ENV_FAILURE_PATTERNS = (
-    re.compile(r"command not found", re.IGNORECASE),
-    re.compile(r"not recognized as an internal or external command", re.IGNORECASE),
-    re.compile(r"ECONNREFUSED|connection refused|Can't connect to .* server", re.IGNORECASE),
-    re.compile(
-        r"Missing required environment variable|environment variable .* is not set", re.IGNORECASE
-    ),
-    re.compile(r"KeyError:\s*'ASF_[A-Z0-9_]+'", re.IGNORECASE),
-    re.compile(r"PermissionError:\s*\[Errno", re.IGNORECASE),
-    re.compile(r"wrong tree|imported from .*site-packages", re.IGNORECASE),
-)
-
-_PYTEST_FAIL_PATH_RE = re.compile(r"^(?:FAILED|ERROR)\s+([^\s:]+)", re.MULTILINE)
 _PYTEST_FAILED_ID_RE = re.compile(r"^FAILED\s+([^\s]+::[^\s]+)", re.MULTILINE)
 _PYTEST_COLLECT_ERR_RE = re.compile(r"^ERROR\s+collecting\s+([^\s]+)", re.MULTILINE)
 _EXC_TYPE_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))\b")
-_PY_MODULE_NOT_FOUND_RE = re.compile(r"ModuleNotFoundError:\s+No module named\s+'([^']+)'")
-_TRACEBACK_PATH_RE = re.compile(
-    r'(?:File\s+"([^"]+)"|^([^\s:]+):\d+:\s+in\s+)',
-    re.MULTILINE,
-)
 
 
 def _changes_list(artifact: Artifact | None) -> list[dict[str, Any]] | None:
@@ -309,80 +295,6 @@ def escalate_no_progress(
         safe_message,
         metadata={"reason": "FIX_NO_PROGRESS"},
     )
-
-
-def _changed_paths(code_artifact: Artifact | None) -> list[str]:
-    changes = _changes_list(code_artifact) or []
-    return [str(c.get("path", "")) for c in changes if isinstance(c, dict) and c.get("path")]
-
-
-def _is_cross_stack_unrelated(output: str, changed: list[str]) -> bool:
-    failed_paths = _PYTEST_FAIL_PATH_RE.findall(output)
-    if not changed or not failed_paths:
-        return False
-    all_backend_tests = all(p.startswith("tests/") for p in failed_paths)
-    return all_backend_tests and all(p.startswith("apps/") for p in changed)
-
-
-def _traceback_hits_changed(output: str, changed: list[str]) -> bool:
-    if not changed:
-        return False
-    norm_changed = [c.replace("\\", "/").lstrip("./") for c in changed]
-    for file_quoted, file_pytest in _TRACEBACK_PATH_RE.findall(output):
-        raw_path = (file_quoted or file_pytest).replace("\\", "/")
-        if any(raw_path == c or raw_path.endswith("/" + c) for c in norm_changed):
-            return True
-    return False
-
-
-def _missing_external_module(
-    cmd: dict[str, Any],
-    output: str,
-    changed: list[str],
-) -> bool:
-    if cmd.get("exitCode") != _PYTEST_COLLECTION_ERROR_EXIT:
-        return False
-    match = _PY_MODULE_NOT_FOUND_RE.search(output)
-    if match is None:
-        return False
-    missing_mod = match.group(1).split(".")[0].lower()
-    changed_parts = {part.lower() for p in changed for part in Path(p).with_suffix("").parts}
-    if missing_mod in changed_parts:
-        return False
-    return not _traceback_hits_changed(output, changed)
-
-
-_PYTEST_ASSERTION_RE = re.compile(r"\bAssertionError\b")
-_SHELL_OR_COLLECTION_EXITS = frozenset({2, 126, 127})
-
-
-def _is_env_pattern_match(cmd: dict[str, Any], output: str) -> bool:
-    if (
-        _PYTEST_ASSERTION_RE.search(output)
-        and cmd.get("exitCode") not in _SHELL_OR_COLLECTION_EXITS
-    ):
-        return False
-    return any(pat.search(output) for pat in _ENV_FAILURE_PATTERNS)
-
-
-def classify_test_env_failure(
-    report_artifact: Artifact | None,
-    code_artifact: Artifact | None,
-) -> tuple[bool, str]:
-    """Detect environment/baseline failures that a code fix cannot resolve."""
-    commands = _report_commands(report_artifact)
-    changed = _changed_paths(code_artifact)
-    for cmd in _failing_commands(commands):
-        output = _combined_output(cmd)
-        if (
-            _is_env_pattern_match(cmd, output)
-            or _missing_external_module(cmd, output, changed)
-            or _is_cross_stack_unrelated(output, changed)
-        ):
-            argv = " ".join(str(a) for a in cmd.get("argv", []))
-            tail = redact_text(output)[-_DIAGNOSTIC_TAIL_CHARS:]
-            return True, f"Environment/baseline test failure in '{argv}': {tail}"
-    return False, ""
 
 
 def _latest_report_for_diagnostics(run: WorkflowExecution) -> Artifact | None:
