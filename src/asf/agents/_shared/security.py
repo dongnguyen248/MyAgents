@@ -67,7 +67,7 @@ _MIN_AWS_SECRET_DISTINCT_CHARS = 8
 _MIN_AWS_SECRET_ENTROPY = 3.5
 _MIN_AWS_SECRET_CLASSES = 3
 _MIN_PATH_LOWER_SEGMENTS = 2
-_LOWER_PATH_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:[A-Z][a-z0-9_-]*)*$")
+_LOWER_PATH_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:[A-Z][a-z0-9_-]+)*$")
 _EXT_OR_DOTFILE_RE = re.compile(r"(?:^|/)\.[A-Za-z0-9_-]+$|\.[A-Za-z0-9]{1,6}$")
 
 

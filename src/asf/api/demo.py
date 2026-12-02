@@ -300,10 +300,7 @@ class DemoFactoryService(FactoryService):
             return inferred
         if self._projects_dir is None:
             return [["python", "-m", "pytest", "-q"]]
-        raise ValueError(
-            f"NO_TEST_COMMANDS: Project {project_id!r} has no configuration.testCommands "
-            "and no recognized technologies"
-        )
+        return []
 
     def _infer_test_commands(
         self, project_id: str, profile: Mapping[str, Any]

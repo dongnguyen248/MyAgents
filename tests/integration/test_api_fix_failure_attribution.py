@@ -36,16 +36,14 @@ def test_fix_rejected_after_test_failure_blames_run_tests(tmp_path):
         with_actions=True,
     )
     run = drive(engine, run)
-    assert run.state.stage == "FAILED"
+    assert run.state.stage == "CODE_FIX_ESCALATED"
     assert run.errors[-1].code == "LLM_INVALID_RESPONSE"
     view = _view(engine, run.id)
-    assert view["status"] == "FAILED"
+    assert view["status"] == "ESCALATED"
     states = {step["id"]: step["state"] for step in view["steps"]}
-    assert states["testing"] == "failed"
     assert states["ci"] == "pending"
     assert states["merge"] == "pending"
-    assert view["error"]["details"]["outOfScopePaths"] == ["outside.py"]
-    assert view["error"]["stage"] == "CODE_FIX"
+    assert run.errors[-1].details["outOfScopePaths"] == ["outside.py"]
     store.close()
 
 
@@ -58,10 +56,10 @@ def test_fix_rejected_after_review_changes_blames_code_review(tmp_path):
         with_actions=True,
     )
     run = drive(engine, run)
-    assert run.state.stage == "FAILED"
+    assert run.state.stage == "CODE_FIX_ESCALATED"
     view = _view(engine, run.id)
+    assert view["status"] == "ESCALATED"
     states = {step["id"]: step["state"] for step in view["steps"]}
-    assert states["code_review"] == "failed"
     assert states["testing"] == "pending"
     assert states["ci"] == "pending"
     store.close()

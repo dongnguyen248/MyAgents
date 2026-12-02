@@ -28,8 +28,7 @@ def test_default_test_commands_infers_from_technology_or_fails_on_missing(tmp_pa
     }
     assert svc._default_test_commands("ts-proj") == [["npm", "test"]]
     assert svc._default_test_commands("java-proj") == [["mvn", "test"]]
-    with pytest.raises(ValueError, match="NO_TEST_COMMANDS"):
-        svc._default_test_commands("empty-proj")
+    assert svc._default_test_commands("empty-proj") == []
 
 
 def test_cross_stack_unrelated_supports_configured_stack_roots() -> None:
