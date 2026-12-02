@@ -5,6 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.agents.artifact_review.prompts import Finding
 from asf.agents.artifact_review.render import render_feedback
 from asf.api.service.reviews_view import _compute_round_counts

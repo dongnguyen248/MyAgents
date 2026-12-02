@@ -6,6 +6,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.demo import DemoFactoryService
 from asf.approval.models import ApprovalPolicy
 from asf.orchestrator import AgentRegistry, Orchestrator

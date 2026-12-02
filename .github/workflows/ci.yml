@@ -64,10 +64,32 @@ jobs:
         run: bandit -c .bandit -r src -q
       - name: Tests with coverage
         if: ${{ !cancelled() }}
-        run: pytest -q --cov=asf --cov-report=term-missing
+        run: |
+          set -o pipefail
+          pytest -q -m "not windows_smoke" --cov=asf --cov-report=term-missing | tee pytest.out
+          if grep -qE "requires the (api|mariadb) extra" pytest.out; then
+            echo "ERROR: tests skipped due to missing extras!"
+            exit 1
+          fi
       - name: Code structure ratchet
         if: ${{ !cancelled() }}
         run: python scripts/check_code_structure.py --baseline .code-structure-baseline.json
+
+  windows-smoke:
+    name: Windows sandbox smoke
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install (with dev/api/mariadb extras)
+        run: |
+          python -m pip install -e ".[dev,api,mariadb]" -c requirements.lock
+          python -c "import fastapi, httpx, pymysql"
+      - name: Windows worktree sandbox smoke tests
+        run: pytest -q -m windows_smoke
 
   dashboard:
     name: Dashboard

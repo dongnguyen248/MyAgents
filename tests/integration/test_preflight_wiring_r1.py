@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.agents.base import AgentRuntime
 from asf.agents.spec.factory import build_spec_agent
 from asf.api.demo import DemoFactoryService
@@ -268,6 +272,7 @@ def test_preflight_caches_pass_until_lockfile_changes(tmp_path: Path) -> None:
 def test_retest_works_after_preflight_env_escalation(tmp_path: Path) -> None:
     sandbox = _MissingFastapiSandbox()
     service, _, engine = _build_service(tmp_path, sandbox=sandbox)
+    service._drive_in_background = lambda _run_id: None
     run = service.start_run(
         task_id="T1", project_id="myagent", inputs={"spec": {"requirement": "Add ping"}}
     )

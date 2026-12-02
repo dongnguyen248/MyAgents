@@ -924,7 +924,8 @@ class Orchestrator:
             return False
         # Clock-driven scheduling: tick never sleeps or calls the provider before due time.
         base = min((policy.backoff_seconds or 0) * (2 ** min(run.retry_attempts - 1, 16)), 3600)
-        jitter = base * (secrets.randbelow(250) / 1000.0)
+        is_transport = any(e.code == "INTEGRATION_UNAVAILABLE" for e in result.errors)
+        jitter = base * (secrets.randbelow(250) / 1000.0) if is_transport else 0.0
         delay = min(base + jitter, 3600.0)
         run.retry_at = self._now() + timedelta(seconds=delay)
         self._event(run, "WORKFLOW_RETRY_SCHEDULED", "Retryable step failure scheduled")
