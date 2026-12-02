@@ -6,7 +6,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$pythonExe = Join-Path $repoRoot '.venv\Scripts\python.exe'
+$venvScripts = Join-Path $repoRoot '.venv\Scripts'
+$pythonExe = Join-Path $venvScripts 'python.exe'
 $dashboardDir = Join-Path $repoRoot 'apps\dashboard'
 
 if (-not (Test-Path $pythonExe)) {
@@ -19,6 +20,7 @@ if ($Ephemeral) {
 }
 
 if ($BackendOnly) {
+    $env:PATH = "$venvScripts;$env:PATH"
     Write-Host "Starting ASF backend on http://127.0.0.1:$Port ..."
     & $pythonExe @backendArgs
     exit $LASTEXITCODE
@@ -29,7 +31,7 @@ $argLine = ($backendArgs -join ' ')
 Start-Process -FilePath 'pwsh' -WorkingDirectory $repoRoot -ArgumentList @(
     '-NoExit',
     '-Command',
-    "& '$pythonExe' $argLine"
+    "`$env:PATH = '$venvScripts;' + `$env:PATH; & '$pythonExe' $argLine"
 )
 
 if (-not (Test-Path (Join-Path $dashboardDir 'node_modules'))) {

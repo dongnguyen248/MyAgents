@@ -98,6 +98,7 @@ from asf.tools.local import (
     RunWorkspaceOutcome,
     SandboxResourceLimits,
     SandboxSettings,
+    resolve_sandbox_python,
 )
 from asf.tools.ports import RepositoryPort, SandboxPort
 from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
@@ -499,7 +500,8 @@ def _profile_sandbox_settings(profile: ProjectProfile) -> SandboxSettings | None
     raw_env = configuration.get("testEnv")
     raw_allowlist = configuration.get("testEnvAllowlist")
     raw_limits = configuration.get("sandboxLimits")
-    if raw_env is None and raw_allowlist is None and raw_limits is None:
+    raw_python = configuration.get("sandboxPython")
+    if raw_env is None and raw_allowlist is None and raw_limits is None and raw_python is None:
         return None
     extra: dict[str, str] = {}
     if raw_env is not None:
@@ -554,6 +556,7 @@ def _profile_sandbox_settings(profile: ProjectProfile) -> SandboxSettings | None
         env_allowlist=allowlist,
         env_extra=extra,
         resource_limits=limits,
+        python_executable=resolve_sandbox_python(raw_python, project_id=profile.id),
     )
 
 

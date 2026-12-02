@@ -1,0 +1,90 @@
+"""Preflight check for the sandbox Python test interpreter."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+from asf.agents._shared.security import redact_text
+from asf.state_machine.machine import apply
+from asf.state_machine.triggers import Trigger
+from asf.tools.changeset import ChangeSet
+from asf.tools.ports import CommandSpec, SandboxPort
+
+if TYPE_CHECKING:
+    from asf.orchestrator.engine import Orchestrator
+    from asf.orchestrator.execution import WorkflowExecution
+
+_PYTHON_EXEC_NAMES = frozenset({"python", "python3", "py", "pytest"})
+_MISSING_MOD_RE = re.compile(r"No module named ['\"]([^'\"]+)['\"]")
+
+
+def _uses_pytest(test_commands: Sequence[Sequence[str]]) -> bool:
+    for argv in test_commands:
+        if not argv:
+            continue
+        exe = argv[0].rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+        if exe in _PYTHON_EXEC_NAMES and ("pytest" in argv or exe == "pytest"):
+            return True
+    return False
+
+
+def _missing_modules_from(output: str) -> list[str]:
+    seen: list[str] = []
+    for match in _MISSING_MOD_RE.finditer(output):
+        mod = match.group(1).split(".")[0]
+        if mod not in seen:
+            seen.append(mod)
+    return seen
+
+
+def check_sandbox_python_preflight(
+    sandbox: SandboxPort,
+    test_commands: Sequence[Sequence[str]],
+    *,
+    ref: str = "HEAD",
+) -> tuple[bool, str]:
+    """Verify the sandbox Python interpreter can collect pytest without missing modules."""
+    if not _uses_pytest(test_commands):
+        return True, ""
+    # ChangeSet requires >= 1 change for agent outputs; preflight runs read-only.
+    empty_changes = ChangeSet.model_construct(changes=[])
+    result = sandbox.run(
+        [
+            CommandSpec(argv=("python", "-c", "import sys; print(sys.executable)")),
+            CommandSpec(argv=("python", "-m", "pytest", "--collect-only", "-q")),
+        ],
+        empty_changes,
+        ref,
+        fail_fast=False,
+    )
+    interpreter = result.commands[0].stdout.strip() if result.commands else "unknown"
+    collect = result.commands[1] if len(result.commands) > 1 else None
+    if collect is None or collect.exit_code == 0:
+        return True, ""
+    combined = f"{collect.stdout}\n{collect.stderr}"
+    missing = _missing_modules_from(combined)
+    if not missing:
+        return True, ""
+    mods = ", ".join(missing)
+    msg = (
+        f"Missing Python modules in sandbox interpreter ({interpreter}): {mods}. "
+        "Install project extras or set configuration.sandboxPython."
+    )
+    return False, redact_text(msg)
+
+
+def escalate_sandbox_env_preflight(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    message: str,
+) -> None:
+    """Escalate a run to TEST_ESCALATED with reason ENV_FAILURE before burning tokens."""
+    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    engine._event(
+        run,
+        "WORKFLOW_ESCALATED",
+        redact_text(message),
+        metadata={"reason": "ENV_FAILURE"},
+    )

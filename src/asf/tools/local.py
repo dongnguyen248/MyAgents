@@ -37,6 +37,9 @@ execution for local projects:
 - ``sandboxLimits``: optional POSIX resource limits for test
   commands — ``cpuSeconds``, ``memoryBytes``, ``maxProcesses``
   (applied with ``setrlimit``; unset keys mean no limit).
+- ``sandboxPython``: trusted operator setting for the Python
+  interpreter in the sandbox: ``"inherit"`` (default), ``"backend"``
+  (uses the backend's ``sys.executable``), or an existing absolute path.
 
 Projects opt in individually through ``repository.path`` in their
 profile. :class:`LocalWorkspace` holds the project-id → folder mapping
@@ -110,6 +113,7 @@ from asf.tools.ports import (
     missing_working_directory,
     spawn_failure,
 )
+from asf.tools.sandbox_python import prepend_python_path, resolve_sandbox_python  # noqa: F401
 from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, run_git
 
 logger = logging.getLogger(__name__)
@@ -293,6 +297,7 @@ class SandboxSettings:
     env_allowlist: tuple[str, ...] = ()
     env_extra: Mapping[str, str] = field(default_factory=dict)
     resource_limits: SandboxResourceLimits | None = None
+    python_executable: str | None = None
 
 
 class _CappedReader(threading.Thread):
@@ -483,6 +488,7 @@ class LocalSandbox:
                 self._settings.env_extra,
                 home=home,
             )
+            prepend_python_path(env, self._settings.python_executable)
             src_dir = self._root / "src"
             if src_dir.is_dir():
                 resolved_src = str(src_dir.resolve())
