@@ -148,6 +148,7 @@ addopts = "-rs --strict-markers"
 markers = [
     "requires_api: requires the 'api' extra (fastapi, httpx)",
     "requires_mariadb: requires the 'mariadb' extra (pymysql)",
+    "windows_smoke: real Windows worktree + LocalSandbox verification",
 ]
 filterwarnings = [
     "error::pytest.PytestCollectionWarning",
