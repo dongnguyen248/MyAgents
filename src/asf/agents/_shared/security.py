@@ -5,7 +5,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
-__all__ = ["redact_text", "scan_secrets", "SecretMatch"]
+__all__ = ["redact_text", "redaction_spans", "scan_secrets", "SecretMatch"]
 
 
 @dataclass(frozen=True)
@@ -67,7 +67,8 @@ _MIN_AWS_SECRET_DISTINCT_CHARS = 8
 _MIN_AWS_SECRET_ENTROPY = 3.5
 _MIN_AWS_SECRET_CLASSES = 3
 _MIN_PATH_LOWER_SEGMENTS = 2
-_LOWER_PATH_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+_LOWER_PATH_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:[A-Z][a-z0-9_-]*)*$")
+_EXT_OR_DOTFILE_RE = re.compile(r"(?:^|/)\.[A-Za-z0-9_-]+$|\.[A-Za-z0-9]{1,6}$")
 
 
 def _shannon_entropy(text: str) -> float:
@@ -83,7 +84,9 @@ def _looks_like_file_path(candidate: str) -> bool:
         return False
     segments = [seg for seg in candidate.split("/") if seg]
     lower_count = sum(1 for seg in segments if _LOWER_PATH_SEGMENT_RE.match(seg))
-    return lower_count >= _MIN_PATH_LOWER_SEGMENTS
+    if lower_count >= _MIN_PATH_LOWER_SEGMENTS:
+        return True
+    return bool(segments and _EXT_OR_DOTFILE_RE.search(candidate))
 
 
 def _is_plausible_aws_secret(candidate: str) -> bool:
@@ -165,21 +168,17 @@ def _excluded(matched: str, exclude_patterns: list[re.Pattern[str]] | None) -> b
 _URL_CREDENTIALS = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^:\s/@]+:[^@\s]+@")
 
 
-def redact_text(text: str) -> str:
-    """Replace every secret-pattern span in ``text`` with ``[REDACTED]``.
-
-    Matches are computed against the original text and merged, so
-    overlapping patterns cannot hide a longer secret — the same
-    algorithm the Test agent applies to command output, shared here
-    for any surface that quotes potentially sensitive text (agent
-    error messages on activity events, diagnostics).
-    """
-    spans = [
-        (match.start(), match.end())
-        for _, pattern in SECRET_PATTERNS
-        for match in pattern.finditer(text)
-    ]
-    spans += [(match.start(), match.end()) for match in _URL_CREDENTIALS.finditer(text)]
+def redaction_spans(text: str) -> list[tuple[int, int]]:
+    """Return sorted, merged (start, end) spans of plausible secrets in ``text``."""
+    spans: list[tuple[int, int]] = []
+    for pattern_name, pattern in SECRET_PATTERNS:
+        for match in pattern.finditer(text):
+            if pattern_name == "aws_secret_access_key" and not _is_plausible_aws_secret(
+                match.group(0)
+            ):
+                continue
+            spans.append((match.start(), match.end()))
+    spans.extend((m.start(), m.end()) for m in _URL_CREDENTIALS.finditer(text))
     spans.sort()
     merged: list[tuple[int, int]] = []
     for start, end in spans:
@@ -187,9 +186,14 @@ def redact_text(text: str) -> str:
             merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
         else:
             merged.append((start, end))
+    return merged
+
+
+def redact_text(text: str) -> str:
+    """Replace every secret-pattern span in ``text`` with ``[REDACTED]``."""
     parts: list[str] = []
     cursor = 0
-    for start, end in merged:
+    for start, end in redaction_spans(text):
         parts.extend((text[cursor:start], "[REDACTED]"))
         cursor = end
     parts.append(text[cursor:])

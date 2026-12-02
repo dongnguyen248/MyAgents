@@ -85,25 +85,7 @@ def _check_executable(executable: str) -> None:
 
 
 def _redact(text: str) -> str:
-    # Match the original text so overlapping patterns cannot hide a longer secret.
-    spans = sorted(
-        (match.start(), match.end())
-        for _, pattern in security.SECRET_PATTERNS
-        for match in pattern.finditer(text)
-    )
-    merged: list[tuple[int, int]] = []
-    for start, end in spans:
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-        else:
-            merged.append((start, end))
-    parts: list[str] = []
-    cursor = 0
-    for start, end in merged:
-        parts.extend((text[cursor:start], "[REDACTED]"))
-        cursor = end
-    parts.append(text[cursor:])
-    return "".join(parts)
+    return security.redact_text(text)
 
 
 def _output(text: str, limit: int) -> str:
