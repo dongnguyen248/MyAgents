@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 from asf.agents._shared.model_call import call_model
 from asf.agents._shared.model_errors import invalid_response
@@ -14,7 +16,7 @@ from asf.agents._shared.response_diagnostics import (
     diagnostic_details,
     evidence_for,
 )
-from asf.agents._shared.security import redact_text, scan_secrets
+from asf.agents._shared.security import SecretMatch, redact_text, scan_secrets
 from asf.agents.base import AgentExecutionError
 from asf.agents.task.items import TaskItem
 from asf.agents.task.parse import parse_tasks
@@ -82,17 +84,54 @@ def _build_repair_request(
     )
 
 
+def _iter_json_string_values(node: Any) -> Iterator[str]:
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_json_string_values(item)
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _iter_json_string_values(value)
+
+
+def _scan_task_secrets(response: ModelResponse) -> list[SecretMatch]:
+    raw = unwrap_code_fence(response.content.strip())
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return scan_secrets(response.content, "TASK.json")
+    joined = "\n".join(_iter_json_string_values(parsed))
+    return scan_secrets(joined, "TASK.json")
+
+
 def _reject_if_secret(response: ModelResponse) -> None:
-    findings = scan_secrets(response.content, "TASK.json")
-    if findings:
-        secret_refs = [{"pattern": m.pattern_name, "line": m.line_number} for m in findings]
-        raise invalid_response(
-            "Model response contains a secret",
-            details=diagnostic_details(
-                evidence_for(response),
-                {"secretKinds": len(findings), "secretMatches": secret_refs},
-            ),
-        )
+    findings = _scan_task_secrets(response)
+    if not findings:
+        return
+    secret_refs = [
+        {
+            "pattern": m.pattern_name,
+            "line": m.line_number,
+            "preview": redact_text(m.matched_text),
+        }
+        for m in findings
+    ]
+    summary = "; ".join(
+        f"{m.pattern_name} at line {m.line_number} ({redact_text(m.matched_text)})"
+        for m in findings
+    )
+    raise RepairableOutputError(
+        f"Model response contains a secret: {summary}",
+        model_message=(
+            f"Secret-like value detected ({summary}). Replace the literal value "
+            "with a safe placeholder such as <SECRET> or an environment variable name."
+        ),
+        details=diagnostic_details(
+            evidence_for(response),
+            {"secretKinds": len(findings), "secretMatches": secret_refs},
+        ),
+    )
 
 
 def _parse_raw_tasks(
@@ -165,13 +204,13 @@ def _exhausted_or_oversized_error(
 
 
 def run_task_generation(config: TaskCallConfig) -> TaskGenerationResult:
-    """Call the model and run bounded structural repair; never repair secrets or truncation."""
+    """Call the model and run bounded structural/secret repair."""
     response = call_model(config.gateway, config.request)
     total_usage = response.usage
     repairs = 0
     while True:
-        _reject_if_secret(response)
         try:
+            _reject_if_secret(response)
             tasks = config.parse_and_validate(response)
         except RepairableOutputError as err:
             if repairs >= config.repair_attempts or len(response.content) > MAX_FULL_REPAIR_CHARS:

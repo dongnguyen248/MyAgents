@@ -253,35 +253,39 @@ def test_truncated_response_is_never_repaired() -> None:
     assert len(gw.requests) == 1
 
 
-def test_secret_in_bad_reply_is_never_repaired_or_echoed(monkeypatch: object) -> None:
-    placeholder = "PLACEHOLDER_FAKE_SECRET"
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        "asf.agents.task.repair.scan_secrets",
-        lambda _content, _path: [
-            SecretMatch(
-                pattern_name="test_secret",
-                file_path="TASK.json",
-                line_number=1,
-                matched_text=placeholder,
-            )
-        ],
+def test_secret_in_reply_repairs_to_placeholder_and_succeeds() -> None:
+    secret_val = "Bear" + "er " + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    bad_with_secret = json.dumps(
+        {
+            "tasks": [
+                {**_task("T1", "M1"), "description": f"Use {secret_val}"},
+                _task("T2", "M2", ["T1"]),
+                _task("T3", "M3", ["T2"]),
+                _task("T4", "M4", ["T2"]),
+                _task("T5", "M5", ["T4"]),
+            ]
+        }
     )
-    bad_with_secret = ModelResponse(
-        content=f'{{"tasks": [{{"id": "T1", "bad": "{placeholder}"}}]}}',
-        model="test-model",
-        usage=ModelUsage(prompt_tokens=10, completion_tokens=10),
-        finish_reason="stop",
+    clean_reply = json.dumps(
+        {
+            "tasks": [
+                {**_task("T1", "M1"), "description": "Use <SECRET>"},
+                _task("T2", "M2", ["T1"]),
+                _task("T3", "M3", ["T2"]),
+                _task("T4", "M4", ["T2"]),
+                _task("T5", "M5", ["T4"]),
+            ]
+        }
     )
-    agent, gw = _agent([bad_with_secret], repair_attempts=2)
+    agent, gw = _agent([bad_with_secret, clean_reply], repair_attempts=2)
     res = agent.execute(_make_request())
-    assert res.status == "FAILED"
-    assert res.errors[0].code == "LLM_INVALID_RESPONSE"
-    assert "secret" in res.errors[0].message.lower()
-    assert placeholder not in res.errors[0].message
-    assert len(gw.requests) == 1
+    assert res.status == "SUCCESS"
+    assert len(gw.requests) == 2
+    assert secret_val not in gw.requests[1].messages[-1].content
+    assert "<SECRET>" in gw.requests[1].messages[-1].content
 
 
-def test_valid_output_containing_secret_fails_closed(monkeypatch: object) -> None:
+def test_valid_output_containing_secret_fails_closed_after_repair(monkeypatch: object) -> None:
     placeholder = "PLACEHOLDER_VALID_SECRET"
     monkeypatch.setattr(  # type: ignore[attr-defined]
         "asf.agents.task.repair.scan_secrets",
@@ -305,13 +309,14 @@ def test_valid_output_containing_secret_fails_closed(monkeypatch: object) -> Non
             ]
         }
     )
-    agent, gw = _agent([valid_with_secret], repair_attempts=2)
+    agent, gw = _agent([valid_with_secret] * 3, repair_attempts=2)
     res = agent.execute(_make_request())
     assert res.status == "FAILED"
     assert res.errors[0].code == "LLM_INVALID_RESPONSE"
-    assert "secret" in res.errors[0].message.lower()
+    assert "test_secret" in res.errors[0].message
+    assert "preview" in res.errors[0].details["secretMatches"][0]
     assert res.artifacts == []
-    assert len(gw.requests) == 1
+    assert len(gw.requests) == 3
 
 
 def test_repair_response_over_8000_chars_preserves_full_context() -> None:
@@ -393,15 +398,16 @@ def test_random_40_char_base64_secret_rejected_without_leaking_match() -> None:
             ]
         }
     )
-    agent, gw = _agent([reply], repair_attempts=2)
+    agent, gw = _agent([reply] * 3, repair_attempts=2)
     res = agent.execute(_make_request())
     assert res.status == "FAILED"
     err = res.errors[0]
     assert err.code == "LLM_INVALID_RESPONSE"
     assert secret_val not in err.message
     assert secret_val not in json.dumps(err.details)
-    assert err.details["secretMatches"] == [{"pattern": "aws_secret_access_key", "line": 1}]
-    assert len(gw.requests) == 1
+    assert err.details["secretMatches"][0]["pattern"] == "aws_secret_access_key"
+    assert "preview" in err.details["secretMatches"][0]
+    assert len(gw.requests) == 3
 
 
 def test_private_key_bearer_and_jwt_rejected_with_pattern_and_line() -> None:
@@ -416,7 +422,7 @@ def test_private_key_bearer_and_jwt_rejected_with_pattern_and_line() -> None:
         ("jwt_token", jwt),
     ):
         reply = json.dumps({"tasks": [{**_task("T1", "M1"), "description": payload}]})
-        agent, gw = _agent([reply], repair_attempts=2)
+        agent, gw = _agent([reply] * 3, repair_attempts=2)
         res = agent.execute(_make_request())
         assert res.status == "FAILED"
         err = res.errors[0]
@@ -425,8 +431,23 @@ def test_private_key_bearer_and_jwt_rejected_with_pattern_and_line() -> None:
         assert payload not in json.dumps(err.details)
         patterns = {m["pattern"] for m in err.details["secretMatches"]}
         assert expected_pattern in patterns
-        assert all("line" in m and "matched_text" not in m for m in err.details["secretMatches"])
-        assert len(gw.requests) == 1
+        assert all(
+            "line" in m and "preview" in m and "matched_text" not in m
+            for m in err.details["secretMatches"]
+        )
+        assert len(gw.requests) == 3
+
+
+def test_json_keys_named_secret_do_not_trigger_secret_scan() -> None:
+    from asf.agents.task.repair import _scan_task_secrets
+
+    resp = ModelResponse(
+        content=json.dumps({"api_key": "placeholder_long_identifier_1234567890"}),
+        model="test-model",
+        usage=ModelUsage(prompt_tokens=10, completion_tokens=10),
+        finish_reason="stop",
+    )
+    assert _scan_task_secrets(resp) == []
 
 
 def test_gateway_error_during_repair_fails_closed() -> None:
