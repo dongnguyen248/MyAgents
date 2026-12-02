@@ -2,12 +2,27 @@ import type { TaskStatus } from '../../types/task';
 import { titleCase } from '../../utils/format';
 import { Badge, type Tone } from '../common/Badge';
 
+const EXACT_BADGES: Partial<Record<TaskStatus, [Tone, string]>> = {
+  COMPLETED: ['ok', '✓'],
+  FAILED: ['danger', '✕'],
+  BLOCKED: ['danger', '⊘'],
+  CANCELLED: ['muted', '⊘'],
+  READY_TO_MERGE: ['warn', '◔'],
+  NEW: ['neutral', '○'],
+  QUEUED: ['neutral', '⋯'],
+};
+
 function describe(s: TaskStatus): [Tone, string] {
-  if (s === 'COMPLETED') {return ['ok', '✓'];}
-  if (s === 'FAILED' || s.endsWith('_REJECTED')) {return ['danger', '✕'];}
-  if (s === 'CANCELLED') {return ['muted', '⊘'];}
-  if (s.endsWith('_REVIEW') || s === 'READY_TO_MERGE') {return ['warn', '◔'];}
-  if (s === 'NEW' || s === 'QUEUED') {return ['neutral', s === 'NEW' ? '○' : '⋯'];}
+  const exact = EXACT_BADGES[s];
+  if (exact) {
+    return exact;
+  }
+  if (s.endsWith('_REJECTED')) {
+    return ['danger', '✕'];
+  }
+  if (s.endsWith('_REVIEW')) {
+    return ['warn', '◔'];
+  }
   return ['info', '◐'];
 }
 

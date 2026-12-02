@@ -303,6 +303,13 @@ def create_app(service: FactoryService) -> FastAPI:
     async def list_projects() -> list[dict[str, Any]]:
         return service.list_projects()
 
+    @app.get("/projects/{project_id}/branches")
+    async def list_project_branches(project_id: str) -> Any:
+        try:
+            return service.list_project_branches(project_id)
+        except ProjectNotFoundError:
+            return _not_found("Project")
+
     @app.post("/projects", status_code=201)
     async def create_project(payload: dict[str, Any] = Body(...)) -> Any:
         try:

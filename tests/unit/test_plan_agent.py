@@ -1133,10 +1133,80 @@ Version: 2
         paths = [err.details.get("path") for err in val_res.errors]
         self.assertIn("artifacts", paths)
         self.assertTrue(any("exceeds" in err.message for err in val_res.errors))
+        self.assertTrue(
+            any(
+                str(len(large_text)) in err.message and str(MAX_PLAN_CHARS) in err.message
+                for err in val_res.errors
+            )
+        )
 
         # Execute should also be REJECTED
         exec_res = agent.execute(req)
         self.assertEqual(exec_res.status, "REJECTED")
+
+    def test_spec_plus_plan_75k_chars_passes(self):
+        """Test that combined SPEC+PLAN around 75,000 chars passes validation."""
+        spec_art = Artifact(
+            id="spec-30k",
+            type="SPEC",
+            name="SPEC.md",
+            version="1",
+            content={"format": "markdown", "text": "x" * 30_000},
+            created_by="agent-spec",
+            created_at=T_AWARE,
+            metadata={"template": "spec"},
+        )
+        plan_art = Artifact(
+            id="plan-45k",
+            type="PLAN",
+            name="PLAN.md",
+            version="1",
+            content={"format": "markdown", "text": "y" * 45_000},
+            created_by="agent-plan",
+            created_at=T_AWARE,
+            metadata={"template": "plan"},
+        )
+        req = self._make_request(spec_artifact=spec_art, plan_artifact=plan_art).model_copy(
+            update={
+                "feedback": [
+                    ApprovalFeedback(
+                        approval_id="app-1",
+                        reviewer="alice",
+                        decision="REQUEST_CHANGES",
+                        comment="Revise",
+                    )
+                ]
+            }
+        )
+        agent, _ = self._make_agent([self.valid_reply])
+        val_res = agent.validate(req)
+        self.assertTrue(val_res.valid)
+
+    def test_small_context_model_rejects_input_over_model_budget(self):
+        """PlanAgent configured with 8k model rejects SPEC exceeding model budget."""
+        spec_art = Artifact(
+            id="spec-10k",
+            type="SPEC",
+            name="SPEC.md",
+            version="1",
+            content={"format": "markdown", "text": "x" * 10_000},
+            created_by="agent-spec",
+            created_at=T_AWARE,
+            metadata={"template": "spec"},
+        )
+        req = self._make_request(spec_artifact=spec_art)
+        agent, _ = self._make_agent(
+            [self.valid_reply],
+            model="gpt-4",
+            parameters={"max_tokens": 2048},
+        )
+        res = agent.execute(req)
+        self.assertEqual(res.status, "REJECTED")
+        self.assertEqual(res.errors[0].code, "VALIDATION_FAILED")
+        msg = res.errors[0].message
+        self.assertIn("10000", msg)
+        self.assertIn("8192", msg)
+        self.assertIn("gpt-4", msg)
 
 
 if __name__ == "__main__":

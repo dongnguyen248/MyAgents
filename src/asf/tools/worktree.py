@@ -43,14 +43,28 @@ import shutil
 import subprocess
 import threading
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+from asf.agents._shared.security import redact_text
 from asf.tools.ports import SandboxError
 from asf.tools.worktree_retention import worktree_branch_name
 
 __all__ = ["GitWorktreeWorkspace", "WorktreeError", "validate_run_id"]
 
 logger = logging.getLogger(__name__)
+
+_MAX_REASON_CHARS = 200
+
+
+@dataclass(frozen=True)
+class _WorktreeTarget:
+    project_root: Path
+    path: Path
+    branch: str
+    ref: str
+    existing: bool
+
 
 #: Run ids become branch names (``asf/<run_id>``) and directory
 #: names: start alphanumeric, then alphanumerics, dash, underscore.
@@ -65,6 +79,41 @@ _COMMITTER = ("-c", "user.name=AI Software Agents", "-c", "user.email=asf@localh
 
 class WorktreeError(SandboxError):
     """A git worktree operation failed."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        operation: str | None = None,
+        reason: str | None = None,
+        ref: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.operation = operation
+        self.reason = reason
+        self.ref = ref
+
+
+def _sanitize_git_detail(detail: str, *paths: Path) -> str:
+    sanitized = detail
+    for path in paths:
+        for variant in (str(path), str(path.resolve()), path.as_posix()):
+            if variant:
+                sanitized = sanitized.replace(variant, "<path>")
+    return redact_text(sanitized).strip()[:_MAX_REASON_CHARS]
+
+
+def _classify_worktree_failure(detail: str, ref: str, *paths: Path) -> str:
+    lower = detail.lower()
+    if "already used by worktree" in lower:
+        return "Worktree branch is already checked out in another worktree"
+    if "missing but already registered" in lower or "'prune' or 'remove' to clear" in lower:
+        return "Stale worktree registration exists in repository metadata"
+    if "already exists" in lower:
+        return "Worktree target directory already exists"
+    if "invalid reference" in lower or "not a valid object name" in lower:
+        return f"Git ref '{ref}' does not exist in repository"
+    return _sanitize_git_detail(detail, *paths) or "Git worktree operation failed"
 
 
 def validate_run_id(run_id: str) -> str:
@@ -88,10 +137,21 @@ def _validate_ref(ref: str) -> str:
     return ref
 
 
-def run_git(repo: Path, *args: str) -> str:
-    """Runs git in ``repo`` (argv list, no shell) and returns stdout."""
+def _log_worktree_failure(project_id: str, run_id: str, ref: str, exc: WorktreeError) -> None:
+    logger.warning(
+        "Worktree setup failed (project=%s run=%s operation=%s ref=%s reason=%s)",
+        project_id,
+        run_id,
+        exc.operation or "worktree",
+        exc.ref or ref,
+        exc.reason or "worktree operation failed",
+    )
+
+
+def _run_git_proc(repo: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+    op = args[0] if args else "git"
     try:
-        proc = subprocess.run(
+        return subprocess.run(
             ["git", "-C", str(repo), *args],
             capture_output=True,
             text=True,
@@ -100,15 +160,30 @@ def run_git(repo: Path, *args: str) -> str:
             check=False,
         )
     except OSError as error:
-        raise WorktreeError(f"Could not run git in {repo}: {error}") from None
+        raise WorktreeError(
+            f"Could not run git in {repo}: {error}",
+            operation=op,
+            reason=_sanitize_git_detail(str(error), repo),
+        ) from None
     except subprocess.TimeoutExpired:
         raise WorktreeError(
             f"git {' '.join(args[:2])} timed out in {repo}",
+            operation=op,
+            reason=f"Git {op} timed out",
         ) from None
+
+
+def run_git(repo: Path, *args: str) -> str:
+    """Runs git in ``repo`` (argv list, no shell) and returns stdout."""
+    op = args[0] if args else "git"
+    proc = _run_git_proc(repo, args)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip().splitlines()
+        last = detail[-1] if detail else "unknown error"
         raise WorktreeError(
-            f"git {' '.join(args)} failed in {repo}: {detail[-1] if detail else 'unknown error'}",
+            f"git {' '.join(args)} failed in {repo}: {last}",
+            operation=op,
+            reason=_sanitize_git_detail(last, repo),
         )
     return proc.stdout
 
@@ -124,6 +199,7 @@ class GitWorktreeWorkspace:
     ) -> None:
         self._root = Path(worktrees_root)
         self._run_branches: dict[str, str] = {}
+        self._allow_existing_branches: set[str] = set()
         self._cleanup_completed = cleanup_completed
         self._ensure_lock = threading.Lock()
         self._git_cache: dict[Path, bool] = {}
@@ -178,21 +254,24 @@ class GitWorktreeWorkspace:
             if (path / ".git").exists():
                 return path
             path.parent.mkdir(parents=True, exist_ok=True)
-            existing = run_git(project_root, "branch", "--list", branch).strip()
-            if existing:
-                # A kept branch from an earlier finish (e.g. a run
-                # resumed after the backend restarted): reopen it.
-                run_git(project_root, "worktree", "add", str(path), branch)
-            else:
-                run_git(
-                    project_root,
-                    "worktree",
-                    "add",
-                    "-b",
-                    branch,
-                    str(path),
-                    ref,
+            try:
+                existing = run_git(project_root, "branch", "--list", branch).strip()
+                if existing and run_id not in self._allow_existing_branches:
+                    raise WorktreeError(
+                        f"Working branch {branch!r} already exists",
+                        operation="create_worktree",
+                        reason="Working branch already exists",
+                        ref=ref,
+                    )
+                if not existing:
+                    self._verify_ref(project_root, ref)
+                self._create_worktree(
+                    _WorktreeTarget(project_root, path, branch, ref, existing=bool(existing))
                 )
+                self._allow_existing_branches.add(run_id)
+            except WorktreeError as exc:
+                _log_worktree_failure(project_id, run_id, ref, exc)
+                raise
             logger.info(
                 "Created worktree for run %s of project %s at %s (branch %s)",
                 run_id,
@@ -201,6 +280,43 @@ class GitWorktreeWorkspace:
                 branch,
             )
             return path
+
+    def register_run_branch(
+        self, run_id: str, branch: str, *, allow_existing: bool = False
+    ) -> None:
+        self._run_branches[run_id] = branch
+        if allow_existing:
+            self._allow_existing_branches.add(run_id)
+
+    def _verify_ref(self, project_root: Path, ref: str) -> None:
+        try:
+            run_git(project_root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        except WorktreeError:
+            raise WorktreeError(
+                f"Target git ref {ref!r} does not exist in repository",
+                operation="resolve_ref",
+                reason=f"Git ref '{ref}' does not exist in repository",
+                ref=ref,
+            ) from None
+
+    def _create_worktree(self, target: _WorktreeTarget) -> None:
+        args = (
+            ("worktree", "add", str(target.path), target.branch)
+            if target.existing
+            else ("worktree", "add", "-b", target.branch, str(target.path), target.ref)
+        )
+        try:
+            run_git(target.project_root, *args)
+        except WorktreeError as exc:
+            reason = _classify_worktree_failure(
+                str(exc), target.ref, target.project_root, target.path
+            )
+            raise WorktreeError(
+                f"Failed to create worktree ({reason})",
+                operation="create_worktree",
+                reason=reason,
+                ref=target.ref,
+            ) from None
 
     def reset_if_dirty(self, worktree: Path) -> bool:
         """Resets a worktree to HEAD when it holds uncommitted changes.

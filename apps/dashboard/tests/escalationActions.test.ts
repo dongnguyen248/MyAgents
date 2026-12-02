@@ -214,7 +214,7 @@ test('the test-stop panel offers both skip scopes and never shows a budget', () 
   assert.doesNotMatch(testStopSource, /\.budget/);
 });
 
-import { isCiEscalation } from '../src/lib/escalationActions.ts';
+import { canResumeEscalation, isCiEscalation, isEnvFailureStop } from '../src/lib/escalationActions.ts';
 
 test('CI_ESCALATED gates buttons to recheck_ci and cancel only', () => {
   const ciWaiting = waiting({
@@ -229,4 +229,35 @@ test('CI_ESCALATED gates buttons to recheck_ci and cancel only', () => {
   );
   assert.match(panelSource, /isCiEscalation/);
   assert.match(panelSource, /Re-check CI/);
+});
+
+test('EscalatedPanel shows fixDiagnostics and requires acknowledgement + reason to resume', () => {
+  assert.equal(canResumeEscalation(false, 'valid reason'), false);
+  assert.equal(canResumeEscalation(true, '   '), false);
+  assert.equal(canResumeEscalation(true, 'Fixed env'), true);
+  assert.match(panelSource, /EscalationDiagnostics/);
+  assert.match(panelSource, /fixDiagnostics/);
+  assert.match(panelSource, /I have read the escalation reason and diagnostics/);
+  assert.match(panelSource, /canResumeEscalation/);
+});
+
+test('ENV_FAILURE is distinct from NO_TESTS and offers retest/replace without skip_tests', () => {
+  const envRun = workflow({
+    waiting: waiting({
+      stage: 'TEST_ESCALATED',
+      escalationReason: 'ENV_FAILURE',
+      reason: "Environment/baseline test failure in 'pytest -q'",
+      suggestedActions: ['resume', 'replace_test_commands', 'cancel'],
+    }),
+  });
+  assert.equal(isEnvFailureStop(envRun), true);
+  assert.equal(isTestStop(envRun), false);
+  assert.match(escalationSummaryFor(envRun), /environment or baseline issue/);
+  assert.deepEqual(escalationButtonsFor(envRun.waiting), [
+    'resume',
+    'replace_test_commands',
+    'cancel',
+  ]);
+  assert.match(panelSource, /isEnvFailureStop/);
+  assert.match(panelSource, /TestStopPanel/);
 });

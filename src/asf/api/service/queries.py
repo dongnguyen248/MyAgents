@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from asf.agents._shared.security import redact_text
@@ -31,6 +32,7 @@ from asf.api.service import (
     _WORKFLOW_TYPES,
     _ZERO_AGENT_METRICS,
     MetricsProtocol,
+    ProjectNotFoundError,
     _camelize,
     _iso,
     now_activity,
@@ -53,6 +55,8 @@ from asf.orchestrator.ci_push_state import run_traceability_fields
 from asf.orchestrator.code_loop import ESCALATED_STAGE, FIX_STAGE, FIX_STEP, REWORK_STAGE
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.run_report import detail_run_report
+from asf.tools.branch_integration import list_project_branches as _list_repo_branches
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
@@ -585,6 +589,7 @@ class QueriesMixin(QueueMixin):
                 "FAILED",
                 "COMPLETED",
                 "CANCELLED",
+                "BLOCKED",
             ):
                 stages.append(stage)
         return stages
@@ -605,7 +610,7 @@ class QueriesMixin(QueueMixin):
         sequence = ["NEW"]
         for step in definition.steps:
             sequence.extend(step.generated_stages())
-        sequence.extend(["COMPLETED", "FAILED", "CANCELLED"])
+        sequence.extend(["COMPLETED", "FAILED", "CANCELLED", "BLOCKED"])
         stage = run.state.stage
         current_index = sequence.index(stage) if stage in sequence else None
         # Code-loop stages are injected by the loop graph and appear
@@ -616,11 +621,11 @@ class QueriesMixin(QueueMixin):
         # before the loop resolve by the usual index rules, then add
         # the loop's own synthetic step below.
         loop_stage: str | None = stage if stage in _LOOP_STAGES else None
-        if status == "FAILED":
+        if status in ("FAILED", "BLOCKED"):
             before = self._stage_before_failure(run)
             if before in _LOOP_STAGES:
                 loop_stage = before
-        if loop_stage is not None and status not in ("COMPLETED", "CANCELLED", "FAILED"):
+        if loop_stage is not None and status not in ("COMPLETED", "CANCELLED", "FAILED", "BLOCKED"):
             testing_step = next(
                 (
                     step
@@ -641,7 +646,7 @@ class QueriesMixin(QueueMixin):
         # terminal stage itself sits past every step in the sequence
         # and would mark them all done.
         terminal_from_index: int | None = None
-        if status in ("CANCELLED", "FAILED"):
+        if status in ("CANCELLED", "FAILED", "BLOCKED"):
             stage_before = self._stage_before_failure(run)
             if stage_before in sequence:
                 terminal_from_index = sequence.index(stage_before)
@@ -681,7 +686,7 @@ class QueriesMixin(QueueMixin):
         # tests when a test report exists, otherwise Review code); for
         # any other stage, the step that generates that stage.
         forced_failed: str | None = None
-        if status == "FAILED":
+        if status in ("FAILED", "BLOCKED"):
             failed_stage = self._stage_before_failure(run)
             if failed_stage == FIX_STAGE:
                 if "TEST_REPORT" in run.artifacts:
@@ -716,7 +721,7 @@ class QueriesMixin(QueueMixin):
                     main_state = "done"
                 else:
                     main_state = "active"
-            elif status == "FAILED":
+            elif status in ("FAILED", "BLOCKED"):
                 if main_id == forced_failed and not failure_marked:
                     main_state, failure_marked = "failed", True
                 elif step.produces and set(step.produces) <= produced:
@@ -764,7 +769,7 @@ class QueriesMixin(QueueMixin):
                 )
         if loop_stage is not None and status != "CANCELLED":
             budget = self._fix_budget(run)
-            if status == "FAILED":
+            if status in ("FAILED", "BLOCKED"):
                 fix_state = "failed"
             elif loop_stage == FIX_STAGE:
                 fix_state = "active"
@@ -772,7 +777,7 @@ class QueriesMixin(QueueMixin):
                 fix_state = "rejected"
             else:
                 fix_state = "escalated"
-            if status != "FAILED":
+            if status not in ("FAILED", "BLOCKED"):
                 # Review delivered the verdict that opened this cycle
                 # (the index rules already mark it done); testing
                 # shows whether this cycle has produced a report.
@@ -808,12 +813,12 @@ class QueriesMixin(QueueMixin):
         if stage == f"{step.stage}_REVIEW" or stage == f"{step.stage}_ESCALATED":
             # A run that died while sitting at this gate is failed, not
             # active — nothing is still being decided on it.
-            return "failed" if status == "FAILED" else "active"
+            return "failed" if status in ("FAILED", "BLOCKED") else "active"
         if stage == f"{step.stage}_REJECTED":
             return "rejected"
         if stage == f"{step.stage}_APPROVED":
             return "done"
-        if status in ("CANCELLED", "FAILED"):
+        if status in ("CANCELLED", "FAILED", "BLOCKED"):
             # Done only if the run had already passed this gate when it
             # ended; the gate it died at, and every later gate, were
             # never approved — a cancelled run shows them cancelled, a
@@ -839,7 +844,7 @@ class QueriesMixin(QueueMixin):
         are recorded just before the FAIL transition. Without this, a
         failed run showed a red step but never the reason.
         """
-        if status != "FAILED" or not run.errors:
+        if status not in ("FAILED", "BLOCKED") or not run.errors:
             return None
         error = run.errors[-1]
         return {
@@ -885,13 +890,20 @@ class QueriesMixin(QueueMixin):
         activity = {**base, "kind": kind if kind != "NONE" else "STEP_RUNNING"}
         return now_activity.enrich_activity(self, run, activity) if detail else activity
 
+    @staticmethod
+    def _split_meta(context: Any) -> tuple[Mapping[str, Any], str | None]:
+        if not isinstance(context, Mapping):
+            return {}, None
+        raw = context.get("split")
+        split = raw if isinstance(raw, Mapping) else {}
+        err = context.get("splitError")
+        return split, err if isinstance(err, str) else None
+
     def _workflow_view(self, run: WorkflowExecution, *, detail: bool = False) -> dict[str, Any]:
         definition = self._definition(run)
         status = self._display_status(run)
         steps = self._step_states(run, definition, status) if definition else []
-        raw_split = run.context.get("split") if isinstance(run.context, Mapping) else None
-        split: Mapping[str, Any] = raw_split if isinstance(raw_split, Mapping) else {}
-        split_error = run.context.get("splitError") if isinstance(run.context, Mapping) else None
+        split, split_error = self._split_meta(run.context)
         return {
             "id": run.id,
             "taskId": run.task_id,
@@ -899,17 +911,19 @@ class QueriesMixin(QueueMixin):
             "projectId": run.project_id,
             "type": self._workflow_type(run),
             "status": status,
+            "blockedReason": run.blocked_reason,
+            "branchName": run.branch_name,
+            "targetBranch": run.target_branch,
+            "pushedCommitSha": run.pushed_commit_sha,
+            "ciVerifiedCommitSha": run.ci_verified_commit_sha,
+            "integrationSteps": dict(run.integration_steps),
+            "teamsReportStatus": run.teams_report_status,
+            "report": detail_run_report(run, definition, status, detail),
             "error": self._run_error(run, status),
-            # Split lineage: set on the child runs of an auto-split
-            # task; splitError is set instead when decomposition was
-            # attempted and failed (the run then proceeds whole).
             "parentTaskId": split.get("parentTaskId"),
             "splitIndex": split.get("index"),
             "splitTotal": split.get("total"),
-            "splitError": split_error if isinstance(split_error, str) else None,
-            # "complex" when the run's requirement was classified as
-            # oversized at start: every agent call is upgraded to the
-            # shared model (see COMPLEX_REQUIREMENT_CHARS).
+            "splitError": split_error,
             "modelTier": run.context.get("modelTier"),
             # Approval gates this task asked to skip at creation; the
             # matching approval steps render as "skipped" once passed.
@@ -1021,6 +1035,15 @@ class QueriesMixin(QueueMixin):
     # ------------------------------------------------------------------
     # projects
     # ------------------------------------------------------------------
+
+    def list_project_branches(self, project_id: str) -> dict[str, Any]:
+        if project_id not in self._projects:
+            raise ProjectNotFoundError(f"Project '{project_id}' not found")
+        profile = getattr(self, "_project_profiles", {}).get(project_id) or {}
+        repo = profile.get("repository")
+        raw_path = repo.get("path") if isinstance(repo, Mapping) else None
+        repo_path = Path(str(raw_path).strip()) if raw_path and str(raw_path).strip() else None
+        return _list_repo_branches(project_id, repo_path)
 
     def list_projects(self) -> list[dict[str, Any]]:
         runs = self._runs()

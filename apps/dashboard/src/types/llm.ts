@@ -1,3 +1,5 @@
+export type PromptStyle = 'standard' | 'conversational';
+
 /** A named model endpoint: what an agent points at when it needs a model. */
 export interface LlmProfile {
   id: string;
@@ -7,6 +9,8 @@ export interface LlmProfile {
   provider: string;
   baseUrl: string;
   model: string;
+  /** Prompt packaging style: standard (system+user) or conversational (single user turn). */
+  promptStyle?: PromptStyle;
   /** Models the last "load models" call returned, when the backend caches them. */
   models?: string[];
   /** The key itself is never returned; only whether one is stored. */
@@ -22,6 +26,7 @@ export interface LlmProfileInput {
   provider: string;
   baseUrl: string;
   model: string;
+  promptStyle?: PromptStyle;
   /** Cache of the model ids the dashboard last loaded for this endpoint. */
   models?: string[];
   apiKey?: string;

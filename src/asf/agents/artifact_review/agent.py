@@ -5,21 +5,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import ValidationError
-
-from asf.agents._shared.code_agents import MAX_REPLY_CHARS, MAX_TEXT_CHARS, linked_metadata
+from asf.agents._shared.code_agents import MAX_TEXT_CHARS, linked_metadata
 from asf.agents._shared.harness import HarnessComponents, fingerprint
 from asf.agents._shared.model_call import call_model
 from asf.agents._shared.model_errors import invalid_response
-from asf.agents._shared.parsing import strip_code_fence
-from asf.agents._shared.response_diagnostics import (
-    diagnostic_details,
-    error_offset,
-    evidence_for,
-    log_excerpt,
-)
+from asf.agents._shared.response_diagnostics import diagnostic_details, evidence_for
 from asf.agents._shared.routing import tier_metadata
-from asf.agents._shared.schema_reason import schema_problems, schema_reason
 from asf.agents.artifact_review.checks import DEFAULT_MAX_TASKS, run_mechanical_checks
 from asf.agents.artifact_review.prompts import (
     MAX_FINDINGS,
@@ -36,6 +27,12 @@ from asf.agents.artifact_review.prompts import (
     stage_of,
 )
 from asf.agents.artifact_review.render import render_review_markdown
+from asf.agents.artifact_review.repair import (
+    DEFAULT_MAX_SCHEMA_REPAIRS,
+    RepairConfig,
+    review_with_repair,
+    validate_review_response,
+)
 from asf.agents.artifact_review.verdict import (
     DEFAULT_BLOCK_ON,
     derive_verdict,
@@ -79,6 +76,8 @@ class ArtifactReviewSettings:
     max_tasks: int = DEFAULT_MAX_TASKS
     harness: HarnessComponents | None = None
     model_profile: str | None = None
+    max_schema_repairs: int = DEFAULT_MAX_SCHEMA_REPAIRS
+    fallback_models: tuple[str, ...] = ()
 
 
 class ArtifactReviewAgent(BaseAgent):
@@ -135,8 +134,7 @@ class ArtifactReviewAgent(BaseAgent):
             target=target,
             harness=self._settings.harness,
         )
-        response = self._call_model(request, messages)
-        review = _parse_review(response, request)
+        review, response = self._review_with_repair(request, messages)
         previous = _previous_ai_findings(target)
         merged = merge_findings(previous, list(review.findings))
         content = ArtifactReviewContent.model_construct(
@@ -145,20 +143,45 @@ class ArtifactReviewAgent(BaseAgent):
         )
         return self._assemble(request, target, content, response)
 
-    def _call_model(self, request: AgentRequest, messages: list[ModelMessage]) -> ModelResponse:
+    def _review_with_repair(
+        self, request: AgentRequest, messages: list[ModelMessage]
+    ) -> tuple[ArtifactReviewContent, ModelResponse]:
+        config = RepairConfig(
+            request=request,
+            messages=messages,
+            primary_model=self._settings.model,
+            fallback_models=self._settings.fallback_models,
+            max_repairs=self._settings.max_schema_repairs,
+        )
+        return review_with_repair(
+            config,
+            lambda msgs, mdl, fb: self._call_model(request, msgs, model=mdl, is_fallback=fb),
+        )
+
+    def _call_model(
+        self,
+        request: AgentRequest,
+        messages: list[ModelMessage],
+        *,
+        model: str | None = None,
+        is_fallback: bool = False,
+    ) -> ModelResponse:
+        metadata: dict[str, Any] = {
+            "requestId": request.request_id,
+            "agentId": self.metadata.id,
+            "cachePrefixMessages": 1,
+            **tier_metadata(request.context),
+        }
+        if is_fallback and model is not None and model in self._settings.fallback_models:
+            metadata["authorizedFallbackModel"] = model
         try:
             return call_model(
                 self._runtime.models,
                 ModelRequest(
                     messages=messages,
-                    model=self._settings.model,
+                    model=model if model is not None else self._settings.model,
                     parameters=dict(self._settings.parameters or {}),
-                    metadata={
-                        "requestId": request.request_id,
-                        "agentId": self.metadata.id,
-                        "cachePrefixMessages": 1,
-                        **tier_metadata(request.context),
-                    },
+                    metadata=metadata,
                 ),
             )
         except ModelGatewayError as exc:
@@ -262,26 +285,10 @@ def _cap_findings(findings: list[Finding]) -> list[Finding]:
 
 
 def _parse_review(response: ModelResponse, request: AgentRequest) -> ArtifactReviewContent:
-    raw = response.content
-    if len(raw) > MAX_REPLY_CHARS or not raw.strip():
-        raise invalid_response(
-            "Artifact review response is empty or exceeds the size limit",
-            details=diagnostic_details(evidence_for(response)),
-        )
-    stripped = strip_code_fence(raw)
-    try:
-        return ArtifactReviewContent.model_validate_json(stripped)
-    except (ValueError, ValidationError, RecursionError) as exc:
-        logger.warning(
-            "artifact review reply rejected: %s (replyChars=%d finishReason=%s)",
-            schema_problems(exc),
-            len(raw),
-            response.finish_reason,
-        )
-        reason = schema_reason(exc, stripped)
-        evidence = evidence_for(response, offset=error_offset(exc, stripped), excerpt_text=stripped)
-        log_excerpt(evidence, task_id=request.task_id, request_id=request.request_id)
-        raise invalid_response(
-            f"Artifact review response does not match the required schema: {reason}",
-            details=diagnostic_details(evidence, {"reason": reason}),
-        ) from None
+    content, reason, details = validate_review_response(response, request)
+    if content is not None:
+        return content
+    raise invalid_response(
+        f"Artifact review response does not match the required schema: {reason}",
+        details=details,
+    )

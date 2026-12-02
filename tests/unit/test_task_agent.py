@@ -3254,9 +3254,31 @@ class TaskAgentTests(unittest.TestCase):
 
         val_res = agent.validate(req)
         self.assertFalse(val_res.valid)
+        expected_total = len(large_text) + len(plan_art.content["text"])
         self.assertTrue(
-            any("exceeds" in err.message and "characters" in err.message for err in val_res.errors)
+            any(
+                "exceeds" in err.message
+                and "characters" in err.message
+                and str(expected_total) in err.message
+                and str(MAX_TASK_CHARS) in err.message
+                for err in val_res.errors
+            )
         )
+
+    def test_spec_plus_plan_75k_chars_passes(self):
+        """Test that combined SPEC+PLAN around 75,000 chars passes TaskAgent validation."""
+        spec_art = self._make_spec_artifact(text="x" * 30_000)
+        plan_text = (
+            "# PLAN: Test Plan\n## Linked SPEC\nID: spec-123\nVersion: 1\n## Milestones\n"
+            "### M1: Setup\n- Deliverables: "
+            + ("d" * 45_000)
+            + "\n- Acceptance criteria: OK\n- Depends on: none"
+        )
+        plan_art = self._make_plan_artifact(text=plan_text)
+        req = self._make_request(spec_artifact=spec_art, plan_artifact=plan_art)
+        agent, _ = self._make_agent([self.valid_reply])
+        val_res = agent.validate(req)
+        self.assertTrue(val_res.valid)
 
     def test_max_task_chars_at_limit_passes(self):
         """Test that SPEC + PLAN at exactly MAX_TASK_CHARS passes validation."""

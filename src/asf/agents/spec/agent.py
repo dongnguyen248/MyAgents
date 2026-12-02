@@ -16,6 +16,7 @@ from asf.agents._shared.reply_text import (
     unwrap_code_fence,
 )
 from asf.agents._shared.request_checks import (
+    agent_input_limit,
     artifacts_of,
     check_agent_id,
     check_attempt,
@@ -32,6 +33,7 @@ from asf.agents.spec.prompts import (
     SpecTemplate,
     build_spec_messages,
 )
+from asf.common.constants.limits import MAX_SPEC_INPUT_CHARS
 from asf.contracts.models import (
     AgentMetadata,
     AgentRequest,
@@ -190,7 +192,7 @@ def _merge_response(first: ModelResponse, second: ModelResponse) -> ModelRespons
 # Generous on purpose: users paste whole briefs/test-case documents as
 # the requirement. 200k chars matches the task agent's text cap
 # (MAX_TASK_TEXT_CHARS); the old 20k cap failed real first runs.
-MAX_REQUIREMENT_CHARS: int = 200_000
+MAX_REQUIREMENT_CHARS: int = MAX_SPEC_INPUT_CHARS
 
 
 @dataclass(frozen=True)
@@ -202,7 +204,9 @@ class SpecSettings:
     harness: HarnessComponents | None = None
 
 
-def _check_requirement(request: AgentRequest) -> list[Issue]:
+def _check_requirement(
+    request: AgentRequest, limit: int = MAX_SPEC_INPUT_CHARS, model: str | None = None
+) -> list[Issue]:
     if "requirement" not in request.input:
         return [Issue("input.requirement", "Missing requirement in input")]
     requirement = request.input["requirement"]
@@ -210,8 +214,12 @@ def _check_requirement(request: AgentRequest) -> list[Issue]:
         return [Issue("input.requirement", "input.requirement must be a string")]
     if not requirement.strip():
         return [Issue("input.requirement", "input.requirement must be non-empty")]
-    if len(requirement) > MAX_REQUIREMENT_CHARS:
-        message = f"input.requirement exceeds maximum length of {MAX_REQUIREMENT_CHARS} characters"
+    if len(requirement) > limit:
+        suffix = f" for model {model}" if model else ""
+        message = (
+            f"input.requirement is {len(requirement)} characters, "
+            f"exceeds maximum length of {limit} characters{suffix}"
+        )
         return [Issue("input.requirement", message)]
     return []
 
@@ -314,9 +322,10 @@ class SpecAgent(BaseAgent):
 
     def _check(self, request: AgentRequest) -> list[Issue]:
         agent_id_message = f"agentId '{request.agent_id}' does not match '{self.metadata.id}'"
+        limit = agent_input_limit(MAX_SPEC_INPUT_CHARS, self._model, self._parameters)
         validators = [
             lambda: check_agent_id(request, self.metadata.id, agent_id_message),
-            lambda: _check_requirement(request),
+            lambda: _check_requirement(request, limit=limit, model=self._model),
             lambda: check_language(request, "input.language must be a non-empty string"),
             lambda: _check_spec_count(request),
             lambda: _check_revision(request),

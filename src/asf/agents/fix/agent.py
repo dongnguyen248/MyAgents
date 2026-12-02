@@ -38,6 +38,7 @@ from asf.agents._shared.repair import (
 from asf.agents._shared.repomap import build_repo_map
 from asf.agents._shared.report_tail import tail_artifact_for_prompt
 from asf.agents._shared.routing import tier_metadata
+from asf.agents._shared.security import redact_text
 from asf.agents.base import (
     AgentErrorOptions,
     AgentExecutionError,
@@ -46,11 +47,15 @@ from asf.agents.base import (
     Issue,
 )
 from asf.agents.fix.compose import (
+    BaseSnapshotRepository,
     check_completeness,
     check_delete_targets,
+    check_non_noop_fix,
     compose_replacement,
     effective_existing,
+    fix_metadata,
     replaceable_paths,
+    resolve_base_provenance,
 )
 from asf.agents.fix.prompts import FixMessageOptions, FixPrompts, build_fix_messages
 from asf.agents.implement.prompts import CodeMarkdownContext, render_code_markdown
@@ -75,6 +80,9 @@ _MAX_PREVIOUS_ERROR_CHARS = 2000
 _REPORT_TYPES = {"CODE_REVIEW", "TEST_REPORT"}
 
 
+_MAX_REPAIR_ATTEMPTS = 3
+
+
 @dataclass(frozen=True)
 class FixSettings:
     prompts: FixPrompts
@@ -91,9 +99,9 @@ class FixSettings:
             raise ValueError(
                 f"edit_format must be 'blocks' or 'json', got {self.edit_format!r}",
             )
-        if self.repair_attempts not in (0, 1):
+        if not 0 <= self.repair_attempts <= _MAX_REPAIR_ATTEMPTS:
             raise ValueError(
-                f"repair_attempts must be 0 or 1, got {self.repair_attempts!r}",
+                f"repair_attempts must be 0..{_MAX_REPAIR_ATTEMPTS}, got {self.repair_attempts!r}",
             )
 
 
@@ -112,6 +120,8 @@ class _FixRun:
     item: dict[str, Any]
     previous_changeset: ChangeSet
     effective_existing: dict[str, str]
+    base_commit_sha: str | None = None
+    base_snapshot_fingerprint: str | None = None
 
 
 def _reports(request: AgentRequest) -> list[Artifact]:
@@ -303,6 +313,8 @@ class FixAgent(BaseAgent):
         expected = item["expectedFiles"]
         existing = self._read_existing(expected, ref)
         previous_changeset = code_changeset(code)
+        provenance = resolve_base_provenance(self._repository, ref, previous_changeset)
+        base_sha, snap_fp = provenance if provenance is not None else (None, None)
         return _FixRun(
             request=request,
             spec=artifact_of(request, "SPEC"),
@@ -317,16 +329,17 @@ class FixAgent(BaseAgent):
             item=item,
             previous_changeset=previous_changeset,
             effective_existing=effective_existing(existing, previous_changeset),
+            base_commit_sha=base_sha,
+            base_snapshot_fingerprint=snap_fp,
         )
 
     def _read_existing(self, expected: list[str], ref: str) -> dict[str, str]:
         existing: dict[str, str] = {}
+        reader = getattr(self._repository, "read_base_file", self._repository.read_file)
         try:
             for path in expected:
                 try:
-                    existing[path] = self._repository.read_file(
-                        path, ref, max_bytes=MAX_FILE_SIZE_BYTES
-                    )
+                    existing[path] = reader(path, ref, max_bytes=MAX_FILE_SIZE_BYTES)
                 except FileNotFoundInRepository:
                     continue
         except FileTooLargeError:
@@ -335,9 +348,16 @@ class FixAgent(BaseAgent):
                 "Base file exceeds the read limit",
                 AgentErrorOptions(category="VALIDATION", retryable=False, status="REJECTED"),
             ) from None
-        except RepositoryError:
+        except RepositoryError as exc:
+            detail = redact_text(str(exc))[:300]
             raise AgentExecutionError(
-                "REPOSITORY_ERROR", "Could not read the base repository"
+                "REPOSITORY_ERROR",
+                "Could not read the base repository",
+                AgentErrorOptions(
+                    category="INTEGRATION",
+                    retryable=False,
+                    details={"reason": detail} if detail else {},
+                ),
             ) from None
         return existing
 
@@ -439,13 +459,10 @@ class FixAgent(BaseAgent):
             ) from None
 
     def _validate_replacement(self, run: _FixRun, changeset: ChangeSet) -> ChangeSet:
+        base_repo = BaseSnapshotRepository(self._repository)
         try:
-            changeset = normalize_changeset_operations(
-                changeset,
-                run.ref,
-                self._repository,
-            )
-            issues = validate_changeset(changeset, run.expected, run.ref, self._repository)
+            changeset = normalize_changeset_operations(changeset, run.ref, base_repo)
+            issues = validate_changeset(changeset, run.expected, run.ref, base_repo)
         except RepositoryError:
             raise AgentExecutionError(
                 "REPOSITORY_ERROR",
@@ -460,6 +477,8 @@ class FixAgent(BaseAgent):
                 ),
                 details=issues,
             )
+        if self._settings.repair_attempts > 0:
+            check_non_noop_fix(run.previous_changeset, changeset)
         return changeset
 
     def _assemble(
@@ -511,7 +530,7 @@ class FixAgent(BaseAgent):
             created_by=self.metadata.id,
             created_at=self._runtime.clock(),
             metadata={
-                **_fix_metadata(run),
+                **fix_metadata(run),
                 "harnessFingerprint": self._harness_fingerprint(),
             },
         )
@@ -521,19 +540,3 @@ class FixAgent(BaseAgent):
         if len(codes) == 1 and codes[0].version.isdecimal():
             return int(codes[0].version)
         return 0
-
-
-def _fix_metadata(run: _FixRun) -> dict[str, Any]:
-    return {
-        "taskItemId": run.item_id,
-        "specArtifactId": run.spec.id,
-        "specVersion": run.spec.version,
-        "planArtifactId": run.plan.id,
-        "planVersion": run.plan.version,
-        "taskArtifactId": run.task.id,
-        "taskVersion": run.task.version,
-        "baseRef": run.ref,
-        "revisionOf": run.code.id,
-        "fixedReviewIds": [a.id for a in run.reports if a.type == "CODE_REVIEW"],
-        "fixedTestReportIds": [a.id for a in run.reports if a.type == "TEST_REPORT"],
-    }

@@ -88,5 +88,14 @@ test('editing starts from the stored profile with an empty key field', () => {
     apiKey: '',
     model: 'gpt-4o',
     clearKey: false,
+    promptStyle: 'standard',
   });
+});
+
+test('promptStyle round-trips through draftFromProfile and profileInputOf', () => {
+  const convProfile = { ...PROFILE, promptStyle: 'conversational' as const };
+  const draft = draftFromProfile(convProfile);
+  assert.equal(draft.promptStyle, 'conversational');
+  const input = profileInputOf('muse', draft);
+  assert.equal(input.promptStyle, 'conversational');
 });

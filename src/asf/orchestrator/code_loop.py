@@ -76,6 +76,8 @@ def _loop_edges(graph: StageGraph, steps: dict[str, WorkflowStepDef]) -> list[Ed
         Edge(steps["test"].stage, Trigger.REQUEST_CHANGES, REWORK_STAGE),
         Edge(REWORK_STAGE, Trigger.REVISE, FIX_STAGE, "within_limit"),
         Edge(REWORK_STAGE, Trigger.REVISE, ESCALATED_STAGE, "limit_reached"),
+        Edge(FIX_STAGE, Trigger.ESCALATE, ESCALATED_STAGE),
+        Edge(REWORK_STAGE, Trigger.ESCALATE, ESCALATED_STAGE),
         Edge(ESCALATED_STAGE, Trigger.RESUME, FIX_STAGE),
         Edge(FIX_STAGE, Trigger.COMPLETE, steps["review"].stage),
         Edge(steps["test"].stage, Trigger.ADVANCE, steps["implement"].stage),

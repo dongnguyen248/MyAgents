@@ -113,7 +113,18 @@ class AgentSettings(ConfigModel):
     model_profile: str | None = None
     timeout_seconds: int | None = Field(default=None, ge=1)
     retry_policy: RetryPolicySettings | None = None
+    max_schema_repairs: int = Field(default=2, ge=0, le=5)
+    fallback_models: list[str] = Field(default_factory=list, max_length=5)
     settings: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_fallback_models(self) -> AgentSettings:
+        cleaned = [m.strip() for m in self.fallback_models if m.strip()]
+        if len(cleaned) != len(self.fallback_models):
+            raise ValueError("fallbackModels must not contain blank model names")
+        if len(cleaned) != len(set(cleaned)):
+            raise ValueError("fallbackModels entries must be unique")
+        return self
 
 
 class WatchdogConfig(ConfigModel):

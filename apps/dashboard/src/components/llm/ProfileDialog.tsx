@@ -1,7 +1,14 @@
 import { useProfileEditor, type ProfileEditor } from '../../features/llm-profiles';
 import type { LlmProfile } from '../../types/llm';
 import { Modal } from '../common/Modal';
-import { BaseUrlField, KeyField, ModelField, NameField, ProviderField } from './ProfileFields';
+import {
+  BaseUrlField,
+  KeyField,
+  ModelField,
+  NameField,
+  PromptStyleField,
+  ProviderField,
+} from './ProfileFields';
 
 function ProfileBody({ editor, profile }: { editor: ProfileEditor; profile: LlmProfile | null }) {
   const fields = { draft: editor.draft, patch: editor.patch };
@@ -17,6 +24,7 @@ function ProfileBody({ editor, profile }: { editor: ProfileEditor; profile: LlmP
         loading={editor.status.loading}
         onLoad={editor.loadModels}
       />
+      <PromptStyleField {...fields} />
       {editor.status.message && (
         <p className={editor.status.failed ? 'error-text' : 'note'} role="status">
           {editor.status.message}

@@ -21,11 +21,19 @@ from asf.tools.changeset import ChangeSet
 
 __all__ = [
     "ChangeRequestRef",
+    "CommitCheck",
     "PipelineRef",
     "PushResult",
     "HostingError",
     "HostingProvider",
 ]
+
+
+@dataclass(frozen=True)
+class CommitCheck:
+    name: str
+    status: str  # "PASS" | "FAIL" | "RUNNING" | "UNKNOWN"
+    url: str = ""
 
 
 @dataclass(frozen=True)

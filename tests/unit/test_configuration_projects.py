@@ -228,6 +228,66 @@ configuration:
             contract_dict = profile.to_contract()
             project_validator().validate(contract_dict)
 
+    def test_ci_checks_timeout_and_teams_webhook_env_validation(self):
+        from datetime import UTC, datetime
+
+        from asf.configuration.project import (
+            ProjectProfile,
+            ci_timeout_seconds_of,
+            required_ci_checks_of,
+            teams_webhook_env_of,
+        )
+        from asf.orchestrator.execution import WorkflowExecution
+
+        profile = ProjectProfile(
+            id="app",
+            name="App",
+            repository={
+                "provider": "github",
+                "requiredCiChecks": ["ci/test"],
+                "ciTimeoutSeconds": 600,
+            },
+            technology={"backend": ["python"]},
+            workflow="software-development",
+            configuration={"teamsWebhookEnv": "ASF_TEAMS_WEBHOOK"},
+        )
+        self.assertEqual(required_ci_checks_of(profile.repository), ("ci/test",))
+        self.assertEqual(ci_timeout_seconds_of(profile.repository), 600)
+        self.assertEqual(teams_webhook_env_of(profile.configuration), "ASF_TEAMS_WEBHOOK")
+
+        with self.assertRaises(ValueError):
+            ProjectProfile(
+                id="bad-url",
+                name="Bad",
+                repository={"provider": "github"},
+                technology={"backend": ["python"]},
+                workflow="software-development",
+                configuration={"teamsWebhookUrl": "https://example.invalid/hook"},
+            )
+        with self.assertRaises(ValueError):
+            ProjectProfile(
+                id="bad-timeout",
+                name="Bad",
+                repository={"provider": "github", "ciTimeoutSeconds": 5},
+                technology={"backend": ["python"]},
+                workflow="software-development",
+            )
+
+        now = datetime(2026, 12, 1, tzinfo=UTC)
+        legacy = WorkflowExecution.model_validate(
+            {
+                "id": "r-legacy",
+                "task_id": "t1",
+                "project_id": "app",
+                "state": {"stage": "COMPLETED", "revisions": {}},
+                "definition": {"id": "software-development"},
+                "started_at": now.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        )
+        self.assertIsNone(legacy.target_branch)
+        self.assertEqual(legacy.integration_steps, {})
+
 
 if __name__ == "__main__":
     unittest.main()

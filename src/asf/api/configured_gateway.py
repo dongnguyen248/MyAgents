@@ -15,6 +15,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
+from asf.common.constants.llm import (
+    DEFAULT_GITHUB_MODELS_BASE_URL,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_META_BASE_URL,
+    DEFAULT_OPENAI_BASE_URL,
+)
+from asf.integrations.conversational_prompt import wrap_prompt_style
 from asf.integrations.gemini import GeminiModelGateway
 from asf.integrations.gemini import UrlLibTransport as GeminiUrlLibTransport
 from asf.integrations.header_transport import HeaderInjectingTransport
@@ -28,12 +35,12 @@ from asf.models.ports import ModelGateway
 __all__ = ["DEFAULT_BASE_URLS", "build_configured_gateway"]
 
 DEFAULT_BASE_URLS = {
-    "openai": "https://api.openai.com/v1",
-    "github-models": "https://models.github.ai/inference",
-    "meta": "https://api.meta.ai/v1",
+    "openai": DEFAULT_OPENAI_BASE_URL,
+    "github-models": DEFAULT_GITHUB_MODELS_BASE_URL,
+    "meta": DEFAULT_META_BASE_URL,
 }
 
-_DEFAULT_TIMEOUT_SECONDS = 300.0
+_DEFAULT_TIMEOUT_SECONDS = DEFAULT_LLM_TIMEOUT_SECONDS
 
 
 def build_configured_gateway(
@@ -54,11 +61,8 @@ def build_configured_gateway(
     timeout = _profile_timeout(settings)
     if provider == "gemini":
         return _build_gemini(settings, _GatewayArgs(model, api_key, injected, timeout))
-    base_url = (settings.get("baseUrl") or "").strip() or DEFAULT_BASE_URLS.get(
-        provider,
-        "",
-    )
-    return OpenAICompatibleGateway(
+    base_url = (settings.get("baseUrl") or "").strip() or DEFAULT_BASE_URLS.get(provider, "")
+    gateway = OpenAICompatibleGateway(
         base_url=base_url,
         model=model,
         api_key=api_key,
@@ -69,6 +73,7 @@ def build_configured_gateway(
         # prefix hint only there.
         prompt_cache="anthropic" in base_url,
     )
+    return wrap_prompt_style(gateway, settings)
 
 
 def _profile_timeout(settings: Mapping[str, Any]) -> float | None:

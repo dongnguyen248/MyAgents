@@ -5,6 +5,7 @@ from typing import Any
 
 from asf.agents.base import AgentRuntime
 from asf.agents.task.agent import TaskAgent, TaskSettings
+from asf.agents.task.repair import DEFAULT_MAX_TASK_REPAIRS
 from asf.configuration.platform import PlatformConfig
 from asf.tools.ports import RepositoryPort
 
@@ -35,6 +36,12 @@ def build_task_agent(
 
     return TaskAgent(
         runtime,
-        TaskSettings(prompts=prompts, template=template, model=model, parameters=parameters),
+        TaskSettings(
+            prompts=prompts,
+            template=template,
+            model=model,
+            parameters=parameters,
+            repair_attempts=DEFAULT_MAX_TASK_REPAIRS,
+        ),
         repository=repository,
     )

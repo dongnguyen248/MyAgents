@@ -654,6 +654,63 @@ def test_fix_repair_prompt_caps_the_colliding_files_content():
     assert "x" * 100 in repair_message
 
 
+def test_fix_create_collision_on_committed_ts_file_repairs_and_preserves_unrelated() -> None:
+    """CREATE on committed commandLog.ts repairs via FILE+SEARCH/REPLACE; preserves others."""
+    ts_path = "src/shared/types/commandLog.ts"
+    other_path = "src/shared/types/other.ts"
+    repository = InMemoryRepository(
+        {
+            "main": {
+                ts_path: "export interface CommandLog { id: string; }\n",
+                other_path: "export const OTHER = 1;\n",
+            }
+        }
+    )
+    request = fix_request_with(
+        [{"path": other_path, "operation": "modify", "content": "export const OTHER = 2;\n"}],
+        [ts_path, other_path],
+    )
+    bad_create = (
+        f"CREATE: {ts_path}\n"
+        "<<<<<<< FILE\nexport interface CommandLog { id: number; }\n>>>>>>> FILE\n"
+    )
+    good_repair = (
+        f"FILE: {ts_path}\n<<<<<<< SEARCH\nexport interface CommandLog {{ id: string; }}\n"
+        "=======\nexport interface CommandLog { id: string; exitCode: number; }\n>>>>>>> REPLACE\n"
+    )
+    agent, gateway = fix_agent_blocks(
+        [bad_create, good_repair], repair_attempts=1, repository=repository
+    )
+    result = agent.execute(request)
+    assert result.status == "SUCCESS"
+    assert "<current_file_content>" in gateway.requests[1].messages[-1].content
+    changes = {c["path"]: c for c in result.artifacts[0].content["changeSet"]["changes"]}
+    assert changes[ts_path]["operation"] == "modify"
+    assert "exitCode: number" in changes[ts_path]["content"]
+    assert changes[other_path]["content"] == "export const OTHER = 2;\n"
+
+
+def test_fix_create_collision_exhausted_returns_invalid_response_without_corruption() -> None:
+    """Unrepairable CREATE collision exhausts repair limit cleanly with LLM_INVALID_RESPONSE."""
+    ts_path = "src/shared/types/commandLog.ts"
+    repository = InMemoryRepository(
+        {"main": {ts_path: "export interface CommandLog { id: string; }\n"}}
+    )
+    request = fix_request_with(
+        [{"path": ts_path, "operation": "modify", "content": "export interface CommandLog {}\n"}],
+        [ts_path],
+    )
+    bad_create = (
+        f"CREATE: {ts_path}\n"
+        "<<<<<<< FILE\nexport interface CommandLog { id: number; }\n>>>>>>> FILE\n"
+    )
+    agent, _ = fix_agent_blocks([bad_create, bad_create], repair_attempts=1, repository=repository)
+    result = agent.execute(request)
+    assert result.status == "FAILED"
+    assert result.errors[0].code == "LLM_INVALID_RESPONSE"
+    assert "the file already exists" in result.errors[0].message
+
+
 def test_fix_blocks_mode_replacement_is_cumulative():
     reply = (
         "FILE: src/calculator.py\n"
@@ -1004,3 +1061,97 @@ def test_delete_target_check_names_a_missing_path():
         check_delete_targets({"src/a.py": "a = 1\n"}, edits)
     assert caught.value.details["path"] == "src/ghost.py"
     check_delete_targets({"src/ghost.py": "g = 1\n"}, edits)
+
+
+def test_fix_create_on_dirty_worktree_pending_create_keeps_create_and_replaces(tmp_path: Path):
+    import subprocess
+
+    from asf.tools.local import LocalRepository
+
+    subprocess.run(["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "dev@example.com"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Dev"], cwd=tmp_path, check=True, capture_output=True
+    )
+    (tmp_path / "base.py").write_text("base = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "base.py"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    # Dirty worktree has file created by CODE v1 on disk, NOT committed to main.
+    dirty_target = tmp_path / "src" / "calculator.py"
+    dirty_target.parent.mkdir(parents=True, exist_ok=True)
+    dirty_target.write_text("def add(a, b): return a - b\n", encoding="utf-8")
+
+    repo = LocalRepository(tmp_path)
+    new_create = (
+        "CREATE: src/calculator.py\n"
+        "<<<<<<< FILE\n"
+        "def add(a, b):\n    return a + b + 1\n"
+        ">>>>>>> FILE\n"
+    )
+    agent, _ = fix_agent_blocks([new_create], repair_attempts=1, repository=repo)
+    result = agent.execute(fix_request())
+    assert result.status == "SUCCESS"
+    changes = result.artifacts[0].content["changeSet"]["changes"]
+    assert changes[0]["operation"] == "create"
+    assert "return a + b + 1" in changes[0]["content"]
+
+
+def test_fix_create_on_real_git_base_file_still_collides(tmp_path: Path):
+    import subprocess
+
+    from asf.tools.local import LocalRepository
+
+    subprocess.run(["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "dev@example.com"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Dev"], cwd=tmp_path, check=True, capture_output=True
+    )
+    real_file = tmp_path / "src" / "calculator.py"
+    real_file.parent.mkdir(parents=True, exist_ok=True)
+    real_file.write_text("base = 1\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", "src/calculator.py"], cwd=tmp_path, check=True, capture_output=True
+    )
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    repo = LocalRepository(tmp_path)
+    request = fix_request_with(
+        [{"path": "src/calculator.py", "operation": "modify", "content": "base = 2\n"}],
+        ["src/calculator.py"],
+    )
+    bad_create = "CREATE: src/calculator.py\n<<<<<<< FILE\nbase = 3\n>>>>>>> FILE\n"
+    agent, _ = fix_agent_blocks([bad_create, bad_create], repair_attempts=1, repository=repo)
+    result = agent.execute(request)
+    assert result.status == "FAILED"
+    assert result.errors[0].code == "LLM_INVALID_RESPONSE"
+
+
+def test_fix_noop_changeset_is_rejected_as_repairable_error():
+    same_reply = make_valid_changeset_reply()
+    fixed_reply = json.dumps(
+        {
+            "changes": [
+                {
+                    "path": "src/calculator.py",
+                    "operation": "create",
+                    "content": "def add(a, b):\n    return a + b + 0\n",
+                }
+            ]
+        }
+    )
+    agent, gw = fix_agent([same_reply, fixed_reply], repair_attempts=1)
+    result = agent.execute(fix_request())
+    assert result.status == "SUCCESS"
+    assert len(gw.requests) == 2
+    assert "exact same changeset" in gw.requests[1].messages[-1].content

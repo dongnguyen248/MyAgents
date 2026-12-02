@@ -71,11 +71,12 @@ function useTestCommand(initial: ProjectProfileInput | undefined) {
 }
 
 function useApprovalChannel(initial: ProjectProfileInput | undefined) {
-  const [channel, setChannel] = useState(
-    initial ? (initial.configuration.approval?.channel ?? 'none') || 'none' : 'teams',
-  );
-  const [approvalMode, setApprovalMode] = useState(initial?.configuration.approval?.mode ?? '');
-  return { channel, setChannel, approvalMode, setApprovalMode };
+  const approval = initial?.configuration.approval;
+  const [channel, setChannel] = useState(initial ? approval?.channel || 'none' : 'teams');
+  const initialMode = approval?.mode ?? '';
+  const [approvalMode, setApprovalMode] = useState(initialMode);
+  const initialPolicyVersion = approval?.policyVersion;
+  return { channel, setChannel, approvalMode, setApprovalMode, initialMode, initialPolicyVersion };
 }
 
 function useApprovalLimits(initial: ProjectProfileInput | undefined) {
@@ -127,28 +128,40 @@ type ApprovalLimitsState = ReturnType<typeof useApprovalLimits>;
 type FormStatusState = ReturnType<typeof useFormStatus>;
 type FormState = ReturnType<typeof useProjectFormState>;
 
-function approvalSettingsOf(state: FormState) {
+function resolvePolicyVersion(approvalChannel: ApprovalChannelState, editing: boolean) {
+  const switchedToAi =
+    approvalChannel.approvalMode === 'ai' && (!editing || approvalChannel.initialMode !== 'ai');
+  if (switchedToAi || approvalChannel.initialPolicyVersion === 2) {
+    return 2;
+  }
+  return approvalChannel.initialPolicyVersion;
+}
+
+function shouldSendApproval(state: FormState, maxRevisionsValue: number | undefined) {
   const { approvalChannel, approvalLimits, editing } = state;
-  const maxRevisionsValue = parseMaxRevisions(approvalLimits.maxRevisions);
-  const result: { channel: string; mode?: string; maxRevisions?: number; onExhausted?: string } = {
-    channel: approvalChannel.channel === 'none' ? '' : approvalChannel.channel,
-  };
-  if (approvalChannel.approvalMode) {
-    result.mode = approvalChannel.approvalMode;
-  }
-  if (maxRevisionsValue !== undefined) {
-    result.maxRevisions = maxRevisionsValue;
-  }
-  if (approvalLimits.onExhausted) {
-    result.onExhausted = approvalLimits.onExhausted;
-  }
-  const sendApproval =
+  return (
+    editing ||
     approvalChannel.channel !== 'none' ||
     approvalChannel.approvalMode !== '' ||
     maxRevisionsValue !== undefined ||
-    approvalLimits.onExhausted !== '' ||
-    editing;
-  return sendApproval ? result : undefined;
+    approvalLimits.onExhausted !== ''
+  );
+}
+
+function approvalSettingsOf(state: FormState) {
+  const { approvalChannel, approvalLimits, editing } = state;
+  const maxRevisionsValue = parseMaxRevisions(approvalLimits.maxRevisions);
+  if (!shouldSendApproval(state, maxRevisionsValue)) {
+    return undefined;
+  }
+  const policyVersion = resolvePolicyVersion(approvalChannel, editing);
+  return {
+    channel: approvalChannel.channel === 'none' ? '' : approvalChannel.channel,
+    ...(approvalChannel.approvalMode ? { mode: approvalChannel.approvalMode } : {}),
+    ...(maxRevisionsValue !== undefined ? { maxRevisions: maxRevisionsValue } : {}),
+    ...(approvalLimits.onExhausted ? { onExhausted: approvalLimits.onExhausted } : {}),
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+  };
 }
 
 function hostingTokenFieldsOf(link: RepoLinkState) {
@@ -313,6 +326,7 @@ function OnExhaustedField({ approvalLimits }: { approvalLimits: ApprovalLimitsSt
         <option value="">Default (accept with warnings)</option>
         <option value="escalate">Escalate to a human</option>
         <option value="accept_with_warnings">Accept with warnings</option>
+        <option value="block">Block run (autonomous default)</option>
       </select>
     </label>
   );

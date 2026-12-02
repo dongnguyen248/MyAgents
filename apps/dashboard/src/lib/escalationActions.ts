@@ -10,12 +10,7 @@ import type { Workflow, WorkflowWaiting } from '../types/workflow';
  */
 
 export type EscalationButtonId =
-  | 'resume'
-  | 'approve'
-  | 'skip_tests'
-  | 'replace_test_commands'
-  | 'recheck_ci'
-  | 'cancel';
+  'resume' | 'approve' | 'skip_tests' | 'replace_test_commands' | 'recheck_ci' | 'cancel';
 
 const KNOWN_BUTTONS: readonly string[] = [
   'resume',
@@ -44,14 +39,24 @@ export function isCiEscalation(workflow: Workflow): boolean {
   return workflow.waiting?.stage === 'CI_ESCALATED';
 }
 
+export function isEnvFailureStop(workflow: Workflow): boolean {
+  return workflow.waiting?.escalationReason === 'ENV_FAILURE';
+}
+
 export function isTestStop(workflow: Workflow): boolean {
-  return escalationButtonsFor(workflow.waiting).includes('skip_tests');
+  return (
+    !isEnvFailureStop(workflow) && escalationButtonsFor(workflow.waiting).includes('skip_tests')
+  );
 }
 
 const TEST_STOP_SUMMARY =
   'The test step ran but collected no tests, so nothing was verified. ' +
   'That is not a code failure and no fix was attempted; the run is ' +
   'waiting for a decision about its test commands.';
+
+const ENV_FAILURE_SUMMARY =
+  'The test step failed due to an environment or baseline issue (no code fix was attempted). ' +
+  'Fix the environment and retest/resume, or replace the test commands.';
 
 /** The summary for a reviewer failure whose cause the backend
  * carried on the waiting block; null when there is no cause. */
@@ -72,25 +77,31 @@ export function providerMessageLine(waiting: WorkflowWaiting | null | undefined)
   return `Provider: ${waiting.providerMessage}`;
 }
 
+function reviewEscalationSummary(waiting: WorkflowWaiting | null | undefined): string {
+  const reason = waiting?.escalationReason ?? null;
+  if (!reason) {
+    return 'This run escalated and is waiting for a human decision.';
+  }
+  const gate = waiting?.stage ? ` at the ${displayLabel(waiting.stage)} gate` : '';
+  const blockers =
+    waiting?.openBlockers != null ? ` with ${waiting.openBlockers} blocker(s) still open.` : '.';
+  const label = displayLabel(reason.replace(/_/g, ' '));
+  return `The AI review loop escalated this run${gate} (${label})${blockers}`;
+}
+
 /** The panel's opening line, worded for the kind of escalation. */
 export function escalationSummaryFor(workflow: Workflow): string {
+  if (isEnvFailureStop(workflow)) {
+    return ENV_FAILURE_SUMMARY;
+  }
   if (isTestStop(workflow)) {
     return TEST_STOP_SUMMARY;
   }
-  const failure = reviewerFailureSummary(workflow.waiting);
-  if (failure) {
-    return failure;
-  }
-  const waiting = workflow.waiting;
-  const reason = waiting?.escalationReason ?? null;
-  if (reason) {
-    const gate = waiting?.stage ? ` at the ${displayLabel(waiting.stage)} gate` : '';
-    const blockers =
-      waiting?.openBlockers != null ? ` with ${waiting.openBlockers} blocker(s) still open.` : '.';
-    const label = displayLabel(reason.replace('_', ' '));
-    return `The AI review loop escalated this run${gate} (${label})${blockers}`;
-  }
-  return 'This run escalated and is waiting for a human decision.';
+  return reviewerFailureSummary(workflow.waiting) ?? reviewEscalationSummary(workflow.waiting);
+}
+
+export function canResumeEscalation(acknowledged: boolean, reason: string): boolean {
+  return acknowledged && reason.trim().length > 0;
 }
 
 /** Mirrors utils/format.titleCase so this module stays import-free

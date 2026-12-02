@@ -68,7 +68,7 @@ function escalationActions(workflow: Workflow): OperatorAction[] {
 
 export function operatorActionsFor(workflow: Workflow): OperatorAction[] {
   const { status } = workflow;
-  if (status === 'COMPLETED' || status === 'CANCELLED') {return [];}
+  if (status === 'COMPLETED' || status === 'CANCELLED' || status === 'BLOCKED') {return [];}
   if (status === 'ESCALATED') {
     return escalationActions(workflow);
   }

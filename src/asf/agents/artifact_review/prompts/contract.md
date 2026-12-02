@@ -18,6 +18,9 @@ Return exactly one JSON object and nothing else, with this shape:
 }
 
 Rules of the contract:
+- Return ONLY the single JSON object; no markdown prose, no extra keys (unknown fields are rejected).
+- `severity` MUST be one of the 4 exact uppercase strings: `"BLOCKER"`, `"MAJOR"`, `"MINOR"`, `"NIT"` (never `"HIGH"`, `"MEDIUM"`, `"LOW"`, `"CRITICAL"`, `"WARNING"`, or `"INFO"`).
+- `status` MUST be one of `"NEW"`, `"STILL_OPEN"`, `"RESOLVED"`, `"WAIVED"`; `source` (if included) must be `"ai"`.
 - Do not include a verdict. The platform derives the verdict from your findings in code.
 - At most 20 findings. Every finding needs a non-empty problem and a non-empty required_change.
 - A BLOCKER can never be WAIVED. WAIVED requires a waiver_reason.

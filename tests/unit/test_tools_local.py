@@ -29,7 +29,7 @@ from asf.tools.ports import (
 def _write(root: Path, relative: str, content: str) -> None:
     target = root / relative
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    target.write_bytes(content.encode("utf-8"))
 
 
 def _changeset(*changes: FileChange) -> ChangeSet:
@@ -176,3 +176,16 @@ def test_workspace_routing_falls_back_without_a_root(tmp_path: Path):
 
     workspace.remove("local-proj")
     assert workspace.current_root() is None
+
+
+def test_sandbox_prepends_worktree_src_to_pythonpath(tmp_path: Path):
+    _write(tmp_path, "src/asf/__init__.py", "__marker__ = 'worktree'\n")
+    sandbox = LocalSandbox(tmp_path)
+    result = sandbox.run(
+        [CommandSpec(argv=(PYTHON, "-c", "import asf; print(asf.__file__)"))],
+        _changeset(FileChange(path="tmp.txt", operation="create", content="ok\n")),
+        "main",
+    )
+    assert result.commands[0].exit_code == 0
+    imported = Path(result.commands[0].stdout.strip()).resolve()
+    assert imported == (tmp_path / "src" / "asf" / "__init__.py").resolve()

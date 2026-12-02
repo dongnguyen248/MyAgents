@@ -636,3 +636,22 @@ def test_aggregate_verdict_precedence(exits: tuple[int, int], expected: str) -> 
         fail_fast=False,
     )
     assert report["verdict"] == expected
+
+
+def test_report_text_includes_command_exit_code_and_redacted_output_tail() -> None:
+    prefix = "X" * 5000
+    secret = "Bearer " + "secret_value_for_test_123456"
+    stderr_text = f"{prefix}\nAssertionError: boom\n{secret}\n"
+    sandbox = FakeSandbox(SandboxResult((CommandResult(1, "collecting...", stderr_text, 42),)))
+    result = RunnerAgent(runtime(), sandbox).execute(request([["pytest", "-q"]]))
+    assert result.status == "SUCCESS"
+    report = result.artifacts[0]
+    assert isinstance(report.content, dict)
+    text = report.content["text"]
+    assert "FAIL: 0/1 commands passed" in text
+    assert "Command: pytest -q (exit=1)" in text
+    assert "<untrusted_command_output>" in text
+    assert "</untrusted_command_output>" in text
+    assert "AssertionError: boom" in text
+    assert "secret_value_for_test_123456" not in text
+    assert len(text) < 4500

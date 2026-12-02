@@ -21,7 +21,13 @@ from asf.contracts.models import (
     RunMetrics,
     ValidationResult,
 )
-from asf.models.counting import CountingGateway, ModelCallTracker, track_model_calls
+from asf.models.counting import (
+    CountingGateway,
+    ModelCallTracker,
+    RunBudgetExceededError,
+    budget_guard_from_metadata,
+    track_model_calls,
+)
 from asf.models.errors import ModelGatewayError
 from asf.models.map_tap import MapTapGateway, default_map_tap, map_call_context
 from asf.models.ports import ModelGateway
@@ -204,7 +210,7 @@ def _metrics(agent: BaseAgent, execution: _Execution, t_end: datetime) -> RunMet
 def _log_failure(
     agent: BaseAgent,
     request: AgentRequest,
-    error: ModelGatewayError | AgentExecutionError,
+    error: ModelGatewayError | AgentExecutionError | RunBudgetExceededError,
 ) -> None:
     # One console line per failed execution: the dashboard banner
     # shows only the headline message, so the recorded details (the
@@ -272,7 +278,7 @@ def _success_result(
 def _known_error_result(
     agent: BaseAgent,
     execution: _Execution,
-    error: ModelGatewayError | AgentExecutionError,
+    error: ModelGatewayError | AgentExecutionError | RunBudgetExceededError,
 ) -> AgentResult:
     request = execution.request
     t_end = agent._runtime.clock()
@@ -299,11 +305,23 @@ def _known_error_result(
     )
 
 
+def _log_unexpected(agent: BaseAgent, request: AgentRequest, exc: Exception) -> None:
+    logger.error(
+        "agent %s unexpected error: task=%s request=%s exceptionType=%s detail=%s",
+        agent.metadata.id,
+        request.task_id,
+        request.request_id,
+        type(exc).__name__,
+        redact_text(str(exc))[:300],
+    )
+
+
 def _unexpected_error_result(
     agent: BaseAgent, execution: _Execution, exc: Exception
 ) -> AgentResult:
     request = execution.request
     t_end = agent._runtime.clock()
+    _log_unexpected(agent, request, exc)
     platform_error = PlatformError(
         code="AGENT_EXECUTION_FAILED",
         message="Agent execution failed",
@@ -436,6 +454,7 @@ class BaseAgent(ABC):
                 timeout_seconds=timeout,
                 clock=self._runtime.clock,
                 started_at=t_start,
+                budget=budget_guard_from_metadata(request.metadata),
             ) as tracker,
             log_context(
                 run_id=request.metadata.get("runId"),
@@ -462,7 +481,7 @@ class BaseAgent(ABC):
         try:
             output, artifacts = self._run(request)
             return _success_result(self, execution, output, artifacts)
-        except (ModelGatewayError, AgentExecutionError) as err:
+        except (ModelGatewayError, AgentExecutionError, RunBudgetExceededError) as err:
             return _known_error_result(self, execution, err)
         except Exception as exc:
             return _unexpected_error_result(self, execution, exc)

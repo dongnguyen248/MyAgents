@@ -1,3 +1,12 @@
+<!--
+Sync Impact Report
+Version: 1.0.0 -> 1.1.0
+Modified principles: None.
+Added sections: V. No Hardcoding & Shared Constants.
+Removed sections: None.
+Dependent templates: Unchanged; consume this constitution at runtime.
+Deferred items: None.
+-->
 # MyAgents (AI Software Agents / ASF) Constitution
 
 This constitution codifies the non-negotiable engineering, security, verification, and Git workflow rules already enforced in this repository (`AGENTS.md`, `pyproject.toml`, `.bandit`, `.github/workflows/ci.yml`).
@@ -30,6 +39,14 @@ Every code change must pass the repository's real gates (no skipping, no unappro
 - **No Unsolicited Push or PR**: Never push to remote or create a PR/MR unless the user explicitly commands it.
 - **PR/MR Format**: Every PR/MR description must contain the exact 6 headings in order: `## What`, `## Why`, `## How`, `## Verification`, `## Risk & Rollback` (with `Security impact:` and two-way/one-way door classification), and `## Context`.
 
+### V. No Hardcoding & Shared Constants
+- **Mandatory Extraction**: AI agents MUST NOT embed application-specific fixed values in executable logic. Statuses, error codes, artifact types, domain identifiers, paths, protocol keys, and fixed technical limits MUST use named constants or enums, even when used only once. Ordinary language literals (`None`, booleans, empty containers, and trivial indexing/counting values) are exempt unless they encode a domain rule.
+- **Canonical Location**: Python constants MUST live in `src/asf/common/constants/<domain>.py`. Agents MUST search existing modules (`artifacts`, `errors`, `limits`, `llm`, `paths`) and reuse the canonical definition before adding one. Extend the owning domain module; create a focused domain module only when no existing module fits. Do not duplicate values in agent-local modules or create a monolithic constants file.
+- **Names & Dependencies**: Constants MUST have descriptive `UPPER_SNAKE_CASE` names; finite domain value sets MUST use an appropriate enum or an existing contract type. Constants modules MUST remain dependency-light and MUST NOT import agents, orchestrators, API services, or perform I/O. Prefer standard-library or framework constants where they already define the value, such as `http.HTTPStatus`.
+- **Configuration Is Not a Constant**: Roles, permissions, authorization policies, model/provider selections, endpoints, retry budgets, timeouts, thresholds, and business settings that vary by project or deployment MUST be validated configuration or admin-managed data, enforced by the backend. A technical configuration default MAY be a common constant, but moving a configurable policy into `common/constants` does not satisfy this rule. Secrets MUST remain in environment variables or a secret manager, never in constants.
+- **Frontend & Contracts**: Frontend fixed domain values MUST reuse the existing TypeScript common/constants or canonical contract module; frontend code MUST NOT import Python modules or create a second conflicting contract. Values crossing API boundaries MUST retain their wire format and have contract coverage when changed. Static presentation copy and representative test data do not require extraction unless they encode shared domain behavior.
+- **Completion Check**: Before reporting completion, agents MUST inspect every added or modified literal, classify it as a canonical constant, validated configuration, standard-library/framework value, or an allowed exemption, and remove unexplained hardcoding. Changes to shared constants MUST include focused checks for affected consumers. Agents MUST NOT perform an unrelated repository-wide constants refactor to satisfy a local change.
+
 ## Development Workflow & Spec Kit Integration
 
 - Feature tracking uses Spec Kit artifacts under `specs/NNN-<short-name>/` (`spec.md`, `plan.md`, `tasks.md`).
@@ -41,4 +58,4 @@ Every code change must pass the repository's real gates (no skipping, no unappro
 - `AGENTS.md` and CI workflows (`.github/workflows/ci.yml`) are the authoritative sources; this constitution mirrors them and must not invent conflicting rules.
 - Any exception to code-structure limits requires an explicit one-line justification comment and must fall under allowed exceptions (pure data/config mappings, generated code, dispatch tables, test fixtures).
 
-**Version**: 1.0.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-11-26
+**Version**: 1.1.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-12-01

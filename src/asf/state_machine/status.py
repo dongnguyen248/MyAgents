@@ -12,8 +12,10 @@ _TASK_STATUS_BY_KIND: dict[StageKind, str] = {
     StageKind.ESCALATED: "WAITING",
     StageKind.STEP: "IN_PROGRESS",
     StageKind.COMPLETED: "COMPLETED",
+    StageKind.COMPLETED_WITH_WARNINGS: "COMPLETED_WITH_WARNINGS",
     StageKind.FAILED: "FAILED",
     StageKind.CANCELLED: "CANCELLED",
+    StageKind.BLOCKED: "BLOCKED",
 }
 
 _RUN_STATUS_BY_KIND: dict[StageKind, str] = {
@@ -25,8 +27,10 @@ _RUN_STATUS_BY_KIND: dict[StageKind, str] = {
     StageKind.ESCALATED: "WAITING",
     StageKind.STEP: "RUNNING",
     StageKind.COMPLETED: "COMPLETED",
+    StageKind.COMPLETED_WITH_WARNINGS: "COMPLETED_WITH_WARNINGS",
     StageKind.FAILED: "FAILED",
     StageKind.CANCELLED: "CANCELLED",
+    StageKind.BLOCKED: "BLOCKED",
 }
 
 

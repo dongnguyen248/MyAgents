@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from asf.common.constants.limits import MAX_MILESTONES_PER_PLAN
+
 
 class MilestoneValidationError(Exception):
     """Raised when milestone validation fails."""
@@ -21,7 +23,7 @@ __all__ = [
     "MilestoneValidationError",
 ]
 
-MAX_MILESTONES: int = 20
+MAX_MILESTONES: int = MAX_MILESTONES_PER_PLAN
 
 
 @dataclass(frozen=True)
@@ -120,29 +122,51 @@ def _milestone_block(
     return plan_text[match.end() : next_start].strip()
 
 
-_FIELD_PREFIXES = (
-    ("- Deliverables:", "deliverables"),
-    ("- Acceptance criteria:", "acceptance"),
-    ("- Depends on:", "depends_raw"),
+_FIELD_RE = re.compile(
+    r"^(?:[-*+]\s+)?(?:\*\*|__)?(deliverables|acceptance\s+criteria|depends\s+on)"
+    r"(?:\s*:\s*(?:\*\*|__)?|(?:\*\*|__)?\s*:\s*)(.*)$",
+    re.IGNORECASE,
 )
+
+_FIELD_KEYS = {
+    "deliverables": "deliverables",
+    "acceptance criteria": "acceptance",
+    "depends on": "depends_raw",
+}
+
+
+def _match_field(stripped: str) -> tuple[str, str] | None:
+    match = _FIELD_RE.match(stripped)
+    if not match:
+        return None
+    label = " ".join(match.group(1).lower().split())
+    return _FIELD_KEYS[label], match.group(2).strip()
+
+
+def _append_subitem(values: dict[str, str], active_key: str | None, line: str) -> None:
+    stripped = line.strip()
+    if active_key and active_key != "depends_raw" and line.startswith((" ", "\t")) and stripped:
+        values[active_key] = f"{values[active_key]}; {stripped}" if values[active_key] else stripped
 
 
 def _milestone_fields(content: str) -> _MilestoneFields:
     values = {"deliverables": "", "acceptance": "", "depends_raw": ""}
+    active_key: str | None = None
     for line in content.splitlines():
-        _capture_field(values, line.strip())
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            break
+        matched = _match_field(stripped)
+        if matched is not None:
+            active_key, val = matched
+            values[active_key] = val
+        else:
+            _append_subitem(values, active_key, line)
     return _MilestoneFields(
         deliverables=values["deliverables"],
         acceptance=values["acceptance"],
         depends_raw=values["depends_raw"],
     )
-
-
-def _capture_field(values: dict[str, str], stripped: str) -> None:
-    for prefix, key in _FIELD_PREFIXES:
-        if stripped.startswith(prefix):
-            values[key] = stripped[len(prefix) :].strip()
-            return
 
 
 def _scan_fields(scan: _MilestoneScan, mid: str, fields: _MilestoneFields) -> None:

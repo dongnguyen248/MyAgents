@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { approveEscalation, resumeEscalation } from '../../features/workflow-monitoring';
 import { escalationReasonError } from '../../lib/approvalSettings';
 import {
+  canResumeEscalation,
   escalationButtonsFor,
   escalationSummaryFor,
   isCiEscalation,
+  isEnvFailureStop,
   isTestStop,
   providerMessageLine,
   type EscalationButtonId,
@@ -68,6 +70,54 @@ function EscalationSummary({ workflow }: { workflow: Workflow }) {
   );
 }
 
+function EscalationDiagnostics({ workflow }: { workflow: Workflow }) {
+  const diag = workflow.waiting?.fixDiagnostics;
+  if (!diag) {
+    return null;
+  }
+  return (
+    <div className="stack" data-testid="escalation-diagnostics">
+      {diag.testFailures.length > 0 ? (
+        <div>
+          <strong>Failing test output</strong>
+          {diag.testFailures.map((item, idx) => (
+            <div key={idx}>
+              <p>
+                <code>{item.command || '(command)'}</code> — exit code{' '}
+                <code>{item.exitCode ?? 'unknown'}</code>
+              </p>
+              {item.outputTail ? <pre>{item.outputTail}</pre> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {diag.codeDiffs.length > 0 ? (
+        <div>
+          <strong>CODE fix diffs</strong>
+          {diag.codeDiffs.map((entry, idx) => (
+            <div key={idx}>
+              <p>
+                v{entry.fromVersion} → v{entry.toVersion}: {entry.summary}
+              </p>
+              {entry.diff ? <pre>{entry.diff}</pre> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {diag.suggestedActions.length > 0 ? (
+        <div>
+          <strong>Suggested actions</strong>
+          <ul>
+            {diag.suggestedActions.map((hint, idx) => (
+              <li key={idx}>{hint}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 interface FieldsProps {
   reason: string;
   guidance: string;
@@ -107,11 +157,19 @@ interface ButtonsProps {
   buttons: EscalationButtonId[];
   busy: EscalationAction | undefined;
   cancelBusy: boolean;
+  canResume: boolean;
   onAct: (action: EscalationAction) => void;
   onCancel: () => void;
 }
 
-function EscalationButtons({ buttons, busy, cancelBusy, onAct, onCancel }: ButtonsProps) {
+function EscalationButtons({
+  buttons,
+  busy,
+  cancelBusy,
+  canResume,
+  onAct,
+  onCancel,
+}: ButtonsProps) {
   const disabled = busy !== undefined || cancelBusy;
   return (
     <div className="filters">
@@ -120,7 +178,7 @@ function EscalationButtons({ buttons, busy, cancelBusy, onAct, onCancel }: Butto
           type="button"
           className="btn btn-primary"
           onClick={() => onAct('resume')}
-          disabled={disabled}
+          disabled={disabled || !canResume}
         >
           {busy === 'resume' ? 'Resuming…' : 'Resume with a fresh budget'}
         </button>
@@ -152,10 +210,12 @@ function EscalationButtons({ buttons, busy, cancelBusy, onAct, onCancel }: Butto
 interface EscalationForm {
   reason: string;
   guidance: string;
+  acknowledged: boolean;
   error?: string;
   busy: EscalationAction | undefined;
   setReason: (value: string) => void;
   setGuidance: (value: string) => void;
+  setAcknowledged: (value: boolean) => void;
   setError: (error: string | undefined) => void;
   setBusy: (busy: EscalationAction | undefined) => void;
 }
@@ -163,9 +223,21 @@ interface EscalationForm {
 function useEscalationForm(): EscalationForm {
   const [reason, setReason] = useState('');
   const [guidance, setGuidance] = useState('');
+  const [acknowledged, setAcknowledged] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState<EscalationAction | undefined>();
-  return { reason, guidance, error, busy, setReason, setGuidance, setError, setBusy };
+  return {
+    reason,
+    guidance,
+    acknowledged,
+    error,
+    busy,
+    setReason,
+    setGuidance,
+    setAcknowledged,
+    setError,
+    setBusy,
+  };
 }
 
 interface BodyProps {
@@ -178,15 +250,29 @@ interface BodyProps {
 
 function EscalationBody({ workflow, form, cancelBusy, onAct, onCancel }: BodyProps) {
   const buttons = escalationButtonsFor(workflow.waiting);
+  const showResumeAck = buttons.includes('resume');
+  const canResume = canResumeEscalation(form.acknowledged, form.reason);
   return (
     <>
       <EscalationFields
         reason={form.reason}
         guidance={form.guidance}
-        showGuidance={!isCiEscalation(workflow) && buttons.includes('resume')}
+        showGuidance={!isCiEscalation(workflow) && showResumeAck}
         onReason={form.setReason}
         onGuidance={form.setGuidance}
       />
+      {showResumeAck ? (
+        <label className="field">
+          <span>
+            <input
+              type="checkbox"
+              checked={form.acknowledged}
+              onChange={(e) => form.setAcknowledged(e.target.checked)}
+            />{' '}
+            I have read the escalation reason and diagnostics
+          </span>
+        </label>
+      ) : null}
       {form.error && (
         <p className="alert" role="alert">
           {form.error}
@@ -196,6 +282,7 @@ function EscalationBody({ workflow, form, cancelBusy, onAct, onCancel }: BodyPro
         buttons={buttons}
         busy={form.busy}
         cancelBusy={cancelBusy}
+        canResume={canResume}
         onAct={onAct}
         onCancel={onCancel}
       />
@@ -216,7 +303,7 @@ export function EscalatedPanel({ workflow, onChanged, onCancel, cancelBusy }: Pr
   if (workflow.status !== 'ESCALATED') {
     return null;
   }
-  if (isTestStop(workflow)) {
+  if (isTestStop(workflow) || isEnvFailureStop(workflow)) {
     return (
       <TestStopPanel
         workflow={workflow}
@@ -251,6 +338,7 @@ function GenericEscalationPanel({ workflow, onChanged, onCancel, cancelBusy }: P
   return (
     <Card title="Escalated — a human decision is needed">
       <EscalationSummary workflow={workflow} />
+      <EscalationDiagnostics workflow={workflow} />
       <EscalationBody
         workflow={workflow}
         form={form}

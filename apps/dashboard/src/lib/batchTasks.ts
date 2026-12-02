@@ -5,6 +5,7 @@ export interface BatchDefaults {
   projectId: string;
   priority: TaskPriority;
   workflowType: WorkflowType;
+  targetBranch?: string;
   skipApprovals: string[];
 }
 

@@ -16,7 +16,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from asf.approval.mode import parse_approval_overrides
+from asf.approval.mode import APPROVAL_POLICY_VERSION, parse_approval_overrides
 from asf.approval.policy import approval_policy_from_project
 from asf.configuration.project import ProjectProfile
 from asf.evaluation.models import ApprovalDecisionRecord
@@ -46,17 +46,158 @@ def approval_settings_view(approval: Any) -> dict[str, Any]:
     mode = block.get("mode")
     max_revisions = block.get("maxRevisions", block.get("max_revisions"))
     on_exhausted = block.get("onExhausted", block.get("on_exhausted"))
+    policy_version = block.get("policyVersion", block.get("policy_version"))
     valid_revisions = (
         max_revisions
         if isinstance(max_revisions, int) and not isinstance(max_revisions, bool)
         else None
     )
-    return {
+    valid_version = (
+        policy_version
+        if isinstance(policy_version, int) and not isinstance(policy_version, bool)
+        else None
+    )
+    view: dict[str, Any] = {
         "approvalChannel": channel if isinstance(channel, str) else "",
         "approvalMode": mode if isinstance(mode, str) else "",
         "approvalMaxRevisions": valid_revisions,
         "approvalOnExhausted": on_exhausted if isinstance(on_exhausted, str) else "",
     }
+    if valid_version is not None:
+        view["approvalPolicyVersion"] = valid_version
+    return view
+
+
+_LEGACY_POLICY_VERSION = 1
+
+
+def _has_policy_version(mapping: Mapping[str, Any]) -> bool:
+    return "policyVersion" in mapping or "policy_version" in mapping
+
+
+def _policy_version_value(mapping: Mapping[str, Any]) -> int | None:
+    raw = (
+        mapping.get("policyVersion")
+        if "policyVersion" in mapping
+        else mapping.get("policy_version")
+    )
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return None
+
+
+def _version_key_for(mapping: Mapping[str, Any]) -> str:
+    if "policy_version" in mapping or "per_stage" in mapping or "on_exhausted" in mapping:
+        return "policy_version"
+    return "policyVersion"
+
+
+def _pin_legacy_ai_stages(
+    updated_stages: dict[str, Any], prev_stage_map: Mapping[str, Any]
+) -> None:
+    for sid, p_cfg in prev_stage_map.items():
+        if not isinstance(p_cfg, Mapping):
+            continue
+        if p_cfg.get("mode") != "ai" or _has_policy_version(p_cfg):
+            continue
+        if sid not in updated_stages:
+            updated_stages[sid] = {
+                **dict(p_cfg),
+                _version_key_for(p_cfg): _LEGACY_POLICY_VERSION,
+            }
+            continue
+        current = updated_stages[sid]
+        if (
+            isinstance(current, Mapping)
+            and current.get("mode") == "ai"
+            and not _has_policy_version(current)
+        ):
+            updated_stages[sid] = {
+                **dict(current),
+                _version_key_for(current): _LEGACY_POLICY_VERSION,
+            }
+
+
+def _upgrade_changed_stages(
+    updated_stages: dict[str, Any],
+    prev_stage_map: Mapping[str, Any] | None,
+    *,
+    is_new: bool,
+) -> None:
+    for sid, s_cfg in list(updated_stages.items()):
+        if not isinstance(s_cfg, Mapping) or _has_policy_version(s_cfg):
+            continue
+        prev_cfg = prev_stage_map.get(sid) if isinstance(prev_stage_map, Mapping) else None
+        prev_mode = prev_cfg.get("mode") if isinstance(prev_cfg, Mapping) else None
+        if s_cfg.get("mode") == "ai" and (is_new or prev_mode != "ai"):
+            updated_stages[sid] = {
+                **dict(s_cfg),
+                _version_key_for(s_cfg): APPROVAL_POLICY_VERSION,
+            }
+
+
+def _stamp_per_stage(
+    approval: dict[str, Any],
+    prev_approval: Mapping[str, Any] | None,
+    *,
+    is_new: bool,
+    global_upgraded: bool,
+) -> None:
+    use_snake = "per_stage" in approval or (
+        isinstance(prev_approval, Mapping) and "per_stage" in prev_approval
+    )
+    per_stage_key = "per_stage" if use_snake else "perStage"
+    raw_stage = approval.get(per_stage_key)
+    prev_stage_map = (
+        (prev_approval.get("perStage") or prev_approval.get("per_stage"))
+        if isinstance(prev_approval, Mapping)
+        else None
+    )
+    updated_stages: dict[str, Any] = dict(raw_stage) if isinstance(raw_stage, Mapping) else {}
+    if global_upgraded and isinstance(prev_stage_map, Mapping):
+        _pin_legacy_ai_stages(updated_stages, prev_stage_map)
+    _upgrade_changed_stages(updated_stages, prev_stage_map, is_new=is_new)
+    if updated_stages:
+        approval[per_stage_key] = updated_stages
+
+
+def _previous_approval(previous_profile: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    if not isinstance(previous_profile, Mapping):
+        return None
+    prev_cfg = previous_profile.get("configuration")
+    if not isinstance(prev_cfg, Mapping):
+        return None
+    prev_approval = prev_cfg.get("approval")
+    return prev_approval if isinstance(prev_approval, Mapping) else None
+
+
+def _apply_global_policy_version(updated: dict[str, Any], prev_mode: Any, *, is_new: bool) -> bool:
+    if updated.get("mode") != "ai" or (not is_new and prev_mode == "ai"):
+        return False
+    if not _has_policy_version(updated):
+        updated[_version_key_for(updated)] = APPROVAL_POLICY_VERSION
+    version = _policy_version_value(updated)
+    return version is not None and version >= APPROVAL_POLICY_VERSION
+
+
+def stamp_autonomous_policy_version(
+    payload: dict[str, Any],
+    previous_profile: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Stamp policyVersion=2 independently per scope on newly autonomous policies."""
+    config = payload.get("configuration")
+    if not isinstance(config, Mapping):
+        return payload
+    approval = config.get("approval")
+    if not isinstance(approval, Mapping):
+        return payload
+    prev_approval = _previous_approval(previous_profile)
+    prev_mode = prev_approval.get("mode") if prev_approval is not None else None
+    is_new = previous_profile is None
+    updated = dict(approval)
+    global_became_v2_ai = _apply_global_policy_version(updated, prev_mode, is_new=is_new)
+    _stamp_per_stage(updated, prev_approval, is_new=is_new, global_upgraded=global_became_v2_ai)
+    return {**payload, "configuration": {**dict(config), "approval": updated}}
 
 
 @dataclass(frozen=True)

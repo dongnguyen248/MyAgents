@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from asf.agents._shared.security import redact_text
+from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult
+from asf.orchestrator.blocked import BlockDetails, block_run
 from asf.orchestrator.execution import WorkflowExecution
 from asf.state_machine import StageGraph, StageInfo, StageKind, Trigger, apply
 from asf.state_machine.graph import Edge
@@ -95,6 +97,18 @@ def apply_non_success(
 ) -> None:
     """Route non-success step results through CI escalation, retry, or failure."""
     if maybe_escalate_ci(engine, run, step, result):
+        return
+    if result.errors and result.errors[0].code == "RUN_BUDGET_EXCEEDED":
+        block_run(
+            engine,
+            run,
+            BlockDetails(
+                reason=BlockedReason.BUDGET_EXHAUSTED,
+                code="RUN_BUDGET_EXCEEDED",
+                message=result.errors[0].message,
+                category="WORKFLOW",
+            ),
+        )
         return
     if engine._retry(run, step, result):
         return

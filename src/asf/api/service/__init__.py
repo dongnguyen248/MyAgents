@@ -103,6 +103,7 @@ _RESULT_STATUS_MAP = {
     "FAILED": "Failed",
     "REJECTED": "Failed",
     "CANCELLED": "Cancelled",
+    "BLOCKED": "Blocked",
     "WAITING": "Running",
 }
 
@@ -129,12 +130,13 @@ _TASK_STATUSES = {
     "COMPLETED",
     "FAILED",
     "CANCELLED",
+    "BLOCKED",
 }
 
 _WORKFLOW_TYPES = {"feature-development", "bug-fix", "refactoring"}
 _PRIORITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 _APPROVAL_TYPES = {"SPEC", "PLAN", "TASK", "CODE_REVIEW", "DEPLOYMENT"}
-_TERMINAL_STAGES = {"COMPLETED", "FAILED", "CANCELLED"}
+_TERMINAL_STAGES = {"COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED", "CANCELLED", "BLOCKED"}
 
 _DASHBOARD_STEP_IDS = {
     "spec",

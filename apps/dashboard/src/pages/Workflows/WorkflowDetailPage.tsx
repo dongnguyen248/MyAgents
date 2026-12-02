@@ -4,6 +4,7 @@ import { ActivityFeed } from '../../components/activity/ActivityFeed';
 import { AsyncView } from '../../components/common/AsyncView';
 import { Card, PageHeader } from '../../components/common/Layout';
 import { WorkflowArtifacts } from '../../components/workflows/WorkflowArtifacts';
+import { WorkflowReportPanel } from '../../components/workflows/WorkflowReportPanel';
 import { EscalatedPanel } from '../../components/workflows/EscalatedPanel';
 import { ReviewTimeline } from '../../components/workflows/ReviewTimeline';
 import { RunLabel } from '../../components/workflows/RunLabel';
@@ -114,7 +115,7 @@ export function WorkflowDetailPage() {
               onCancel={cancel}
               cancelBusy={cancelling}
             />
-            {['CANCELLED', 'COMPLETED'].includes(workflow.status) && (
+            {['CANCELLED', 'COMPLETED', 'BLOCKED'].includes(workflow.status) && (
               <Card>
                 <div className="filters">
                   <button type="button" className="btn btn-primary" onClick={runAgain} disabled={retrying}>
@@ -176,6 +177,7 @@ export function WorkflowDetailPage() {
               <Card title="Execution history"><ActivityFeed events={events} showTask={false} /></Card>
             </div>
             <WorkflowDiagnostics runId={workflow.id} />
+            <WorkflowReportPanel workflow={workflow} />
             {reviews.data && reviews.data.stages.length > 0 && (
               <Card title="AI review rounds">
                 <ReviewTimeline reviews={reviews.data} />

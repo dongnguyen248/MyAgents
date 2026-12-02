@@ -563,11 +563,13 @@ def test_budget_exceeded_fails_run_before_another_model_call():
         inputs={"spec": {}, "plan": {}},
         context={},
     )
-    run = engine.tick(run.id)  # spec runs: 1 call used (not > 1 yet)
+    run = engine.tick(run.id)  # spec runs: 1 call used (limit 1 reached)
     assert run.state.stage == "PLAN"
-    run = engine.tick(run.id)  # plan dispatch still allowed at exactly 1
-    assert run.state.stage == "COMPLETED"
-    assert len(gateway.requests) == 2
+    run = engine.tick(run.id)  # plan dispatch denied at call limit 1
+    assert run.state.stage == "BLOCKED"
+    assert run.blocked_reason == "BUDGET_EXHAUSTED"
+    assert run.errors[-1].code == "RUN_BUDGET_EXCEEDED"
+    assert len(gateway.requests) == 1
 
     gateway2 = ScriptedModelGateway(
         [
@@ -582,12 +584,13 @@ def test_budget_exceeded_fails_run_before_another_model_call():
         inputs={"spec": {}, "plan": {}},
         context={},
     )
-    run = engine2.tick(run.id)  # spec consumes 10 prompt tokens
-    run = engine2.tick(run.id)  # 10 > 5: plan never dispatches
-    assert run.state.stage == "FAILED"
+    run = engine2.tick(run.id)  # spec (5 est <= 5) consumes 10 prompt tokens
+    run = engine2.tick(run.id)  # 10 >= 5: plan denied at admission
+    assert run.state.stage == "BLOCKED"
+    assert run.blocked_reason == "BUDGET_EXHAUSTED"
     assert run.errors[-1].code == "RUN_BUDGET_EXCEEDED"
     assert run.errors[-1].retryable is False
-    assert len(gateway2.requests) == 1  # the model was NOT called again
+    assert len(gateway2.requests) == 1
 
 
 # ---------------------------------------------------------------- deadline

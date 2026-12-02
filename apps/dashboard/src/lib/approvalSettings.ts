@@ -9,9 +9,15 @@ export function projectConfigurationInput(project: Project): ProjectProfileInput
   };
 }
 
-function projectApprovalInput(
-  project: Project,
-): { channel: string; mode?: string; maxRevisions?: number; onExhausted?: string } | undefined {
+type ProjectApprovalPayload = {
+  channel: string;
+  mode?: string;
+  maxRevisions?: number;
+  onExhausted?: string;
+  policyVersion?: number;
+};
+
+function projectApprovalInput(project: Project): ProjectApprovalPayload | undefined {
   const anySet =
     project.approvalChannel ||
     project.approvalMode ||
@@ -27,6 +33,9 @@ function projectApprovalInput(
       ? { maxRevisions: project.approvalMaxRevisions }
       : {}),
     ...(project.approvalOnExhausted ? { onExhausted: project.approvalOnExhausted } : {}),
+    ...(project.approvalPolicyVersion != null
+      ? { policyVersion: project.approvalPolicyVersion }
+      : {}),
   };
 }
 
@@ -38,7 +47,7 @@ function projectApprovalInput(
  * accept_with_warnings (or unset).
  */
 export const APPROVAL_MODES = ['ai', 'human', 'none'] as const;
-export const ON_EXHAUSTED_OPTIONS = ['escalate', 'accept_with_warnings'] as const;
+export const ON_EXHAUSTED_OPTIONS = ['escalate', 'accept_with_warnings', 'block'] as const;
 export const MAX_REVISIONS_MIN = 1;
 export const MAX_REVISIONS_MAX = 10;
 

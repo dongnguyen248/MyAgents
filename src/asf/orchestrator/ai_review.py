@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from asf.agents.artifact_review.prompts import ArtifactReviewContent
 from asf.approval.mode import (
@@ -29,6 +29,7 @@ from asf.approval.mode import (
     resolve_approval_mode,
 )
 from asf.approval.models import AI_REVIEWER, ApprovalDecision, ApprovalPolicy, ApprovalSpec
+from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import (
     AgentRequest,
     AgentResult,
@@ -36,6 +37,7 @@ from asf.contracts.models import (
     PlatformError,
     RunMetrics,
 )
+from asf.orchestrator.blocked import BlockDetails, block_run
 from asf.orchestrator.execution import WorkflowExecution
 from asf.state_machine.machine import RunState
 from asf.state_machine.status import kind_of
@@ -105,6 +107,18 @@ def skip_approvals(run: WorkflowExecution) -> set[str]:
     if isinstance(raw, list):
         return {item for item in raw if isinstance(item, str)}
     return set()
+
+
+def _request_metadata(
+    engine: Orchestrator, run: WorkflowExecution, step: WorkflowStepDef
+) -> dict[str, Any]:
+    from asf.orchestrator.budget import run_budget_metadata
+
+    metadata: dict[str, Any] = {"runId": run.id, "stepId": step.id}
+    budget_meta = run_budget_metadata(getattr(engine, "_budget", None), run.results)
+    if budget_meta is not None:
+        metadata["runBudget"] = budget_meta
+    return metadata
 
 
 def _review_content(artifact: Artifact) -> ArtifactReviewContent | None:
@@ -219,6 +233,18 @@ class AiReviewStage:
     def _budget_exhausted(self, run: WorkflowExecution, step: WorkflowStepDef) -> bool:
         if self._rounds_done(run) < max_review_rounds_from_context(run.context):
             return False
+        if self.resolved(run, step).on_exhausted == "block":
+            block_run(
+                self._engine,
+                run,
+                BlockDetails(
+                    reason=BlockedReason.REVIEW_REVISIONS_EXHAUSTED,
+                    code="REVIEW_REVISIONS_EXHAUSTED",
+                    message=_BUDGET_COMMENT,
+                    category="WORKFLOW",
+                ),
+            )
+            return True
         self._escalate(run, step, Escalation(reason="BUDGET", comment=_BUDGET_COMMENT))
         return True
 
@@ -278,7 +304,7 @@ class AiReviewStage:
             context=deepcopy(run.context),
             artifacts=deepcopy(artifacts),
             feedback=[],
-            metadata={"runId": run.id, "stepId": step.id},
+            metadata=_request_metadata(engine, run, step),
         )
 
     def _note_degraded(

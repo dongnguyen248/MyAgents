@@ -170,3 +170,20 @@ $env:ASF_LIVE_GEMINI_API_KEY = "..."
 $env:ASF_LIVE_GEMINI_MODEL = "<model id>"
 python scripts\gemini_smoke.py
 ```
+
+## 8. Branch Integration, CI Gate & Teams Terminal Report
+
+- Khi tạo task trên Dashboard, chọn `targetBranch` từ `GET /projects/{project_id}/branches` (`refs/heads/*`; không tự fallback sang `main` khi detached HEAD).
+- Sau khi local test pass, hệ thống thực hiện theo thứ tự nghiêm ngặt:
+  1. Push working branch (`asf/<task-slug>-<run-id>`) lên `origin` (không `--force`).
+  2. Chờ CI gate của đúng commit vừa push theo `requiredCiChecks` và `ciTimeoutSeconds` (mặc định `900` giây, biên `30..7200`). `0` check hoặc check còn pending khi hết hạn đều fail.
+  3. Nếu `targetBranch` di chuyển trong lúc chờ CI, merge `targetBranch` vào working branch rồi chạy lại local test, push và CI.
+  4. Merge local đúng commit đã pass CI vào `targetBranch` (fail-closed nếu dirty tree hoặc conflict) rồi push `targetBranch` lên `origin` (không auto-PR/MR, không auto-rollback nếu push lỗi).
+  5. Gửi báo cáo Teams (`What / Why / How / Risk`, đã redact secret và đường dẫn nội bộ) qua env var cấu hình trong `teamsWebhookEnv` (ví dụ `ASF_TEAMS_REPORT_WEBHOOK_URL` trong `.env.example`, không lưu raw webhook URL trong YAML). Nếu merge + push `targetBranch` đều thành công nhưng chỉ Teams gửi lỗi, run chuyển sang `COMPLETED_WITH_WARNINGS`.
+- **An toàn khi test flow push/merge**: Luôn dùng sandbox/test repository riêng để thử nghiệm flow push, CI và merge — không trỏ project vào live ASF repo. Repo đích phải ở trạng thái sạch (`DIRTY_WORKTREE`) và đang checkout đúng `targetBranch` (`TARGET_NOT_CHECKED_OUT`), nếu không bước merge sẽ fail closed.
+
+## 9. Fix-loop Escalation & Test Environment Failures
+
+- `FIX_NO_PROGRESS`: Kích hoạt khi bước fix lặp lại chính xác một changeset `CODE` trước đó hoặc chu kỳ `A -> B -> A` trong cùng task item, cùng base commit/ref và cùng ngữ cảnh test sau mốc `WORKFLOW_RESUMED` gần nhất. Khi resume từ trạng thái escalate này, operator cần cung cấp guidance khác rỗng để tiếp tục.
+- `ENV_FAILURE`: Khi test fail do lỗi môi trường/baseline (thiếu dependency ngoài, lỗi kết nối dịch vụ, lỗi không liên quan stack đang sửa), workflow chuyển sang `TEST_ESCALATED` với lý do `ENV_FAILURE` thay vì tự động tiêu tốn fix budget hoặc cho phép `skip_tests`. Operator có thể kiểm tra môi trường rồi bấm **Retest / Resume** hoặc **Replace test commands** (`skip_tests` chỉ được phép khi có bằng chứng `NO_TESTS` hợp lệ).
+- `fixDiagnostics`: `outputTail` và `codeDiffs` được redact secret trước khi cắt ngắn và gắn dấu `[truncated earlier output]` / `[truncated diff]` khi vượt ngưỡng.

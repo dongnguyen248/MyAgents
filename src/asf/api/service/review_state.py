@@ -15,6 +15,7 @@ from asf.approval.mode import approval_overrides_from_context, resolve_approval_
 from asf.orchestrator.ci_escalation import CI_ESCALATED_STAGE
 from asf.orchestrator.code_loop import TEST_ESCALATED_STAGE
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.fix_diagnostics import build_fix_diagnostics
 from asf.workflow.definition import WorkflowStepDef
 
 __all__ = [
@@ -38,7 +39,10 @@ _APPROVAL_VIEW_KEYS = (
 
 def project_approval_fields(profile: Any) -> dict[str, Any]:
     """The approval fields of a normalized project profile, for list views."""
-    return {key: profile[key] for key in _APPROVAL_VIEW_KEYS}
+    fields = {key: profile[key] for key in _APPROVAL_VIEW_KEYS}
+    if "approvalPolicyVersion" in profile:
+        fields["approvalPolicyVersion"] = profile["approvalPolicyVersion"]
+    return fields
 
 
 _OPEN_STATUSES = ("NEW", "STILL_OPEN")
@@ -176,6 +180,17 @@ def escalation_detail(
     return reason, _open_blockers(latest)
 
 
+def _latest_escalation_event(run: WorkflowExecution) -> Any:
+    return next(
+        (
+            obs.event
+            for obs in reversed(run.observations)
+            if obs.event is not None and obs.event.event_type == "WORKFLOW_ESCALATED"
+        ),
+        None,
+    )
+
+
 def escalation_waiting(
     run: WorkflowExecution,
     step: WorkflowStepDef | None,
@@ -189,14 +204,7 @@ def escalation_waiting(
     waiting["reason"] = (
         f"Escalated — fix budget used ({budget['used']}/{budget['max']}), needs operator"
     )
-    escalated = next(
-        (
-            obs.event
-            for obs in reversed(run.observations)
-            if obs.event is not None and obs.event.event_type == "WORKFLOW_ESCALATED"
-        ),
-        None,
-    )
+    escalated = _latest_escalation_event(run)
     if escalated is not None:
         waiting["since"] = escalated.timestamp.isoformat()
         waiting["reason"] = escalated.message
@@ -204,6 +212,8 @@ def escalation_waiting(
     reason, open_blockers = escalation_detail(run, step)
     waiting["escalationReason"] = reason
     waiting["openBlockers"] = open_blockers
+    if (fix_diag := build_fix_diagnostics(run, reason)) is not None:
+        waiting["fixDiagnostics"] = fix_diag
     _finalise_actions(run, step, waiting)
     return waiting
 
@@ -220,12 +230,13 @@ def _finalise_actions(
 
 
 def _test_stop_waiting(run: WorkflowExecution, waiting: dict[str, Any]) -> None:
-    """A no-tests stop is decided on the test commands, not on the
-    fix budget or an approval: offer exactly the two test actions
-    plus cancel, hide the budget, and pass the baked commands
-    (redacted) so the panel can prefill the replacement input."""
+    """A test stop (NO_TESTS or ENV_FAILURE) is decided on test commands or retest,
+    not on fix budget: pass redacted baked commands for operator replacement."""
     waiting["budget"] = None
-    waiting["suggestedActions"] = ["skip_tests", "replace_test_commands", "cancel"]
+    if waiting.get("escalationReason") == "ENV_FAILURE":
+        waiting["suggestedActions"] = ["resume", "replace_test_commands", "cancel"]
+    else:
+        waiting["suggestedActions"] = ["skip_tests", "replace_test_commands", "cancel"]
     waiting["testCommands"] = _baked_test_commands(run)
 
 

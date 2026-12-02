@@ -25,6 +25,7 @@ from asf.integrations.hosting.git_push import (
 from asf.integrations.hosting.http import JsonHttpClient, Transport
 from asf.integrations.hosting.ports import (
     ChangeRequestRef,
+    CommitCheck,
     HostingError,
     PipelineRef,
     PushResult,
@@ -211,6 +212,40 @@ class GitLabProvider:
             url=str(latest.get("web_url", "")),
         )
 
+    def _paginated_items(self, path_base: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for page in range(1, 101):
+            sep = "&" if "?" in path_base else "?"
+            data = self._http.request("GET", f"{path_base}{sep}per_page=100&page={page}")
+            if not isinstance(data, list) or not data:
+                break
+            items.extend(entry for entry in data if isinstance(entry, dict))
+            if len(data) < 100:
+                break
+        else:
+            raise HostingError("Incomplete GitLab pagination", retryable=True)
+        return items
+
+    def commit_checks(self, *, branch: str, commit_sha: str) -> tuple[CommitCheck, ...]:
+        """Return paginated pipeline jobs and commit statuses for ``commit_sha``."""
+        del branch
+        query = urlencode({"sha": commit_sha, "order_by": "id", "sort": "desc", "per_page": 1})
+        pipelines = self._http.request("GET", f"/projects/{self._project}/pipelines?{query}")
+        checks: list[CommitCheck] = []
+        latest = pipelines[0] if isinstance(pipelines, list) and pipelines else None
+        if isinstance(latest, dict) and "id" in latest:
+            jobs = self._paginated_items(f"/projects/{self._project}/pipelines/{latest['id']}/jobs")
+            checks.extend(_gitlab_job_to_check(j) for j in jobs)
+        statuses = self._paginated_items(
+            f"/projects/{self._project}/repository/commits/{commit_sha}/statuses"
+        )
+        checks.extend(_gitlab_status_to_check(s) for s in statuses)
+        if not checks and isinstance(latest, dict):
+            status = _PIPELINE_MAP.get(str(latest.get("status")), "UNKNOWN")
+            url = str(latest.get("web_url", ""))
+            return (CommitCheck(name="pipeline", status=status, url=url),)
+        return tuple(checks)
+
     def _merge_requests(self, branch: str, *, state: str) -> list[dict[str, Any]]:
         query = urlencode(
             {
@@ -274,3 +309,17 @@ def _select_gitlab_pipeline(
         if isinstance(item, dict) and item.get("sha") == commit_sha:
             return item
     return None
+
+
+def _gitlab_job_to_check(job: dict[str, Any]) -> CommitCheck:
+    name = str(job.get("name") or job.get("id") or "job")
+    url = str(job.get("web_url") or "")
+    status = _PIPELINE_MAP.get(str(job.get("status")), "UNKNOWN")
+    return CommitCheck(name=name, status=status, url=url)
+
+
+def _gitlab_status_to_check(item: dict[str, Any]) -> CommitCheck:
+    name = str(item.get("name") or item.get("context") or "status")
+    url = str(item.get("target_url") or "")
+    status = _PIPELINE_MAP.get(str(item.get("status")), "UNKNOWN")
+    return CommitCheck(name=name, status=status, url=url)

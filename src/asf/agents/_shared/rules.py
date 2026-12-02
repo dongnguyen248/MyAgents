@@ -17,11 +17,12 @@ from dataclasses import dataclass
 from typing import Any, TypeGuard
 
 from asf.agents._shared.rule_context import project_rules as project_rules
+from asf.common.constants.limits import MAX_DESIGN_RULES_BUDGET_CHARS
 
 logger = logging.getLogger(__name__)
 
 DESIGN_AGENTS: frozenset[str] = frozenset({"spec", "plan", "task"})
-MAX_DESIGN_RULES_BUDGET: int = 2500
+MAX_DESIGN_RULES_BUDGET: int = MAX_DESIGN_RULES_BUDGET_CHARS
 
 
 @dataclass(frozen=True)

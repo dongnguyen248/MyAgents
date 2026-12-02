@@ -4,17 +4,38 @@ keep the composed replacement complete and its deletes honest."""
 from __future__ import annotations
 
 from collections.abc import Collection
+from typing import Any
 
 from asf.agents._shared.repair import RepairableOutputError
 from asf.tools.changeset import ChangeSet
+from asf.tools.ports import RepositoryPort
 
 __all__ = [
+    "BaseSnapshotRepository",
     "check_completeness",
     "check_delete_targets",
+    "check_non_noop_fix",
     "compose_replacement",
     "effective_existing",
+    "fix_metadata",
     "replaceable_paths",
+    "resolve_base_provenance",
 ]
+
+
+def check_non_noop_fix(previous: ChangeSet, replacement: ChangeSet) -> None:
+    """Reject a fix replacement that leaves the changeset identical to the previous one."""
+    prev_map = {c.path: (c.operation, c.content) for c in previous.changes}
+    next_map = {c.path: (c.operation, c.content) for c in replacement.changes}
+    if prev_map == next_map:
+        raise RepairableOutputError(
+            "Fix replacement makes no changes compared to the previous changeset",
+            model_message=(
+                "Your fix produced the exact same changeset as the previous attempt. "
+                "Modify the code to actually fix the failing tests or review issues."
+            ),
+            details={"reason": "noop-fix"},
+        )
 
 
 def effective_existing(existing: dict[str, str], previous_changeset: ChangeSet) -> dict[str, str]:
@@ -122,3 +143,60 @@ def check_completeness(previous: ChangeSet, edits: ChangeSet, replacement: Chang
             ),
             details={"missingPaths": missing},
         )
+
+
+class BaseSnapshotRepository:
+    def __init__(self, inner: RepositoryPort) -> None:
+        self._inner = inner
+
+    def list_tree(self, ref: str, prefix: str = "") -> tuple[str, ...]:
+        return self._inner.list_tree(ref, prefix)
+
+    def read_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
+        reader = getattr(self._inner, "read_base_file", self._inner.read_file)
+        return reader(path, ref, max_bytes)
+
+
+_PROVENANCE_PAIR_LEN = 2
+
+
+def resolve_base_provenance(
+    repository: object,
+    ref: str,
+    previous_changeset: ChangeSet | None = None,
+) -> tuple[str, str] | None:
+    """Resolve (head_sha, snapshot_fingerprint) from the repository port, or None."""
+    resolver = getattr(repository, "base_snapshot_provenance", None)
+    if not callable(resolver):
+        return None
+    result = resolver(ref, previous_changeset)
+    if (
+        isinstance(result, tuple)
+        and len(result) == _PROVENANCE_PAIR_LEN
+        and isinstance(result[0], str)
+        and result[0].strip()
+        and isinstance(result[1], str)
+        and result[1].strip()
+    ):
+        return result[0], result[1]
+    return None
+
+
+def fix_metadata(run: Any) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "taskItemId": run.item_id,
+        "specArtifactId": run.spec.id,
+        "specVersion": run.spec.version,
+        "planArtifactId": run.plan.id,
+        "planVersion": run.plan.version,
+        "taskArtifactId": run.task.id,
+        "taskVersion": run.task.version,
+        "baseRef": run.ref,
+        "revisionOf": run.code.id,
+        "fixedReviewIds": [a.id for a in run.reports if a.type == "CODE_REVIEW"],
+        "fixedTestReportIds": [a.id for a in run.reports if a.type == "TEST_REPORT"],
+    }
+    if run.base_commit_sha and run.base_snapshot_fingerprint:
+        meta["baseCommitSha"] = run.base_commit_sha
+        meta["baseSnapshotFingerprint"] = run.base_snapshot_fingerprint
+    return meta

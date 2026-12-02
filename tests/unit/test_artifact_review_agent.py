@@ -37,7 +37,9 @@ BLOCKER_REPLY = json.dumps(
 )
 
 
-def make_agent(replies: list[str]) -> tuple[ArtifactReviewAgent, ScriptedModelGateway]:
+def make_agent(
+    replies: list[str], *, max_schema_repairs: int = 0
+) -> tuple[ArtifactReviewAgent, ScriptedModelGateway]:
     gateway = ScriptedModelGateway(replies)
     ids = itertools.count(1)
     runtime = AgentRuntime(
@@ -45,7 +47,10 @@ def make_agent(replies: list[str]) -> tuple[ArtifactReviewAgent, ScriptedModelGa
         clock=lambda: NOW,
         new_id=lambda: f"review-{next(ids)}",
     )
-    settings = ArtifactReviewSettings(prompts=load_artifact_review_prompts())
+    settings = ArtifactReviewSettings(
+        prompts=load_artifact_review_prompts(),
+        max_schema_repairs=max_schema_repairs,
+    )
     return ArtifactReviewAgent(runtime, settings), gateway
 
 

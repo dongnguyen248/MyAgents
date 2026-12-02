@@ -24,6 +24,7 @@ from asf.agents._shared.repair import (
 from asf.agents._shared.reply_text import unwrap_code_fence
 from asf.agents._shared.repomap import build_repo_map
 from asf.agents._shared.request_checks import (
+    agent_input_limit,
     artifacts_of,
     check_agent_id,
     check_artifact_types,
@@ -37,12 +38,17 @@ from asf.agents._shared.request_checks import (
 from asf.agents._shared.routing import tier_metadata
 from asf.agents._shared.traceability import ArtifactKind, MetadataSpec, build_metadata
 from asf.agents.base import AgentRuntime, BaseAgent, Issue
+from asf.agents.fix.compose import resolve_base_provenance
 from asf.agents.implement.prompts import (
     CodeMarkdownContext,
     ImplementPromptContext,
     ImplementPrompts,
     build_implement_messages,
     render_code_markdown,
+)
+from asf.common.constants.limits import (
+    MAX_IMPLEMENT_INPUT_CHARS,
+    MAX_IMPLEMENT_OUTPUT_CHARS,
 )
 from asf.contracts.models import (
     AgentMetadata,
@@ -68,8 +74,8 @@ __all__ = [
 
 _STABLE_PREFIX_MESSAGES = 2
 
-MAX_CODE_REPLY_CHARS: int = 500000
-MAX_CODE_TEXT_CHARS: int = 1000000
+MAX_CODE_REPLY_CHARS: int = MAX_IMPLEMENT_INPUT_CHARS
+MAX_CODE_TEXT_CHARS: int = MAX_IMPLEMENT_OUTPUT_CHARS
 
 _ALLOWED_INPUT_KEYS = {"taskItemId", "ref", "language"}
 _ALLOWED_ARTIFACT_TYPES = {"SPEC", "PLAN", "TASK"}
@@ -107,6 +113,8 @@ class _ImplementRun:
     ref: str
     expected_files: list[str]
     existing_files: dict[str, str]
+    base_commit_sha: str | None = None
+    base_snapshot_fingerprint: str | None = None
 
 
 def _check_input_keys(request: AgentRequest) -> list[Issue]:
@@ -229,7 +237,14 @@ class ImplementAgent(BaseAgent):
 
     def _check(self, request: AgentRequest) -> list[Issue]:
         agent_id_message = f"agentId '{request.agent_id}' does not match '{self.metadata.id}'"
-        size_message = f"Combined SPEC+PLAN+TASK content exceeds {MAX_CODE_REPLY_CHARS} characters"
+        limit = agent_input_limit(
+            MAX_IMPLEMENT_INPUT_CHARS,
+            self._settings.model,
+            self._settings.parameters or {},
+        )
+        size_message = (
+            f"Combined SPEC+PLAN+TASK content is {{total}} characters, exceeds limit {limit}"
+        )
         checks = [
             lambda: check_agent_id(request, self.metadata.id, agent_id_message),
             lambda: check_task_item_id(request),
@@ -242,7 +257,7 @@ class ImplementAgent(BaseAgent):
             lambda: _check_no_code_artifacts(request),
             lambda: check_artifact_types(request, _ALLOWED_ARTIFACT_TYPES),
             lambda: check_attempt(request),
-            lambda: check_text_size(request, _SIZE_KINDS, MAX_CODE_REPLY_CHARS, size_message),
+            lambda: check_text_size(request, _SIZE_KINDS, limit, size_message),
         ]
         return [issue for check in checks for issue in check()]
 
@@ -268,6 +283,8 @@ class ImplementAgent(BaseAgent):
         expected_files = task_item.get("expectedFiles", [])
         _validate_expected_files(task_item_id, expected_files)
         ref = request.input["ref"]
+        provenance = resolve_base_provenance(self._repository, ref)
+        base_sha, snap_fp = provenance if provenance is not None else (None, None)
         existing_files = self._read_existing_files(expected_files, ref)
         return _ImplementRun(
             request=request,
@@ -278,6 +295,8 @@ class ImplementAgent(BaseAgent):
             ref=ref,
             expected_files=expected_files,
             existing_files=existing_files,
+            base_commit_sha=base_sha,
+            base_snapshot_fingerprint=snap_fp,
         )
 
     def _read_existing_files(self, expected_files: list[str], ref: str) -> dict[str, str]:
@@ -458,4 +477,7 @@ class ImplementAgent(BaseAgent):
         metadata["taskArtifactId"] = run.task_art.id
         metadata["taskVersion"] = run.task_art.version
         metadata["baseRef"] = run.ref
+        if run.base_commit_sha is not None and run.base_snapshot_fingerprint is not None:
+            metadata["baseCommitSha"] = run.base_commit_sha
+            metadata["baseSnapshotFingerprint"] = run.base_snapshot_fingerprint
         return metadata

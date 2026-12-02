@@ -129,3 +129,30 @@ def test_resume_failed_rejects_runs_that_have_not_failed(tmp_path):
     with pytest.raises(ValueError, match="has not failed"):
         engine.resume_failed(run.id)
     store.close()
+
+
+def test_resume_preserves_branch_name_and_target_branch(tmp_path):
+    engine, run, store, _, _, _ = harness(
+        tmp_path,
+        review_replies=[review()],
+        exits=[1],
+        fix_replies=["not valid json"],
+    )
+    with engine._edit(run.id) as editable:
+        editable.target_branch = "master"
+    failed = drive(engine, run)
+    assert failed.state.stage == "FAILED"
+    resumed = engine.resume_failed(failed.id)
+    assert resumed.id != failed.id
+    assert resumed.branch_name == failed.branch_name
+    assert resumed.target_branch == "master"
+
+    retried = engine.start(
+        task_id=failed.task_id,
+        project_id=failed.project_id,
+        inputs=failed.inputs,
+        context={"targetBranch": "master"},
+    )
+    assert retried.branch_name != failed.branch_name
+    assert retried.target_branch == "master"
+    store.close()

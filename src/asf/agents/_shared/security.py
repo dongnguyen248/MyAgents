@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
+from dataclasses import dataclass
 
 __all__ = ["redact_text", "scan_secrets", "SecretMatch"]
-
-
-from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,45 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 
 _MATCH_PREVIEW_CHARS = 50
+_MIN_AWS_SECRET_DISTINCT_CHARS = 8
+_MIN_AWS_SECRET_ENTROPY = 3.5
+_MIN_AWS_SECRET_CLASSES = 3
+_MIN_PATH_LOWER_SEGMENTS = 2
+_LOWER_PATH_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+
+
+def _shannon_entropy(text: str) -> float:
+    total = len(text)
+    if total == 0:
+        return 0.0
+    counts = Counter(text)
+    return -sum((count / total) * math.log2(count / total) for count in counts.values())
+
+
+def _looks_like_file_path(candidate: str) -> bool:
+    if "/" not in candidate or "+" in candidate or "=" in candidate:
+        return False
+    segments = [seg for seg in candidate.split("/") if seg]
+    lower_count = sum(1 for seg in segments if _LOWER_PATH_SEGMENT_RE.match(seg))
+    return lower_count >= _MIN_PATH_LOWER_SEGMENTS
+
+
+def _is_plausible_aws_secret(candidate: str) -> bool:
+    if len(set(candidate)) < _MIN_AWS_SECRET_DISTINCT_CHARS:
+        return False
+    if _looks_like_file_path(candidate):
+        return False
+    if _shannon_entropy(candidate) < _MIN_AWS_SECRET_ENTROPY:
+        return False
+    classes = sum(
+        [
+            any(ch.islower() for ch in candidate),
+            any(ch.isupper() for ch in candidate),
+            any(ch.isdigit() for ch in candidate),
+            any(ch in "+/=" for ch in candidate),
+        ]
+    )
+    return classes >= _MIN_AWS_SECRET_CLASSES
 
 
 def scan_secrets(
@@ -100,6 +139,8 @@ def _line_matches(line: str, line_num: int, context: _ScanContext) -> list[Secre
         for match in pattern.finditer(line):
             matched = match.group(0)
             if _excluded(matched, context.exclude_patterns):
+                continue
+            if pattern_name == "aws_secret_access_key" and not _is_plausible_aws_secret(matched):
                 continue
             matches.append(
                 SecretMatch(

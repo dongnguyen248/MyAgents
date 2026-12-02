@@ -45,6 +45,12 @@ Version: 1
 - Acceptance criteria: Y
 - Depends on: M1
 
+## Milestone Dependency Graph (from PLAN)
+Every milestone listed below MUST have >= 1 task assigned.
+Cross-milestone `dependsOn` is ONLY allowed to tasks in the same milestone or in that milestone's listed ancestor milestones. Never drop a meaningful dependency just to pass validation; if a task requires a deliverable from a non-ancestor milestone, report the missing PLAN milestone dependency clearly.
+- M1 (direct dependsOn: none): allowed task dependsOn milestones = [M1]
+- M2 (direct dependsOn: M1): allowed task dependsOn milestones = [M1, M2]
+
 ## Output language
 en
 

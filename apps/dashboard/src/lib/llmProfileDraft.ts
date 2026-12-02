@@ -1,4 +1,4 @@
-import type { LlmProfile, LlmProfileInput } from '../types/llm';
+import type { LlmProfile, LlmProfileInput, PromptStyle } from '../types/llm';
 
 /**
  * The editable state of one LLM profile. `apiKey` is write-only: it starts
@@ -12,12 +12,21 @@ export interface ProfileDraft {
   /** One of the ids `loadModels` returned, never free text. */
   model: string;
   clearKey: boolean;
+  promptStyle?: PromptStyle;
 }
 
 export const DEFAULT_PROVIDER = 'openai';
 
 export function emptyDraft(provider = DEFAULT_PROVIDER): ProfileDraft {
-  return { name: '', provider, baseUrl: '', apiKey: '', model: '', clearKey: false };
+  return {
+    name: '',
+    provider,
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    clearKey: false,
+    promptStyle: 'standard',
+  };
 }
 
 export function draftFromProfile(profile: LlmProfile): ProfileDraft {
@@ -28,6 +37,7 @@ export function draftFromProfile(profile: LlmProfile): ProfileDraft {
     apiKey: '',
     model: profile.model,
     clearKey: false,
+    promptStyle: profile.promptStyle ?? 'standard',
   };
 }
 
@@ -75,6 +85,7 @@ export function profileInputOf(
     provider: draft.provider,
     baseUrl: draft.baseUrl.trim(),
     model: draft.model.trim(),
+    ...(draft.promptStyle ? { promptStyle: draft.promptStyle } : {}),
     ...(models.length ? { models } : {}),
     ...(apiKey ? { apiKey } : {}),
     ...(draft.clearKey ? { clearKey: true } : {}),

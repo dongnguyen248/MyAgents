@@ -83,7 +83,7 @@ function failureWhere(workflow: Workflow, failedStep: WorkflowStep | undefined):
  * to show.
  */
 export function errorBannerText(workflow: Workflow): ErrorBannerText | null {
-  if (workflow.status !== 'FAILED' || !workflow.error) {
+  if ((workflow.status !== 'FAILED' && workflow.status !== 'BLOCKED') || !workflow.error) {
     return null;
   }
   const failedStep = workflow.steps.find((s) => s.state === 'failed');

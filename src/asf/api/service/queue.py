@@ -50,7 +50,7 @@ LANE_RESUME = "resume"
 _LANE_RANK = {LANE_RESUME: 0, LANE_NEW: 1}
 
 #: Statuses of a run that will never ask for a slot again: its entry is stale.
-_UNCLAIMABLE = frozenset({"COMPLETED", "FAILED", "CANCELLED", "PAUSED"})
+_UNCLAIMABLE = frozenset({"COMPLETED", "FAILED", "CANCELLED", "BLOCKED", "PAUSED"})
 
 
 @dataclass(frozen=True)

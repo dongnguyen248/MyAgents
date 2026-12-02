@@ -13,7 +13,7 @@ import type { ActivityEvent } from '../../types/activity';
 import type { Agent } from '../../types/agent';
 import type { LlmProfile, LlmProfileInput } from '../../types/llm';
 import type { Approval, ApprovalStatus } from '../../types/approval';
-import type { Project, ProjectProfileInput } from '../../types/project';
+import type { Project, ProjectBranches, ProjectProfileInput } from '../../types/project';
 import type { StartRunInput, Task } from '../../types/task';
 import type { RunDiagnostics, StepState, Workflow, WorkflowCurrentActivity, WorkflowStep, WorkflowStepId, WorkflowWaiting } from '../../types/workflow';
 import type { FactoryApi } from './contract';
@@ -740,6 +740,13 @@ export const mockApi: FactoryApi = {
   },
 
   listProjects: () => delay(projectStore),
+  listProjectBranches: (projectId): Promise<ProjectBranches> =>
+    delay({
+      projectId,
+      isGitRepo: true,
+      branches: ['master', 'feature-demo'],
+      currentBranch: 'master',
+    }),
   createProject: (input) => {
     if (projectStore.some((p) => p.id === input.id)) {
       return Promise.reject(new Error(`Project '${input.id}' already exists`));

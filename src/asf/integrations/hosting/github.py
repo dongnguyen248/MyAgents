@@ -29,6 +29,7 @@ from asf.integrations.hosting.git_push import (
 from asf.integrations.hosting.http import JsonHttpClient, Transport
 from asf.integrations.hosting.ports import (
     ChangeRequestRef,
+    CommitCheck,
     HostingError,
     PipelineRef,
     PushResult,
@@ -211,6 +212,66 @@ class GitHubProvider:
         )
         return normalize_github_combined_status(ref, combined)
 
+    def _parse_check_runs_page(
+        self,
+        data: Any,
+    ) -> tuple[list[CommitCheck], int | None, int]:
+        runs = data.get("check_runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list) or not runs:
+            return [], None, 0
+        parsed = [_github_run_to_check(r) for r in runs if isinstance(r, dict)]
+        raw_total = data.get("total_count") if isinstance(data, dict) else None
+        total = raw_total if isinstance(raw_total, int) else None
+        return parsed, total, len(runs)
+
+    def _paginated_check_runs(self, commit_sha: str) -> tuple[CommitCheck, ...]:
+        checks: list[CommitCheck] = []
+        total: int | None = None
+        for page in range(1, 101):
+            data = self._http.request(
+                "GET",
+                f"{self._repo_path}/commits/{commit_sha}/check-runs?per_page=100&page={page}",
+            )
+            parsed, page_total, raw_count = self._parse_check_runs_page(data)
+            if raw_count == 0:
+                break
+            checks.extend(parsed)
+            total = page_total if page_total is not None else total
+            if raw_count < 100 or (total is not None and len(checks) >= total):
+                break
+        if total is not None and len(checks) < total:
+            raise HostingError(
+                f"Incomplete GitHub check-runs pagination ({len(checks)}/{total})",
+                retryable=True,
+            )
+        return tuple(checks)
+
+    def _paginated_commit_statuses(self, commit_sha: str) -> tuple[CommitCheck, ...]:
+        by_context: dict[str, CommitCheck] = {}
+        for page in range(1, 101):
+            data = self._http.request(
+                "GET",
+                f"{self._repo_path}/commits/{commit_sha}/statuses?per_page=100&page={page}",
+            )
+            if not isinstance(data, list) or not data:
+                break
+            for item in data:
+                if isinstance(item, dict):
+                    check = _github_status_to_check(item)
+                    by_context.setdefault(check.name, check)
+            if len(data) < 100:
+                break
+        else:
+            raise HostingError("Incomplete GitHub commit-status pagination", retryable=True)
+        return tuple(by_context.values())
+
+    def commit_checks(self, *, branch: str, commit_sha: str) -> tuple[CommitCheck, ...]:
+        """Return paginated check runs and commit statuses for ``commit_sha``."""
+        del branch
+        runs = self._paginated_check_runs(commit_sha)
+        statuses = self._paginated_commit_statuses(commit_sha)
+        return runs + statuses
+
     # -- helpers -------------------------------------------------------------
     def _ref_sha(self, branch: str) -> str:
         encoded = quote(branch, safe="/")
@@ -258,3 +319,30 @@ def _check_github_push_permission(repo_data: Any) -> None:
             "GitHub token lacks push permission on this repository",
             retryable=False,
         )
+
+
+_GH_PASS_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
+_GH_FAIL_CONCLUSIONS = frozenset({"failure", "timed_out", "action_required", "startup_failure"})
+_GH_STATUS_MAP = {"success": "PASS", "pending": "RUNNING", "failure": "FAIL", "error": "FAIL"}
+
+
+def _github_run_to_check(run: dict[str, Any]) -> CommitCheck:
+    name = str(run.get("name") or run.get("id") or "check")
+    url = str(run.get("html_url") or run.get("details_url") or "")
+    if run.get("status") != "completed":
+        return CommitCheck(name=name, status="RUNNING", url=url)
+    conclusion = str(run.get("conclusion") or "")
+    if conclusion in _GH_PASS_CONCLUSIONS:
+        status = "PASS"
+    elif conclusion in _GH_FAIL_CONCLUSIONS:
+        status = "FAIL"
+    else:
+        status = "UNKNOWN"
+    return CommitCheck(name=name, status=status, url=url)
+
+
+def _github_status_to_check(item: dict[str, Any]) -> CommitCheck:
+    name = str(item.get("context") or "status")
+    url = str(item.get("target_url") or "")
+    status = _GH_STATUS_MAP.get(str(item.get("state") or ""), "UNKNOWN")
+    return CommitCheck(name=name, status=status, url=url)

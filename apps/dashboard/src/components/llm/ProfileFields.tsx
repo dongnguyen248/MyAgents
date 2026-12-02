@@ -1,7 +1,7 @@
 import type { ProfileDraft } from '../../lib/llmProfileDraft';
 import { keyStatusText } from '../../lib/llmProfileDraft';
 import { PROVIDERS, providerOption } from '../../lib/llmCatalog';
-import type { LlmProfile } from '../../types/llm';
+import type { LlmProfile, PromptStyle } from '../../types/llm';
 import {
   API_KEY_INPUT_ATTRS,
   BASE_URL_INPUT_NAME,
@@ -144,5 +144,21 @@ export function ModelField({ draft, patch, models, loading, onLoad }: ModelField
         <ModelOptions models={models} value={draft.model} />
       </select>
     </div>
+  );
+}
+
+/** Prompt packaging style: standard (system+user) or conversational (single user turn). */
+export function PromptStyleField({ draft, patch }: DraftProps) {
+  return (
+    <label className="field">
+      <span>Prompt style</span>
+      <select
+        value={draft.promptStyle ?? 'standard'}
+        onChange={(event) => patch({ promptStyle: event.target.value as PromptStyle })}
+      >
+        <option value="standard">Standard (system + user)</option>
+        <option value="conversational">Conversational (single user turn, e.g. Muse)</option>
+      </select>
+    </label>
   );
 }

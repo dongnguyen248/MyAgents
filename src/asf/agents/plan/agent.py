@@ -15,6 +15,7 @@ from asf.agents._shared.reply_text import (
     unwrap_code_fence,
 )
 from asf.agents._shared.request_checks import (
+    agent_input_limit,
     artifacts_of,
     check_agent_id,
     check_artifact_types,
@@ -36,6 +37,7 @@ from asf.agents.plan.prompts import (
     build_plan_messages,
     validate_milestones,
 )
+from asf.common.constants.limits import MAX_PLAN_INPUT_CHARS
 from asf.contracts.models import (
     AgentMetadata,
     AgentRequest,
@@ -47,7 +49,7 @@ from asf.contracts.models import (
 
 __all__ = ["MAX_PLAN_CHARS", "PlanAgent", "PlanSettings"]
 
-MAX_PLAN_CHARS: int = 50000
+MAX_PLAN_CHARS: int = MAX_PLAN_INPUT_CHARS
 
 _ALLOWED_TYPES = {"SPEC", "PLAN"}
 
@@ -71,15 +73,18 @@ def _check_requirement_absent(request: AgentRequest) -> list[Issue]:
     return [Issue("input.requirement", message)]
 
 
-def _check_content_size(request: AgentRequest) -> list[Issue]:
+def _check_content_size(
+    request: AgentRequest, limit: int = MAX_PLAN_INPUT_CHARS, model: str | None = None
+) -> list[Issue]:
     total = 0
     for artifact in request.artifacts:
         if artifact.type not in _ALLOWED_TYPES:
             continue
         if isinstance(artifact.content, dict) and isinstance(artifact.content.get("text"), str):
             total += len(artifact.content["text"])
-    if total > MAX_PLAN_CHARS:
-        message = f"Combined SPEC+PLAN content exceeds {MAX_PLAN_CHARS} characters"
+    if total > limit:
+        suffix = f" for model {model}" if model else ""
+        message = f"Combined SPEC+PLAN content is {total} characters, exceeds limit {limit}{suffix}"
         return [Issue("artifacts", message)]
     return []
 
@@ -95,6 +100,31 @@ def _previous_plan_text(previous: Artifact | None) -> tuple[str, str] | None:
     if "text" not in previous.content:
         return None
     return (previous.version, previous.content["text"])
+
+
+def _is_conversational_model(gateway: Any) -> bool:
+    seen: set[int] = set()
+    current = gateway
+    while current is not None and id(current) not in seen:
+        if getattr(current, "is_conversational", False):
+            return True
+        seen.add(id(current))
+        current = (
+            getattr(current, "_inner", None)
+            or getattr(current, "inner", None)
+            or getattr(current, "_gateway", None)
+            or getattr(current, "_models", None)
+        )
+    return False
+
+
+def _plan_followup_note(missing: list[str]) -> str:
+    headings = "\n".join(missing)
+    return (
+        "Please update the plan to include these missing sections:\n"
+        f"{headings}\n"
+        "Output only the complete markdown document."
+    )
 
 
 class PlanAgent(BaseAgent):
@@ -134,6 +164,7 @@ class PlanAgent(BaseAgent):
     def _check(self, request: AgentRequest) -> list[Issue]:
         agent_id_message = f"agentId '{request.agent_id}' does not match '{self.metadata.id}'"
         revision_message = "Reviewer feedback is required when revising a plan"
+        limit = agent_input_limit(MAX_PLAN_INPUT_CHARS, self._model, self._parameters)
         validators = [
             lambda: check_agent_id(request, self.metadata.id, agent_id_message),
             lambda: _check_requirement_absent(request),
@@ -143,7 +174,7 @@ class PlanAgent(BaseAgent):
             lambda: check_orphan_feedback(request, "PLAN"),
             lambda: check_artifact_types(request, _ALLOWED_TYPES),
             lambda: check_attempt(request),
-            lambda: _check_content_size(request),
+            lambda: _check_content_size(request, limit=limit, model=self._model),
         ]
         return [issue for validate in validators for issue in validate()]
 
@@ -151,10 +182,39 @@ class PlanAgent(BaseAgent):
         spec_art = artifacts_of(request, "SPEC")[0]
         previous = _previous_plan(request)
         messages = self._build_messages(request, spec_art, previous)
-        response = call_model(self._runtime.models, self._model_request(request, messages))
-        reply = self._checked_reply(request, response, spec_art)
+        response, reply = self._obtain_reply(request, messages, spec_art)
         metadata = self._artifact_metadata(request, spec_art, previous, response)
         return self._assemble(previous, reply, metadata)
+
+    def _obtain_reply(
+        self,
+        request: AgentRequest,
+        messages: list[ModelMessage],
+        spec_art: Artifact,
+    ) -> tuple[ModelResponse, str]:
+        response = call_model(self._runtime.models, self._model_request(request, messages))
+        if not _is_conversational_model(self._runtime.models):
+            return response, self._checked_reply(request, response, spec_art)
+        raw = unwrap_code_fence(response.content.strip())
+        stamped = canonicalize_sections(
+            stamp_linked_spec(raw, spec_art), self._template.required_sections
+        )
+        missing = missing_sections(stamped, self._template.required_sections) if raw else []
+        if not missing:
+            return response, self._checked_reply(request, response, spec_art)
+        emit_output_rejected(
+            request,
+            sections_rejected_label(
+                len(missing), len(self._template.required_sections), retrying=True
+            ),
+        )
+        retry_msgs = [
+            *messages,
+            ModelMessage(role="assistant", content=raw[:400]),
+            ModelMessage(role="user", content=_plan_followup_note(missing)),
+        ]
+        retry_resp = call_model(self._runtime.models, self._model_request(request, retry_msgs))
+        return retry_resp, self._checked_reply(request, retry_resp, spec_art)
 
     def _build_messages(
         self,

@@ -15,7 +15,18 @@ export interface WorkflowStep {
 
 export type WorkflowStatus =
   | 'QUEUED'
-  | 'RUNNING' | 'WAITING_APPROVAL' | 'AI_REVIEWING' | 'WAITING_RETRY' | 'ESCALATED' | 'PAUSED' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN';
+  | 'RUNNING'
+  | 'WAITING_APPROVAL'
+  | 'AI_REVIEWING'
+  | 'WAITING_RETRY'
+  | 'ESCALATED'
+  | 'PAUSED'
+  | 'BLOCKED'
+  | 'COMPLETED'
+  | 'COMPLETED_WITH_WARNINGS'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'UNKNOWN';
 
 /** The failure that ended a FAILED workflow run (absent otherwise). */
 export interface WorkflowError {
@@ -88,6 +99,15 @@ export interface WorkflowCurrentActivity {
   recentEvents?: WorkflowRecentEvent[];
 }
 
+export type EscalationReason =
+  | 'MAX_REVISIONS'
+  | 'NO_PROGRESS'
+  | 'FIX_NO_PROGRESS'
+  | 'ENV_FAILURE'
+  | 'REVIEWER_FAILED'
+  | 'BUDGET'
+  | 'NO_TESTS';
+
 /** What a non-terminal run is waiting for, in operator terms. */
 export interface WorkflowWaiting {
   kind:
@@ -113,8 +133,8 @@ export interface WorkflowWaiting {
   round?: number;
   /** For AI_REVIEW: the effective revision cap the loop escalates at. */
   maxRounds?: number;
-  /** For ESCALATED: MAX_REVISIONS | NO_PROGRESS | REVIEWER_FAILED | BUDGET | NO_TESTS, when known. */
-  escalationReason?: string | null;
+  /** For ESCALATED: known escalation reason code when available. */
+  escalationReason?: EscalationReason | (string & {}) | null;
   /** For ESCALATED: open BLOCKER findings in the latest AI review of the stage. */
   openBlockers?: number;
   /** For ESCALATED with REVIEWER_FAILED: the reviewer error's code. */
@@ -124,6 +144,27 @@ export interface WorkflowWaiting {
   /** For ESCALATED with REVIEWER_FAILED: the provider's own message
    * (redacted, capped at 240 chars by the gateway), when it sent one. */
   providerMessage?: string | null;
+  /** For ESCALATED in the fix loop: redacted test failures, CODE diffs, and suggested actions. */
+  fixDiagnostics?: FixDiagnostics | null;
+}
+
+export interface FixTestFailure {
+  command: string;
+  exitCode: number | null;
+  outputTail: string;
+}
+
+export interface FixCodeDiff {
+  fromVersion: string;
+  toVersion: string;
+  summary: string;
+  diff: string;
+}
+
+export interface FixDiagnostics {
+  testFailures: FixTestFailure[];
+  codeDiffs: FixCodeDiff[];
+  suggestedActions: string[];
 }
 
 /** One finding of an AI artifact review (GET /runs/{id}/reviews). */
@@ -214,6 +255,37 @@ export interface WorkflowWorkspace {
   keepChangesOnFailure: boolean;
 }
 
+export interface RunReport {
+  version: number;
+  runId: string;
+  taskId: string;
+  projectId: string;
+  status: WorkflowStatus;
+  blockedReason?: string | null;
+  generatedAt: string;
+  finishedAt?: string | null;
+  what: {
+    requestedWork: string;
+    completedWork: string[];
+    missingWork: string[];
+    finalStatus: string;
+  };
+  why: string;
+  how: {
+    stepsExecuted: number;
+    changedFiles: string[];
+    reviewResults: { stage?: string; round?: number; verdict?: string }[];
+    verification: { check: string; outcome: string }[];
+  };
+  risk: {
+    remainingRisks: string;
+    securityImpact: string;
+    blastRadius: string;
+    rollback: string;
+    requiredOperatorActions: string;
+  };
+}
+
 export interface Workflow {
   id: string;
   taskId: string;
@@ -221,6 +293,8 @@ export interface Workflow {
   projectId: string;
   type: WorkflowType;
   status: WorkflowStatus;
+  blockedReason?: string | null;
+  report?: RunReport | null;
   error?: WorkflowError | null;
   /** Split lineage for auto-split tasks: set on each part's run. */
   parentTaskId?: string | null;
@@ -243,7 +317,11 @@ export interface Workflow {
   startedAt: string;
   updatedAt: string;
   branchName?: string | null;
+  targetBranch?: string | null;
   lastPushedCommitSha?: string | null;
+  ciVerifiedCommitSha?: string | null;
+  integrationSteps?: Record<string, string>;
+  teamsReportStatus?: string | null;
   changeRequestUrl?: string | null;
   excludedFiles?: string[];
   artifacts?: WorkflowArtifact[];

@@ -68,7 +68,14 @@ class WorkflowExecution(BaseModel):
     pushed_commits: list[str] = Field(default_factory=list)
     excluded_files: list[str] = Field(default_factory=list)
     change_request: dict[str, Any] | None = None
+    blocked_reason: str | None = None
+    report: dict[str, Any] | None = None
     finished_at: AwareDatetime | None = None
+    target_branch: str | None = None
+    pushed_commit_sha: str | None = None
+    ci_verified_commit_sha: str | None = None
+    integration_steps: dict[str, str] = Field(default_factory=dict)
+    teams_report_status: str | None = None
     # Store-managed optimistic-locking counter: the version of the
     # stored row this copy was read from. Internal bookkeeping only —
     # the stores stamp it from their version column on every read and
