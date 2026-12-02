@@ -29,6 +29,7 @@ from asf.agents.artifact_review.verdict import (
     detect_stagnation,
 )
 from asf.approval.mode import ResolvedApproval
+from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult, PlatformError
 from asf.orchestrator.ai_review import (
     MAX_REVIEW_ATTEMPTS,
@@ -39,6 +40,7 @@ from asf.orchestrator.ai_review import (
     _review_content,
     ai_stage,
 )
+from asf.orchestrator.blocked import BlockDetails, block_run
 from asf.orchestrator.execution import Observation, WorkflowExecution
 from asf.workflow.definition import WorkflowStepDef
 
@@ -174,39 +176,35 @@ class AiReviewApply:
         return True
 
     def _escalate_unreadable(self, run: WorkflowExecution, step: WorkflowStepDef) -> None:
-        self._stage._escalate(
+        block_run(
+            self._engine,
             run,
-            step,
-            Escalation(reason="REVIEWER_FAILED", comment=_UNREADABLE_RESULT_COMMENT),
+            BlockDetails(
+                reason=BlockedReason.REVIEWER_SCHEMA_EXHAUSTED,
+                code="LLM_INVALID_RESPONSE",
+                message=_UNREADABLE_RESULT_COMMENT,
+                category="AGENT",
+            ),
         )
 
     def _apply_failure(
         self, run: WorkflowExecution, step: WorkflowStepDef, result: AgentResult
     ) -> None:
+        first = result.errors[0] if result.errors else None
+        summary = "; ".join(
+            f"{error.code}: {redact_text(error.message)}" for error in result.errors
+        )
+        immediate = _immediate_block_details(first, summary)
+        if immediate is not None:
+            block_run(self._engine, run, immediate)
+            return
         key = f"ai-review:{run.approval_id}"
         attempts = run.attempts.get(key, 0) + 1
         run.attempts[key] = attempts
         if attempts < MAX_REVIEW_ATTEMPTS:
-            delay = timedelta(seconds=REVIEW_RETRY_DELAY_SECONDS)
-            run.retry_at = self._engine._now() + delay
+            run.retry_at = self._engine._now() + timedelta(seconds=REVIEW_RETRY_DELAY_SECONDS)
             return
-        summary = "; ".join(
-            f"{error.code}: {redact_text(error.message)}" for error in result.errors
-        )
-        first = result.errors[0] if result.errors else None
-        self._stage._escalate(
-            run,
-            step,
-            Escalation(
-                reason="REVIEWER_FAILED",
-                comment=(
-                    f"AI reviewer failed after {attempts} attempts: {summary or 'unknown error'}"
-                ),
-                error_code=first.code if first is not None else None,
-                error_message=_short_error_message(first) if first is not None else None,
-                provider_message=_provider_message(first) if first is not None else None,
-            ),
-        )
+        block_run(self._engine, run, _provider_failure_details(attempts, summary, first))
 
     def _apply_changes_requested(
         self,
@@ -228,8 +226,12 @@ class AiReviewApply:
         if run.state.revisions.get(step.id, 0) >= self._effective_max(run, step, resolved):
             if resolved.on_exhausted == "accept_with_warnings":
                 self._accept_with_warnings(run, step, content)
-                return
-            self._stage._escalate(run, step, Escalation(reason="MAX_REVISIONS", comment=feedback))
+            elif resolved.on_exhausted == "block":
+                self._block_revisions_exhausted(run, step, feedback)
+            else:
+                self._stage._escalate(
+                    run, step, Escalation(reason="MAX_REVISIONS", comment=feedback)
+                )
             return
         if previous is not None and self._stagnated(
             run, step, RoundState(resolved, content, previous, current, feedback)
@@ -300,11 +302,27 @@ class AiReviewApply:
         self._event_stagnation(run, step)
         if state.resolved.on_exhausted == "accept_with_warnings":
             self._accept_with_warnings(run, step, state.content, reason="NO_PROGRESS")
+        elif state.resolved.on_exhausted == "block":
+            self._block_revisions_exhausted(run, step, state.feedback)
         else:
             self._stage._escalate(
                 run, step, Escalation(reason="NO_PROGRESS", comment=state.feedback)
             )
         return True
+
+    def _block_revisions_exhausted(
+        self, run: WorkflowExecution, step: WorkflowStepDef, feedback: str
+    ) -> None:
+        block_run(
+            self._engine,
+            run,
+            BlockDetails(
+                reason=BlockedReason.REVIEW_REVISIONS_EXHAUSTED,
+                code="REVIEW_REVISIONS_EXHAUSTED",
+                message=feedback or f"AI review of {step.name} exhausted revisions",
+                category="WORKFLOW",
+            ),
+        )
 
     def _accept_with_warnings(
         self,
@@ -335,6 +353,37 @@ def _regressions(previous: RoundOutcome | None, content: ArtifactReviewContent) 
     if previous is None:
         return []
     return detect_regression(list(previous.findings), list(content.findings))
+
+
+def _immediate_block_details(first: PlatformError | None, summary: str) -> BlockDetails | None:
+    if first is None:
+        return None
+    if first.code == "RUN_BUDGET_EXCEEDED":
+        return BlockDetails(
+            reason=BlockedReason.BUDGET_EXHAUSTED,
+            code=first.code,
+            message=summary or "Run budget exceeded during AI review",
+            category="WORKFLOW",
+        )
+    if first.code == "LLM_INVALID_RESPONSE":
+        return BlockDetails(
+            reason=BlockedReason.REVIEWER_SCHEMA_EXHAUSTED,
+            code=first.code,
+            message=summary or "AI reviewer schema repair exhausted",
+            category="AGENT",
+        )
+    return None
+
+
+def _provider_failure_details(
+    attempts: int, summary: str, first: PlatformError | None
+) -> BlockDetails:
+    return BlockDetails(
+        reason=BlockedReason.PROVIDER_UNAVAILABLE,
+        code=first.code if first is not None else "INTEGRATION_UNAVAILABLE",
+        message=f"AI reviewer failed after {attempts} attempts: {summary or 'unknown error'}",
+        category="INTEGRATION",
+    )
 
 
 def _severity_counts(content: ArtifactReviewContent) -> dict[str, int]:

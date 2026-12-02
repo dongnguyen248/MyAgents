@@ -146,9 +146,8 @@ else:
         self.assertEqual(state.revisions.get("spec"), 0)
 
     def test_fail_and_cancel_from_every_non_terminal_stage(self):
-        non_terminal_stages = [
-            s.name for s in self.graph.stages if s.name not in {"COMPLETED", "FAILED", "CANCELLED"}
-        ]
+        terminal = {"COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED", "CANCELLED", "BLOCKED"}
+        non_terminal_stages = [s.name for s in self.graph.stages if s.name not in terminal]
 
         for stage_name in non_terminal_stages:
             with self.subTest(stage=stage_name, trigger="FAIL"):
@@ -160,6 +159,11 @@ else:
                 st = RunState(stage=stage_name, revisions={})
                 next_st = apply(self.graph, st, Trigger.CANCEL)
                 self.assertEqual(next_st.stage, "CANCELLED")
+
+            with self.subTest(stage=stage_name, trigger="COMPLETE_WITH_WARNINGS"):
+                st = RunState(stage=stage_name, revisions={})
+                next_st = apply(self.graph, st, Trigger.COMPLETE_WITH_WARNINGS)
+                self.assertEqual(next_st.stage, "COMPLETED_WITH_WARNINGS")
 
     def test_invalid_transitions_raise_and_validate_platform_error(self):
         invalid_cases = [

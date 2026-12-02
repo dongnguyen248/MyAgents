@@ -49,12 +49,14 @@ class StateMachineGraphTests(unittest.TestCase):
             "READY_TO_MERGE",
             # Global terminals
             "COMPLETED",
+            "COMPLETED_WITH_WARNINGS",
             "FAILED",
             "CANCELLED",
+            "BLOCKED",
         ]
 
         actual_stages = [s.name for s in self.graph.stages]
-        self.assertEqual(len(self.graph.stages), 24)
+        self.assertEqual(len(self.graph.stages), 26)
         self.assertEqual(actual_stages, expected_stages)
 
         # Stage names unique
@@ -83,12 +85,11 @@ class StateMachineGraphTests(unittest.TestCase):
         # Exclude transitions to FAILED and CANCELLED
         adj: dict[str, list[str]] = {}
         for edge in self.graph.edges:
-            if edge.target not in {"FAILED", "CANCELLED"}:
+            if edge.target not in {"FAILED", "CANCELLED", "BLOCKED"}:
                 adj.setdefault(edge.source, []).append(edge.target)
 
-        non_terminal_stages = [
-            s.name for s in self.graph.stages if s.name not in {"COMPLETED", "FAILED", "CANCELLED"}
-        ]
+        terminal = {"COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED", "CANCELLED", "BLOCKED"}
+        non_terminal_stages = [s.name for s in self.graph.stages if s.name not in terminal]
 
         for start in non_terminal_stages:
             with self.subTest(stage=start):
@@ -113,9 +114,8 @@ class StateMachineGraphTests(unittest.TestCase):
                 )
 
     def test_failed_and_cancelled_edges_from_every_non_terminal_stage(self):
-        non_terminal_stages = {
-            s.name for s in self.graph.stages if s.name not in {"COMPLETED", "FAILED", "CANCELLED"}
-        }
+        terminal = {"COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED", "CANCELLED", "BLOCKED"}
+        non_terminal_stages = {s.name for s in self.graph.stages if s.name not in terminal}
 
         fail_sources = {
             e.source for e in self.graph.edges if e.trigger == Trigger.FAIL and e.target == "FAILED"
@@ -130,7 +130,7 @@ class StateMachineGraphTests(unittest.TestCase):
         self.assertEqual(cancel_sources, non_terminal_stages)
 
     def test_terminal_stages_have_no_outgoing_edges(self):
-        terminal_stages = {"COMPLETED", "FAILED", "CANCELLED"}
+        terminal_stages = {"COMPLETED", "FAILED", "CANCELLED", "BLOCKED"}
         outgoing_from_terminals = [e for e in self.graph.edges if e.source in terminal_stages]
         self.assertEqual(outgoing_from_terminals, [])
 

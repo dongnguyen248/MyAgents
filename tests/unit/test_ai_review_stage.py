@@ -20,7 +20,6 @@ import pytest
 from asf.agents.artifact_review import ArtifactReviewAgent, ArtifactReviewSettings
 from asf.agents.base import AgentRuntime
 from asf.agents.loading import load_artifact_review_prompts
-from asf.api.service.review_state import escalation_waiting
 from asf.approval.models import ApprovalDecision, ApprovalFeedback, ApprovalPolicy
 from asf.approval.service import ApprovalService
 from asf.contracts.models import AgentMetadata, Artifact, PlatformError
@@ -411,21 +410,21 @@ def test_mechanical_blocker_short_circuits_the_model() -> None:
     assert "[M-001][BLOCKER][COMPLETENESS]" in feedback[0].comment
 
 
-def test_reviewer_failure_retries_once_then_escalates_reviewer_failed() -> None:
+def test_reviewer_schema_exhausted_blocks_without_orchestrator_retry() -> None:
     steps = [gated("spec", "spec", "SPEC", [])]
-    harness = Harness(steps, replies=["not json", "still not json"], contents=full_contents())
+    harness = Harness(
+        steps,
+        replies=["not json", "still not json", "nope"],
+        contents=full_contents(),
+    )
     run = harness.start()
     harness.engine.tick(run.id)  # producer -> SPEC_REVIEW
-    harness.engine.tick(run.id)  # review attempt 1 fails -> retry scheduled
+    harness.engine.tick(run.id)  # bounded repair exhausts -> BLOCKED immediately
     run = harness.engine.get(run.id)
-    assert run.state.stage == "SPEC_REVIEW"
-    assert run.retry_at is not None
-    harness.clock.advance(10)
-    harness.engine.tick(run.id)  # review attempt 2 fails -> escalate
-    run = harness.engine.get(run.id)
-    assert run.state.stage == "SPEC_ESCALATED"
-    escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
-    assert escalated and escalated[-1].metadata["reason"] == "REVIEWER_FAILED"
+    assert run.state.stage == "BLOCKED"
+    assert run.blocked_reason == "REVIEWER_SCHEMA_EXHAUSTED"
+    blocked = harness.events(run.id, "WORKFLOW_BLOCKED")
+    assert blocked and blocked[-1].metadata["blockedReason"] == "REVIEWER_SCHEMA_EXHAUSTED"
     assert all(d.decision != "APPROVED" for d in harness.decisions())
 
 
@@ -465,20 +464,18 @@ def test_reviewer_gateway_failure_escalates_with_the_cause_on_the_event() -> Non
         ),
     )
     run = _drive_reviewer_failure(harness)
-    assert run.state.stage == "SPEC_ESCALATED"
-    escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
-    assert escalated and escalated[-1].metadata["reason"] == "REVIEWER_FAILED"
-    assert escalated[-1].message == "AI review of Spec escalated: REVIEWER_FAILED"
-    metadata = escalated[-1].metadata
-    assert metadata["errorCode"] == "LLM_MODEL_NOT_SUPPORTED"
-    assert "[REDACTED]" in metadata["errorMessage"]
-    assert len(metadata["errorMessage"]) <= 240
-    blob = json.dumps(escalated[-1].model_dump(mode="json"))
+    assert run.state.stage == "BLOCKED"
+    assert run.blocked_reason == "PROVIDER_UNAVAILABLE"
+    blocked = harness.events(run.id, "WORKFLOW_BLOCKED")
+    assert blocked and blocked[-1].metadata["blockedReason"] == "PROVIDER_UNAVAILABLE"
+    assert blocked[-1].metadata["code"] == "LLM_MODEL_NOT_SUPPORTED"
+    assert "[REDACTED]" in blocked[-1].message
+    blob = json.dumps(blocked[-1].model_dump(mode="json"))
     for secret in ("sup3rsecretvalue9", "abcdefghijklmnopqrstuvwxyz123456", "hunter2pass9"):
         assert secret not in blob
 
 
-def test_reviewer_provider_message_rides_the_escalation_to_the_waiting_block() -> None:
+def test_reviewer_provider_message_rides_the_block_error() -> None:
     steps = [gated("spec", "spec", "SPEC", [])]
     harness = Harness(
         steps,
@@ -497,14 +494,12 @@ def test_reviewer_provider_message_rides_the_escalation_to_the_waiting_block() -
         ),
     )
     run = _drive_reviewer_failure(harness)
-    assert run.state.stage == "SPEC_ESCALATED"
-    escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
-    assert escalated[-1].metadata["providerMessage"] == "The requested model is not supported."
-    waiting = escalation_waiting(run, steps[0], {}, {"used": 0, "max": 3})
-    assert waiting["providerMessage"] == "The requested model is not supported."
+    assert run.state.stage == "BLOCKED"
+    assert run.blocked_reason == "PROVIDER_UNAVAILABLE"
+    assert run.errors[-1].code == "LLM_MODEL_NOT_SUPPORTED"
 
 
-def test_reviewer_failure_without_provider_details_has_no_provider_message() -> None:
+def test_reviewer_failure_without_provider_details_blocks_cleanly() -> None:
     steps = [gated("spec", "spec", "SPEC", [])]
     harness = Harness(
         steps,
@@ -515,14 +510,12 @@ def test_reviewer_failure_without_provider_details_has_no_provider_message() -> 
         ),
     )
     run = _drive_reviewer_failure(harness)
-    assert run.state.stage == "SPEC_ESCALATED"
-    escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
-    assert "providerMessage" not in escalated[-1].metadata
-    waiting = escalation_waiting(run, steps[0], {}, {"used": 0, "max": 3})
-    assert "providerMessage" not in waiting
+    assert run.state.stage == "BLOCKED"
+    assert run.blocked_reason == "PROVIDER_UNAVAILABLE"
+    assert run.errors[-1].code == "LLM_TIMEOUT"
 
 
-def test_reviewer_failure_comment_event_and_waiting_carry_no_secrets() -> None:
+def test_reviewer_failure_comment_event_and_error_carry_no_secrets() -> None:
     message = (
         "The provider rejected the request after several retries in the "
         "regional endpoint pool. Details: password = 'sup3rsecretvalue9' "
@@ -539,19 +532,13 @@ def test_reviewer_failure_comment_event_and_waiting_carry_no_secrets() -> None:
         ),
     )
     run = _drive_reviewer_failure(harness)
-    assert run.state.stage == "SPEC_ESCALATED"
+    assert run.state.stage == "BLOCKED"
     secrets = ("sup3rsecretvalue9", "abcdefghijklmnopqrstuvwxyz123456", "hunter2pass9")
-    decision = harness.decisions()[-1]
-    assert decision.decision == "REQUEST_CHANGES"
-    assert decision.comment.startswith(
-        "AI reviewer failed after 2 attempts: LLM_MODEL_NOT_SUPPORTED: "
-    )
-    assert "[REDACTED]" in decision.comment
+    assert run.errors[-1].code == "LLM_MODEL_NOT_SUPPORTED"
+    assert "[REDACTED]" in run.errors[-1].message
     for secret in secrets:
-        assert secret not in decision.comment
-    waiting = escalation_waiting(run, steps[0], {}, {"used": 0, "max": 3})
-    assert waiting["errorCode"] == "LLM_MODEL_NOT_SUPPORTED"
-    blob = json.dumps(waiting)
+        assert secret not in run.errors[-1].message
+    blob = json.dumps(run.errors[-1].model_dump(mode="json"))
     for secret in secrets:
         assert secret not in blob
 
@@ -567,23 +554,28 @@ def test_reviewer_failure_comment_is_byte_identical_without_secrets() -> None:
         ),
     )
     run = _drive_reviewer_failure(harness)
-    assert run.state.stage == "SPEC_ESCALATED"
-    decision = harness.decisions()[-1]
-    assert decision.decision == "REQUEST_CHANGES"
-    assert decision.comment == (
+    assert run.state.stage == "BLOCKED"
+    assert run.errors[-1].message == (
         "AI reviewer failed after 2 attempts: LLM_TIMEOUT: provider exploded quietly"
     )
 
 
-def test_reviewer_invalid_reply_escalates_with_its_error_code() -> None:
+def test_reviewer_invalid_reply_blocks_with_its_error_code() -> None:
     steps = [gated("spec", "spec", "SPEC", [])]
-    harness = Harness(steps, replies=["not json", "still not json"], contents=full_contents())
-    run = _drive_reviewer_failure(harness)
-    assert run.state.stage == "SPEC_ESCALATED"
-    escalated = harness.events(run.id, "WORKFLOW_ESCALATED")
-    assert escalated and escalated[-1].metadata["reason"] == "REVIEWER_FAILED"
-    assert escalated[-1].metadata["errorCode"] == "LLM_INVALID_RESPONSE"
-    assert escalated[-1].metadata["errorMessage"]
+    harness = Harness(
+        steps,
+        replies=["not json", "still not json", "nope"],
+        contents=full_contents(),
+    )
+    run = harness.start()
+    harness.engine.tick(run.id)  # producer -> SPEC_REVIEW
+    harness.engine.tick(run.id)  # bounded repair exhausts -> BLOCKED
+    run = harness.engine.get(run.id)
+    assert run.state.stage == "BLOCKED"
+    assert run.blocked_reason == "REVIEWER_SCHEMA_EXHAUSTED"
+    blocked = harness.events(run.id, "WORKFLOW_BLOCKED")
+    assert blocked and blocked[-1].metadata["blockedReason"] == "REVIEWER_SCHEMA_EXHAUSTED"
+    assert blocked[-1].metadata["code"] == "LLM_INVALID_RESPONSE"
 
 
 def test_short_error_message_redacts_before_capping() -> None:

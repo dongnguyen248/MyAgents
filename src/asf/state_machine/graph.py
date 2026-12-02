@@ -65,9 +65,7 @@ def build_graph(definition: WorkflowDefinition) -> StageGraph:
         else:
             stages.append(StageInfo(name=step.stage, kind=StageKind.STEP, step_id=step.id))
 
-    stages.append(StageInfo(name="COMPLETED", kind=StageKind.COMPLETED, step_id=None))
-    stages.append(StageInfo(name="FAILED", kind=StageKind.FAILED, step_id=None))
-    stages.append(StageInfo(name="CANCELLED", kind=StageKind.CANCELLED, step_id=None))
+    _add_terminal_stages(stages)
 
     edges: list[Edge] = []
     steps = definition.steps
@@ -131,15 +129,40 @@ def build_graph(definition: WorkflowDefinition) -> StageGraph:
             # plain step: S --COMPLETE--> entry(next step)
             edges.append(Edge(source=step.stage, trigger=Trigger.COMPLETE, target=next_target))
 
-    # 3. Every non-terminal stage --FAIL--> FAILED and --CANCEL--> CANCELLED
-    terminal_stages = {"COMPLETED", "FAILED", "CANCELLED"}
+    # 3. Every non-terminal stage --FAIL--> FAILED, --CANCEL--> CANCELLED, --BLOCK--> BLOCKED
+    terminal_stages = {
+        "COMPLETED",
+        "COMPLETED_WITH_WARNINGS",
+        "FAILED",
+        "CANCELLED",
+        "BLOCKED",
+    }
     for stage_info in stages:
         if stage_info.name not in terminal_stages:
             edges.append(Edge(source=stage_info.name, trigger=Trigger.FAIL, target="FAILED"))
             edges.append(Edge(source=stage_info.name, trigger=Trigger.CANCEL, target="CANCELLED"))
+            edges.append(Edge(source=stage_info.name, trigger=Trigger.BLOCK, target="BLOCKED"))
+            edges.append(
+                Edge(
+                    source=stage_info.name,
+                    trigger=Trigger.COMPLETE_WITH_WARNINGS,
+                    target="COMPLETED_WITH_WARNINGS",
+                )
+            )
 
     return StageGraph(
         stages=tuple(stages),
         edges=tuple(edges),
         max_revisions=max_revisions,
     )
+
+
+def _add_terminal_stages(stages: list[StageInfo]) -> None:
+    for name, kind in (
+        ("COMPLETED", StageKind.COMPLETED),
+        ("COMPLETED_WITH_WARNINGS", StageKind.COMPLETED_WITH_WARNINGS),
+        ("FAILED", StageKind.FAILED),
+        ("CANCELLED", StageKind.CANCELLED),
+        ("BLOCKED", StageKind.BLOCKED),
+    ):
+        stages.append(StageInfo(name=name, kind=kind, step_id=None))

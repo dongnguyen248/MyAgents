@@ -35,7 +35,8 @@ __all__ = [
 ]
 
 APPROVAL_MODES = ("ai", "human", "none")
-ON_EXHAUSTED_ACTIONS = ("escalate", "accept_with_warnings")
+ON_EXHAUSTED_ACTIONS = ("escalate", "accept_with_warnings", "block")
+APPROVAL_POLICY_VERSION = 2
 FINDING_SEVERITIES = ("BLOCKER", "MAJOR", "MINOR", "NIT")
 DEFAULT_BLOCK_ON = ("BLOCKER", "MAJOR")
 #: What a gate does when its AI-review loop stops converging. The default
@@ -79,6 +80,7 @@ class ApprovalOverrides:
     max_revisions: int | None = None
     on_exhausted: str | None = None
     block_on: tuple[str, ...] | None = None
+    policy_version: int | None = None
     per_stage: dict[str, ApprovalOverrides] = field(default_factory=dict)
 
 
@@ -142,6 +144,15 @@ def _check_block_on(raw: Any, path: str, issues: list[ConfigIssue]) -> tuple[str
     return tuple(dict.fromkeys(raw))
 
 
+def _check_policy_version(raw: Any, path: str, issues: list[ConfigIssue]) -> int | None:
+    if raw is None:
+        return None
+    if type(raw) is not int or raw < 1:
+        issues.append(ConfigIssue(path=path, message="policyVersion must be an integer >= 1"))
+        return None
+    return raw
+
+
 def parse_approval_overrides(
     data: Mapping[str, Any] | None, *, path: str = "configuration.approval"
 ) -> ApprovalOverrides:
@@ -162,6 +173,9 @@ def parse_approval_overrides(
             _pick(data, "onExhausted", "on_exhausted"), f"{path}.onExhausted", issues
         ),
         block_on=_check_block_on(_pick(data, "blockOn", "block_on"), f"{path}.blockOn", issues),
+        policy_version=_check_policy_version(
+            _pick(data, "policyVersion", "policy_version"), f"{path}.policyVersion", issues
+        ),
         per_stage=_parse_per_stage(data, path, issues),
     )
     if issues:
@@ -247,6 +261,16 @@ def max_review_rounds_from_context(context: Mapping[str, Any]) -> int:
     return DEFAULT_MAX_REVIEW_ROUNDS
 
 
+def _default_on_exhausted(stage: ApprovalOverrides, overrides: ApprovalOverrides) -> str:
+    version = stage.policy_version if stage.policy_version is not None else overrides.policy_version
+    is_v2_ai = (
+        version is not None
+        and version >= APPROVAL_POLICY_VERSION
+        and ((stage.mode == "ai") or (stage.mode is None and overrides.mode == "ai"))
+    )
+    return "block" if is_v2_ai else DEFAULT_ON_EXHAUSTED
+
+
 def resolve_approval_mode(step: StepGate, approval: Mapping[str, Any] | None) -> ResolvedApproval:
     """Resolve one step's gate settings for one project's approval block."""
     overrides = parse_approval_overrides(approval)
@@ -262,9 +286,12 @@ def resolve_approval_mode(step: StepGate, approval: Mapping[str, Any] | None) ->
         block_on = overrides.block_on
     if block_on is None:
         block_on = DEFAULT_BLOCK_ON
+    on_exhausted = (
+        stage.on_exhausted or overrides.on_exhausted or _default_on_exhausted(stage, overrides)
+    )
     return ResolvedApproval(
         mode=mode,
         max_revisions=max_revisions,
-        on_exhausted=stage.on_exhausted or overrides.on_exhausted or DEFAULT_ON_EXHAUSTED,
+        on_exhausted=on_exhausted,
         block_on=_with_blocker(block_on),
     )

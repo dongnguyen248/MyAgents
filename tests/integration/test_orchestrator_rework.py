@@ -198,7 +198,10 @@ def test_actual_agents_complete_bounded_rework_and_preserve_links(tmp_path, fail
         exits, fixes = [1, 0], [change()]
     elif failure_source == "both":
         review_replies = [review("CHANGES_REQUESTED"), review(), review()]
-        exits, fixes = [1, 0], [change(), change()]
+        exits, fixes = (
+            [1, 0],
+            [change(), change("calculator.py", "def add(a, b): return a + b + 1")],
+        )
     engine, run, store, gateways, repository, sandbox = harness(
         tmp_path,
         review_replies=review_replies,
@@ -239,7 +242,9 @@ def test_three_fixes_max_then_persisted_escalation_and_explicit_resume(tmp_path)
         tmp_path,
         review_replies=[review("CHANGES_REQUESTED")] * 4 + [review()],
         exits=[0],
-        fix_replies=[change()] * 4,
+        fix_replies=[
+            change("calculator.py", f"def add(a, b): return a + b + {i}") for i in range(1, 5)
+        ],
     )
     run = drive(engine, run)
     assert run.state.stage == "CODE_FIX_ESCALATED"
@@ -599,4 +604,150 @@ def test_conflicting_base_refs_are_rejected_before_execution(tmp_path):
             },
         )
     assert not any(gateway.requests for gateway in gateways.values())
+    store.close()
+
+
+def test_code_test_fix_collision_repairs_existing_and_pending_files_and_reruns_tests(tmp_path):
+    """Code -> Test fail -> Fix CREATE collision -> SEARCH/REPLACE repair -> Test rerun passes."""
+    code_reply = json.dumps(
+        {
+            "changes": [
+                {
+                    "path": "src/existing.py",
+                    "operation": "modify",
+                    "content": "def calc():\n    return 2\n",
+                },
+                {
+                    "path": "src/new_pending.py",
+                    "operation": "create",
+                    "content": "def helper():\n    return 10\n",
+                },
+            ]
+        }
+    )
+    fix_collision_reply = "\n".join(
+        [
+            "CREATE: src/existing.py",
+            "<<<<<<< FILE",
+            "def calc():",
+            "    return 99",
+            ">>>>>>> FILE",
+        ]
+    )
+    fix_repaired_reply = "\n".join(
+        [
+            "FILE: src/existing.py",
+            "<<<<<<< SEARCH",
+            "def calc():",
+            "    return 2",
+            "=======",
+            "def calc():",
+            "    return 42",
+            ">>>>>>> REPLACE",
+            "",
+            "CREATE: src/new_pending.py",
+            "<<<<<<< FILE",
+            "def helper():",
+            "    return 20",
+            ">>>>>>> FILE",
+        ]
+    )
+    first = json.loads(make_task_artifact().content["text"])["tasks"][0]
+    first["expectedFiles"] = ["src/existing.py", "src/new_pending.py"]
+    engine, run, store, gateways, repository, sandbox = harness(
+        tmp_path,
+        task_reply=json.dumps({"tasks": [first]}),
+        review_replies=[review("APPROVE"), review("APPROVE")],
+        exits=[1, 0],
+        implement_replies=[code_reply],
+        fix_replies=[fix_collision_reply, fix_repaired_reply],
+    )
+    from asf.configuration.platform import PlatformConfig
+
+    fix_agent = build_fix_agent(
+        AgentRuntime(gateways["fix"], lambda: NOW, lambda: "fix-blocks"),
+        PlatformConfig(),
+        TEMPLATES_DIR,
+        repository,
+    )
+    engine._registry._agents[fix_agent.metadata.id] = fix_agent
+    repository.add_tree(
+        "main",
+        {
+            "src/existing.py": "def calc():\n    return 1\n",
+            "src/unrelated.py": "KEEP = True\n",
+        },
+    )
+    run = drive(engine, run)
+    assert run.state.stage == "COMPLETED"
+    assert len(sandbox.calls) == 2
+    assert len(gateways["fix"].requests) == 2
+    repair_prompt = "\n".join(m.content for m in gateways["fix"].requests[1].messages)
+    assert "<current_file_content>" in repair_prompt
+    assert "return 2" in repair_prompt
+    rerun_changes = {c.path: c for c in sandbox.calls[1][0].changes}
+    assert rerun_changes["src/existing.py"].operation == "modify"
+    assert "return 42" in (rerun_changes["src/existing.py"].content or "")
+    assert rerun_changes["src/new_pending.py"].operation == "create"
+    assert "return 20" in (rerun_changes["src/new_pending.py"].content or "")
+    assert "src/unrelated.py" not in rerun_changes
+    assert repository.read_file("src/unrelated.py", "main") == "KEEP = True\n"
+    store.close()
+
+
+def test_code_test_fix_exhausted_repair_does_not_apply_partial_changes(tmp_path):
+    """Exhausted FixAgent repair fails cleanly without applying invalid partial changes."""
+    code_reply = json.dumps(
+        {
+            "changes": [
+                {
+                    "path": "src/new_pending.py",
+                    "operation": "create",
+                    "content": "OK = True\n",
+                }
+            ]
+        }
+    )
+    bad_collision = "\n".join(
+        [
+            "CREATE: src/existing.py",
+            "<<<<<<< FILE",
+            "BROKEN = True",
+            ">>>>>>> FILE",
+        ]
+    )
+    first = json.loads(make_task_artifact().content["text"])["tasks"][0]
+    first["expectedFiles"] = ["src/existing.py", "src/new_pending.py"]
+    engine, run, store, gateways, repository, sandbox = harness(
+        tmp_path,
+        task_reply=json.dumps({"tasks": [first]}),
+        review_replies=[review("APPROVE")],
+        exits=[1],
+        implement_replies=[code_reply],
+        fix_replies=[bad_collision, bad_collision],
+    )
+    from asf.configuration.platform import PlatformConfig
+
+    fix_agent = build_fix_agent(
+        AgentRuntime(gateways["fix"], lambda: NOW, lambda: "fix-blocks"),
+        PlatformConfig(),
+        TEMPLATES_DIR,
+        repository,
+    )
+    engine._registry._agents[fix_agent.metadata.id] = fix_agent
+    repository.add_tree(
+        "main",
+        {
+            "src/existing.py": "def calc():\n    return 1\n",
+            "src/unrelated.py": "KEEP = True\n",
+        },
+    )
+    run = drive(engine, run)
+    assert run.state.stage == "FAILED"
+    assert len(sandbox.calls) == 1
+    assert len(gateways["fix"].requests) == 2
+    assert run.artifacts["CODE"].version == "1"
+    assert "BROKEN" not in str(run.artifacts["CODE"].content)
+    assert repository.read_file("src/existing.py", "main") == "def calc():\n    return 1\n"
+    assert repository.read_file("src/unrelated.py", "main") == "KEEP = True\n"
     store.close()
