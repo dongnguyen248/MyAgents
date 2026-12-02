@@ -25,7 +25,11 @@ from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult
 from asf.orchestrator.env_failure import classify_test_env_failure_details
 from asf.orchestrator.execution import WorkflowExecution
-from asf.orchestrator.fix_diagnostics import is_unchanged_test_failure
+from asf.orchestrator.fix_diagnostics import (
+    escalate_no_progress,
+    is_unchanged_test_failure,
+    is_unrelated_collection_loop,
+)
 from asf.orchestrator.test_ops import apply_skip_decision, run_scoped_skip
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
@@ -99,6 +103,13 @@ def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
             "WORKFLOW_ESCALATED",
             env_msg,
             metadata=metadata,
+        )
+        return
+    if is_unrelated_collection_loop(run, report):
+        escalate_no_progress(
+            engine,
+            run,
+            "Collection error repeated without progress — escalating (FIX_NO_PROGRESS)",
         )
         return
     if is_unchanged_test_failure(run, report):

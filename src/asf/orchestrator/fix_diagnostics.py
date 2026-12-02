@@ -15,6 +15,8 @@ from asf.agents._shared.security import redact_text
 from asf.contracts.models import AgentResult, Artifact
 from asf.orchestrator.code_loop import FIX_STEP
 from asf.orchestrator.env_failure import (  # noqa: F401
+    _changed_paths,
+    _traceback_hits_changed,
     classify_test_env_failure,
     classify_test_env_failure_details,
     summarize_env_failure,
@@ -42,6 +44,12 @@ _DIFF_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 
 _PYTEST_FAILED_ID_RE = re.compile(r"^FAILED\s+([^\s]+::[^\s]+)", re.MULTILINE)
 _PYTEST_COLLECT_ERR_RE = re.compile(r"^ERROR\s+collecting\s+([^\s]+)", re.MULTILINE)
+_PYTEST_SHORT_ERR_RE = re.compile(r"^ERROR\s+([^\s]+\.py)(?:\s*-\s*(.+))?$", re.MULTILINE)
+_PYTEST_COLLECT_BLOCK_RE = re.compile(
+    r"ERROR collecting ([^\s]+)\s+_*\n(.*?)"
+    r"(?=\n_+ ERROR collecting |\n=+ short test summary info =+|\Z)",
+    re.DOTALL,
+)
 _EXC_TYPE_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))\b")
 
 
@@ -188,16 +196,31 @@ def _is_pytest_argv(argv: Any) -> bool:
     return exe in ("python", "python3", "py") and list(argv[1:3]) == ["-m", "pytest"]
 
 
+def _collection_error_items(output: str) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    for raw_target, block in _PYTEST_COLLECT_BLOCK_RE.findall(output):
+        target = raw_target.replace("\\", "/")
+        exc_matches = _EXC_TYPE_RE.findall(block)
+        errors[target] = exc_matches[-1] if exc_matches else "CollectionError"
+    for raw_target, detail in _PYTEST_SHORT_ERR_RE.findall(output):
+        target = raw_target.replace("\\", "/")
+        if target in errors:
+            continue
+        exc_match = _EXC_TYPE_RE.search(detail) if detail else None
+        errors[target] = exc_match.group(1) if exc_match else "CollectionError"
+    for raw_target in _PYTEST_COLLECT_ERR_RE.findall(output):
+        errors.setdefault(raw_target.replace("\\", "/"), "CollectionError")
+    return errors
+
+
 def _extract_pytest_items(output: str) -> tuple[str, ...] | None:
     if not output or "[truncated" in output.lower():
         return None
     items: set[str] = set()
     for match in _PYTEST_FAILED_ID_RE.findall(output):
         items.add(f"FAILED:{match.replace('\\', '/')}")
-    for target in _PYTEST_COLLECT_ERR_RE.findall(output):
-        exc_match = _EXC_TYPE_RE.search(output)
-        exc_type = exc_match.group(1) if exc_match else "CollectionError"
-        items.add(f"ERROR:{target.replace('\\', '/')}:{exc_type}")
+    for target, exc_type in _collection_error_items(output).items():
+        items.add(f"ERROR:{target}:{exc_type}")
     return tuple(sorted(items)) if items else None
 
 
@@ -279,6 +302,23 @@ def is_unchanged_test_failure(
     if len(reports) < threshold:
         return False
     return all(failure_signature(rep) == curr_sig for rep in reports[-threshold:])
+
+
+def is_unrelated_collection_loop(
+    run: WorkflowExecution,
+    current_report: Artifact | None,
+) -> bool:
+    """True when an unchanged collection error repeats and does not hit changed files."""
+    if not is_unchanged_test_failure(run, current_report):
+        return False
+    changed = _changed_paths(run.artifacts.get("CODE"))
+    for cmd in _failing_commands(_report_commands(current_report)):
+        output = _combined_output(cmd)
+        if not _collection_error_items(output):
+            continue
+        if not _traceback_hits_changed(output, changed):
+            return True
+    return False
 
 
 def escalate_no_progress(
