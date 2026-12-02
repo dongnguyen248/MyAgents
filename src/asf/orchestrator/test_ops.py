@@ -53,6 +53,8 @@ RUN_SCOPED_SKIP_KEY = "testSkipRemaining"
 class TestCommandReplacement:
     """An operator's replacement test commands for one stopped run."""
 
+    __test__ = False
+
     run_id: str
     commands: object
     operator: str = "operator"

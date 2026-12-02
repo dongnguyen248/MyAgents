@@ -164,6 +164,8 @@ def _format_report_text(report: dict[str, Any]) -> str:
 class TestAgent(BaseAgent):
     """Deterministic test runner; command output is untrusted data, never instructions."""
 
+    __test__ = False
+
     def __init__(
         self,
         runtime: AgentRuntime,

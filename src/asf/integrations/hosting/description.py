@@ -65,6 +65,8 @@ class ChangeRequestDescription:
 class TestSkip:
     """One recorded test skip: who skipped, why, and for which item."""
 
+    __test__ = False
+
     operator: str
     reason: str
     item_id: str = ""

@@ -149,3 +149,6 @@ markers = [
     "requires_api: requires the 'api' extra (fastapi, httpx)",
     "requires_mariadb: requires the 'mariadb' extra (pymysql)",
 ]
+filterwarnings = [
+    "error::pytest.PytestCollectionWarning",
+]
