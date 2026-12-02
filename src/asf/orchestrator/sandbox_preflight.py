@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import socket
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from asf.agents._shared.security import redact_text
 from asf.state_machine.machine import apply
@@ -88,3 +90,17 @@ def escalate_sandbox_env_preflight(
         redact_text(message),
         metadata={"reason": "ENV_FAILURE"},
     )
+
+
+def check_provider_reachable(base_url: str, *, timeout: float = 1.5) -> tuple[bool, str]:
+    """Verify the configured model provider endpoint accepts TCP connections."""
+    parsed = urlparse(base_url)
+    host = parsed.hostname
+    if not host:
+        return True, ""
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, ""
+    except OSError:
+        return False, f"provider unreachable at {host}:{port}"

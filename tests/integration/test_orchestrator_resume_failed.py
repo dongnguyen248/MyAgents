@@ -132,11 +132,13 @@ def test_resume_failed_rejects_runs_that_have_not_failed(tmp_path):
 
 
 def test_resume_preserves_branch_name_and_target_branch(tmp_path):
+    from asf.models.errors import ModelGatewayError
+
     engine, run, store, _, _, _ = harness(
         tmp_path,
         review_replies=[review()],
         exits=[1],
-        fix_replies=["not valid json"],
+        fix_replies=[ModelGatewayError("LLM_BAD_REQUEST", "bad request")],
     )
     with engine._edit(run.id) as editable:
         editable.target_branch = "master"

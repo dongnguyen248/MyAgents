@@ -743,7 +743,7 @@ def test_code_test_fix_exhausted_repair_does_not_apply_partial_changes(tmp_path)
         },
     )
     run = drive(engine, run)
-    assert run.state.stage == "FAILED"
+    assert run.state.stage == "CODE_FIX_ESCALATED"
     assert len(sandbox.calls) == 1
     assert len(gateways["fix"].requests) == 2
     assert run.artifacts["CODE"].version == "1"

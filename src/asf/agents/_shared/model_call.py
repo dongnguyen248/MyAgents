@@ -61,4 +61,11 @@ def ensure_complete(response: ModelResponse) -> ModelResponse:
 
 def call_model(gateway: ModelGateway, request: ModelRequest) -> ModelResponse:
     """Calls the gateway and applies the finish-reason policy."""
-    return ensure_complete(gateway.complete(request))
+    try:
+        response = gateway.complete(request)
+    except (ConnectionRefusedError, TimeoutError, OSError) as error:
+        raise ModelGatewayError(
+            "INTEGRATION_UNAVAILABLE",
+            f"Model provider unreachable: {error}",
+        ) from error
+    return ensure_complete(response)
