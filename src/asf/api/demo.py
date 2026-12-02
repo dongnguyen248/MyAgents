@@ -304,7 +304,38 @@ class DemoFactoryService(FactoryService):
             )
         ):
             return [[str(arg) for arg in argv] for argv in commands]
-        return [["python", "-m", "pytest", "-q"]]
+        view = self._projects.get(project_id) or {}
+        technologies = view.get("technologies") or profile.get("technologies") or ()
+        if isinstance(technologies, (list, tuple)):
+            for tech in technologies:
+                if isinstance(tech, str):
+                    inferred = self._TECHNOLOGY_TEST_COMMANDS.get(tech.strip().lower())
+                    if inferred is not None:
+                        return [list(cmd) for cmd in inferred]
+        if self._projects_dir is None:
+            return [["python", "-m", "pytest", "-q"]]
+        raise ValueError(
+            f"NO_TEST_COMMANDS: Project {project_id!r} has no configuration.testCommands "
+            "and no recognized technologies"
+        )
+
+    _TECHNOLOGY_TEST_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
+        "python": (("python", "-m", "pytest", "-q"),),
+        "fastapi": (("python", "-m", "pytest", "-q"),),
+        "pytest": (("python", "-m", "pytest", "-q"),),
+        "django": (("python", "-m", "pytest", "-q"),),
+        "typescript": (("npm", "test"),),
+        "ts": (("npm", "test"),),
+        "react": (("npm", "test"),),
+        "node": (("npm", "test"),),
+        "java": (("mvn", "test"),),
+        "maven": (("mvn", "test"),),
+        "spring": (("mvn", "test"),),
+        "csharp": (("dotnet", "test"),),
+        "c#": (("dotnet", "test"),),
+        "dotnet": (("dotnet", "test"),),
+        ".net": (("dotnet", "test"),),
+    }
 
     # Shared review standards per language, as ``rules/languages/<pack>.md``
     # in the common rules directory. A profile technology token selects the

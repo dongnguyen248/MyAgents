@@ -142,12 +142,26 @@ def _combined_output(cmd: dict[str, Any]) -> str:
     return f"{cmd.get('stdout') or ''}\n{cmd.get('stderr') or ''}"
 
 
-def _is_cross_stack_unrelated(output: str, changed: list[str]) -> bool:
+def _is_cross_stack_unrelated(
+    output: str,
+    changed: list[str],
+    stack_roots: tuple[str, ...] = ("apps/",),
+) -> bool:
     failed_paths = _PYTEST_FAIL_PATH_RE.findall(output)
     if not changed or not failed_paths:
         return False
     all_backend_tests = all(p.startswith("tests/") for p in failed_paths)
-    return all_backend_tests and all(p.startswith("apps/") for p in changed)
+    return all_backend_tests and all(any(p.startswith(r) for r in stack_roots) for p in changed)
+
+
+def _stack_roots_of(code_artifact: Artifact | None) -> tuple[str, ...]:
+    if code_artifact is not None and isinstance(code_artifact.metadata, dict):
+        raw = code_artifact.metadata.get("stackRoots")
+        if isinstance(raw, (list, tuple)) and raw:
+            roots = tuple(str(r) for r in raw if isinstance(r, str) and r)
+            if roots:
+                return roots
+    return ("apps/",)
 
 
 def _traceback_hits_changed(output: str, changed: list[str]) -> bool:
@@ -188,12 +202,13 @@ def classify_test_env_failure_details(
 ) -> tuple[bool, str, EnvFailureSummary | None]:
     """Detect environment/baseline failures and return a structured summary."""
     changed = _changed_paths(code_artifact)
+    stack_roots = _stack_roots_of(code_artifact)
     for cmd in _failing_commands(_report_commands(report_artifact)):
         output = _combined_output(cmd)
         is_env = (
             _is_env_pattern_match(cmd, output)
             or _missing_external_module(cmd, output, changed)
-            or _is_cross_stack_unrelated(output, changed)
+            or _is_cross_stack_unrelated(output, changed, stack_roots)
         )
         if not is_env:
             continue

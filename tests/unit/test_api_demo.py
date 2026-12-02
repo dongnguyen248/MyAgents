@@ -557,9 +557,9 @@ def test_run_failing_in_code_fix_keeps_its_approval_gates_done(
             ),
             errors=[
                 PlatformError(
-                    code="LLM_INVALID_RESPONSE",
+                    code="AGENT_EXECUTION_FAILED",
                     message="Invalid replacement ChangeSet",
-                    category="LLM",
+                    category="AGENT",
                     retryable=False,
                     timestamp=datetime.now(UTC),
                     details={"cause": "Invalid JSON: Expecting value at line 1"},
