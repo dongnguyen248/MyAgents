@@ -293,31 +293,32 @@ class DemoFactoryService(FactoryService):
         profile = self._project_profiles.get(project_id) or {}
         configuration = profile.get("configuration")
         commands = configuration.get("testCommands") if isinstance(configuration, dict) else None
-        if (
-            isinstance(commands, list)
-            and commands
-            and all(
-                isinstance(argv, list)
-                and argv
-                and all(isinstance(arg, str) and arg for arg in argv)
-                for argv in commands
-            )
-        ):
+        if isinstance(commands, list) and _is_valid_command_list(commands):
             return [[str(arg) for arg in argv] for argv in commands]
-        view = self._projects.get(project_id) or {}
-        technologies = view.get("technologies") or profile.get("technologies") or ()
-        if isinstance(technologies, (list, tuple)):
-            for tech in technologies:
-                if isinstance(tech, str):
-                    inferred = self._TECHNOLOGY_TEST_COMMANDS.get(tech.strip().lower())
-                    if inferred is not None:
-                        return [list(cmd) for cmd in inferred]
+        inferred = self._infer_test_commands(project_id, profile)
+        if inferred is not None:
+            return inferred
         if self._projects_dir is None:
             return [["python", "-m", "pytest", "-q"]]
         raise ValueError(
             f"NO_TEST_COMMANDS: Project {project_id!r} has no configuration.testCommands "
             "and no recognized technologies"
         )
+
+    def _infer_test_commands(
+        self, project_id: str, profile: Mapping[str, Any]
+    ) -> list[list[str]] | None:
+        view = self._projects.get(project_id) or {}
+        technologies = view.get("technologies") or profile.get("technologies") or ()
+        if not isinstance(technologies, (list, tuple)):
+            return None
+        for tech in technologies:
+            if not isinstance(tech, str):
+                continue
+            inferred = self._TECHNOLOGY_TEST_COMMANDS.get(tech.strip().lower())
+            if inferred is not None:
+                return [list(cmd) for cmd in inferred]
+        return None
 
     _TECHNOLOGY_TEST_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
         "python": (("python", "-m", "pytest", "-q"),),
@@ -517,16 +518,76 @@ def _profile_workspace_settings(profile: ProjectProfile) -> ProjectWorkspaceSett
     )
 
 
-def _profile_sandbox_settings(profile: ProjectProfile) -> SandboxSettings | None:
-    """Extracts a local project's sandbox settings from its profile.
+def _is_valid_command_list(commands: Any) -> bool:
+    return (
+        isinstance(commands, list)
+        and bool(commands)
+        and all(
+            isinstance(argv, list)
+            and bool(argv)
+            and all(isinstance(arg, str) and arg for arg in argv)
+            for argv in commands
+        )
+    )
 
-    Reads ``configuration.testEnv`` (literal strings or
-    ``{"env": NAME}`` references, resolved against the process
-    environment — a missing reference fails loudly, the platform's
-    secret convention), ``configuration.testEnvAllowlist`` and
-    ``configuration.sandboxLimits``. Returns None when the profile
-    declares none of them.
-    """
+
+def _parse_sandbox_env(raw_env: Any, project_id: str) -> dict[str, str]:
+    if raw_env is None:
+        return {}
+    if not isinstance(raw_env, dict):
+        raise ValueError(f"Project {project_id}: configuration.testEnv must be a map")
+    extra: dict[str, str] = {}
+    for name, value in raw_env.items():
+        if isinstance(value, dict) and set(value) == {"env"}:
+            extra[str(name)] = SecretRef(env=str(value["env"])).resolve()
+        elif isinstance(value, str):
+            extra[str(name)] = value
+        else:
+            raise ValueError(
+                f"Project {project_id}: configuration.testEnv.{name} must"
+                " be a string or an {env: NAME} reference",
+            )
+    return extra
+
+
+def _parse_sandbox_allowlist(raw_allowlist: Any, project_id: str) -> tuple[str, ...]:
+    if raw_allowlist is None:
+        return ()
+    if not isinstance(raw_allowlist, list) or not all(
+        isinstance(name, str) for name in raw_allowlist
+    ):
+        raise ValueError(
+            f"Project {project_id}: configuration.testEnvAllowlist must be a list of names",
+        )
+    return tuple(raw_allowlist)
+
+
+def _parse_sandbox_limits(raw_limits: Any, project_id: str) -> SandboxResourceLimits | None:
+    if raw_limits is None:
+        return None
+    if not isinstance(raw_limits, dict):
+        raise ValueError(f"Project {project_id}: configuration.sandboxLimits must be a map")
+
+    def _limit(key: str) -> int | None:
+        value = raw_limits.get(key)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(
+                f"Project {project_id}: configuration.sandboxLimits.{key}"
+                " must be a positive integer",
+            )
+        return value
+
+    return SandboxResourceLimits(
+        cpu_seconds=_limit("cpuSeconds"),
+        memory_bytes=_limit("memoryBytes"),
+        max_processes=_limit("maxProcesses"),
+    )
+
+
+def _profile_sandbox_settings(profile: ProjectProfile) -> SandboxSettings | None:
+    """Extracts a local project's sandbox settings from its profile."""
     configuration = profile.configuration
     raw_env = configuration.get("testEnv")
     raw_allowlist = configuration.get("testEnvAllowlist")
@@ -534,59 +595,10 @@ def _profile_sandbox_settings(profile: ProjectProfile) -> SandboxSettings | None
     raw_python = configuration.get("sandboxPython")
     if raw_env is None and raw_allowlist is None and raw_limits is None and raw_python is None:
         return None
-    extra: dict[str, str] = {}
-    if raw_env is not None:
-        if not isinstance(raw_env, dict):
-            raise ValueError(
-                f"Project {profile.id}: configuration.testEnv must be a map",
-            )
-        for name, value in raw_env.items():
-            if isinstance(value, dict) and set(value) == {"env"}:
-                extra[str(name)] = SecretRef(env=str(value["env"])).resolve()
-            elif isinstance(value, str):
-                extra[str(name)] = value
-            else:
-                raise ValueError(
-                    f"Project {profile.id}: configuration.testEnv.{name} must"
-                    " be a string or an {env: NAME} reference",
-                )
-    allowlist: tuple[str, ...] = ()
-    if raw_allowlist is not None:
-        if not isinstance(raw_allowlist, list) or not all(
-            isinstance(name, str) for name in raw_allowlist
-        ):
-            raise ValueError(
-                f"Project {profile.id}: configuration.testEnvAllowlist must"
-                " be a list of variable names",
-            )
-        allowlist = tuple(raw_allowlist)
-    limits: SandboxResourceLimits | None = None
-    if raw_limits is not None:
-        if not isinstance(raw_limits, dict):
-            raise ValueError(
-                f"Project {profile.id}: configuration.sandboxLimits must be a map",
-            )
-
-        def _limit(key: str) -> int | None:
-            value = raw_limits.get(key)
-            if value is None:
-                return None
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise ValueError(
-                    f"Project {profile.id}: configuration.sandboxLimits.{key}"
-                    " must be a positive integer",
-                )
-            return value
-
-        limits = SandboxResourceLimits(
-            cpu_seconds=_limit("cpuSeconds"),
-            memory_bytes=_limit("memoryBytes"),
-            max_processes=_limit("maxProcesses"),
-        )
     return SandboxSettings(
-        env_allowlist=allowlist,
-        env_extra=extra,
-        resource_limits=limits,
+        env_allowlist=_parse_sandbox_allowlist(raw_allowlist, profile.id),
+        env_extra=_parse_sandbox_env(raw_env, profile.id),
+        resource_limits=_parse_sandbox_limits(raw_limits, profile.id),
         python_executable=resolve_sandbox_python(raw_python, project_id=profile.id),
     )
 

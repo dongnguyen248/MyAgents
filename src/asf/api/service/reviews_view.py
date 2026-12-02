@@ -46,6 +46,23 @@ def _finding_view(finding: Any) -> dict[str, Any] | None:
     }
 
 
+def _compute_round_counts(findings: list[dict[str, Any]], artifact: Any) -> dict[str, int]:
+    open_statuses = {"NEW", "STILL_OPEN"}
+    if findings:
+        return {
+            severity: sum(
+                1
+                for item in findings
+                if item["severity"] == severity and item.get("status") in open_statuses
+            )
+            for severity in _SEVERITIES
+        }
+    raw_counts = artifact.metadata.get("findingCounts")
+    if isinstance(raw_counts, dict):
+        return {severity: int(raw_counts.get(severity, 0)) for severity in _SEVERITIES}
+    return {severity: 0 for severity in _SEVERITIES}
+
+
 def _round_view(artifact: Any) -> dict[str, Any]:
     review = artifact.content.get("review") if isinstance(artifact.content, dict) else None
     review = review if isinstance(review, dict) else {}
@@ -54,30 +71,13 @@ def _round_view(artifact: Any) -> dict[str, Any]:
         for view in (_finding_view(item) for item in review.get("findings", []))
         if view is not None
     ]
-    open_statuses = {"NEW", "STILL_OPEN"}
-    if findings:
-        counts = {
-            severity: sum(
-                1
-                for item in findings
-                if item["severity"] == severity and item.get("status") in open_statuses
-            )
-            for severity in _SEVERITIES
-        }
-    else:
-        raw_counts = artifact.metadata.get("findingCounts")
-        counts = (
-            raw_counts
-            if isinstance(raw_counts, dict)
-            else {severity: 0 for severity in _SEVERITIES}
-        )
     return {
         "round": artifact.metadata.get("round"),
         "verdict": artifact.metadata.get("verdict"),
         "reviewArtifactId": artifact.id,
         "reviewedArtifactId": artifact.metadata.get("reviewedArtifactId"),
         "reviewedArtifactVersion": artifact.metadata.get("reviewedArtifactVersion"),
-        "counts": counts,
+        "counts": _compute_round_counts(findings, artifact),
         "summary": review.get("summary"),
         "findings": findings,
     }

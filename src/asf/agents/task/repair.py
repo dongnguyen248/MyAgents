@@ -85,14 +85,17 @@ def _build_repair_request(
 
 
 def _iter_json_string_values(node: Any) -> Iterator[str]:
-    if isinstance(node, str):
-        yield node
-    elif isinstance(node, list):
-        for item in node:
-            yield from _iter_json_string_values(item)
-    elif isinstance(node, dict):
-        for value in node.values():
-            yield from _iter_json_string_values(value)
+    stack: list[Any] = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, str):
+            yield current
+            continue
+        if isinstance(current, list):
+            stack.extend(reversed(current))
+            continue
+        if isinstance(current, dict):
+            stack.extend(reversed(list(current.values())))
 
 
 def _scan_task_secrets(response: ModelResponse) -> list[SecretMatch]:

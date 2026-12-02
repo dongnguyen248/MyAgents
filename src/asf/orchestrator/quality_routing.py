@@ -85,6 +85,15 @@ def _route_verdict(
         run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
 
 
+def _env_escalation_metadata(summary: Any) -> dict[str, Any]:
+    metadata: dict[str, Any] = {"reason": BlockedReason.ENV_FAILURE.value}
+    if summary is not None:
+        metadata["missingModules"] = list(summary.missing_modules)
+        metadata["interpreter"] = summary.interpreter
+        metadata["suggestedActions"] = ["retest", "replace_test_commands", "cancel"]
+    return metadata
+
+
 def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
     report = run.artifacts.get("TEST_REPORT")
     is_env, env_msg, summary = classify_test_env_failure_details(
@@ -93,16 +102,11 @@ def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
     )
     if is_env:
         run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-        metadata: dict[str, Any] = {"reason": BlockedReason.ENV_FAILURE.value}
-        if summary is not None:
-            metadata["missingModules"] = list(summary.missing_modules)
-            metadata["interpreter"] = summary.interpreter
-            metadata["suggestedActions"] = ["retest", "replace_test_commands", "cancel"]
         engine._event(
             run,
             "WORKFLOW_ESCALATED",
             env_msg,
-            metadata=metadata,
+            metadata=_env_escalation_metadata(summary),
         )
         return
     if is_unrelated_collection_loop(run, report):

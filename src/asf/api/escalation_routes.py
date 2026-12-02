@@ -1,0 +1,42 @@
+"""Retest escalation route extracted from app.py to stay within file-line limits."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from asf.api.service import FactoryService
+from asf.api.service.escalation_ops import retest_escalated_run
+
+_MAX_REASON_CHARS = 500
+
+
+def register_retest_route(app: FastAPI, service: FactoryService) -> None:
+    """Register POST /runs/{run_id}/escalation/retest."""
+
+    @app.post("/runs/{run_id}/escalation/retest")
+    async def retest_escalation(run_id: str, request: Request) -> Any:
+        payload = await request.json()
+        raw_reason = payload.get("reason") if isinstance(payload, dict) else None
+        if not isinstance(raw_reason, str) or not raw_reason.strip():
+            return JSONResponse(
+                status_code=422, content={"detail": "reason must be a non-empty string"}
+            )
+        reason = raw_reason.strip()
+        if len(reason) > _MAX_REASON_CHARS:
+            return JSONResponse(
+                status_code=422,
+                content={"detail": f"reason must be at most {_MAX_REASON_CHARS} characters"},
+            )
+        operator = (request.headers.get("x-operator") or "").strip() or "operator"
+        try:
+            view = retest_escalated_run(service, run_id, reason=reason, operator=operator)
+        except KeyError:
+            return JSONResponse(status_code=404, content={"detail": "Run not found"})
+        except ValueError as error:
+            return JSONResponse(status_code=409, content={"detail": str(error)})
+        if view is None:
+            return JSONResponse(status_code=404, content={"detail": "Run not found"})
+        return view

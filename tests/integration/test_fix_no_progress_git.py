@@ -19,7 +19,6 @@ from asf.agents.spec import build_spec_agent
 from asf.agents.task import build_task_agent
 from asf.agents.test import build_test_agent
 from asf.agents.test.agent import CommandResult, SandboxResult
-from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
 from asf.approval.models import ApprovalPolicy
 from asf.models.fake import ScriptedModelGateway
 from asf.orchestrator import AgentRegistry, CodeLoopPolicy, Orchestrator
@@ -27,6 +26,7 @@ from asf.orchestrator.code_loop import ESCALATED_STAGE, FIX_STEP
 from asf.storage.memory import InMemoryStore
 from asf.tools.fake import InMemoryRepository
 from asf.tools.local import LocalWorkspace, WorkspaceRepository, WorkspaceSandbox
+from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
 from asf.tools.worktree import GitWorktreeWorkspace
 from asf.workflow.definition import WorkflowDefinition
 from tests.integration.test_chain import (

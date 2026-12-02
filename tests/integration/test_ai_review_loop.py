@@ -16,11 +16,12 @@ from itertools import count
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from asf.agents.artifact_review import ArtifactReviewAgent, ArtifactReviewSettings
 from asf.agents.base import AgentRuntime
 from asf.agents.loading import load_artifact_review_prompts
 from asf.agents.spec.factory import build_spec_agent
-import pytest
 
 pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
 

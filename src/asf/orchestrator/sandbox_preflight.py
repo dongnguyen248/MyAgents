@@ -41,6 +41,18 @@ def _missing_modules_from(output: str) -> list[str]:
     return seen
 
 
+def _format_missing_modules(interpreter: str, output: str) -> str:
+    missing = _missing_modules_from(output)
+    if not missing:
+        return ""
+    mods = ", ".join(missing)
+    msg = (
+        f"Missing Python modules in sandbox interpreter ({interpreter}): {mods}. "
+        "Install project extras or set configuration.sandboxPython."
+    )
+    return redact_text(msg)
+
+
 def check_sandbox_python_preflight(
     sandbox: SandboxPort,
     test_commands: Sequence[Sequence[str]],
@@ -65,16 +77,8 @@ def check_sandbox_python_preflight(
     collect = result.commands[1] if len(result.commands) > 1 else None
     if collect is None or collect.exit_code == 0:
         return True, ""
-    combined = f"{collect.stdout}\n{collect.stderr}"
-    missing = _missing_modules_from(combined)
-    if not missing:
-        return True, ""
-    mods = ", ".join(missing)
-    msg = (
-        f"Missing Python modules in sandbox interpreter ({interpreter}): {mods}. "
-        "Install project extras or set configuration.sandboxPython."
-    )
-    return False, redact_text(msg)
+    msg = _format_missing_modules(interpreter, f"{collect.stdout}\n{collect.stderr}")
+    return (False, msg) if msg else (True, "")
 
 
 def escalate_sandbox_env_preflight(

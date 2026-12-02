@@ -887,15 +887,18 @@ class Orchestrator:
         )
         return True
 
+    def _effective_retry_policy(self, step: WorkflowStepDef) -> Any:
+        if step.retry_policy is not None:
+            return step.retry_policy
+        return self._code_loop.fix_retry_policy if self._code_loop is not None else None
+
     def _retry(
         self,
         run: WorkflowExecution,
         step: WorkflowStepDef,
         result: AgentResult,
     ) -> bool:
-        policy = step.retry_policy
-        if policy is None and self._code_loop is not None:
-            policy = self._code_loop.fix_retry_policy
+        policy = self._effective_retry_policy(step)
         run.retry_attempts += 1
         if (
             policy is None

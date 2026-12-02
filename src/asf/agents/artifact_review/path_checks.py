@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable
+from typing import Any
 
 from asf.agents._shared.code_agents import task_items_from_content
 from asf.agents.artifact_review.prompts import Finding
@@ -37,6 +38,33 @@ def _matches_known_root(path: str, known_roots: Collection[str]) -> bool:
     return any(norm == root or norm.startswith(f"{root}/") for root in known_roots)
 
 
+def _root_finding(
+    idx: int,
+    task_id: str,
+    path: str,
+    known_roots: Collection[str],
+) -> Finding:
+    return Finding(
+        id=f"MECH-PATH-{idx}",
+        severity="MAJOR",
+        category="COMPLETENESS",
+        location=task_id,
+        problem=(
+            f"Target path '{path}' is outside known repository source roots "
+            f"({', '.join(sorted(known_roots))})."
+        ),
+        required_change=f"Move '{path}' under an existing source root.",
+        source="mechanical",
+    )
+
+
+def _task_expected_files(item: dict[str, Any]) -> list[str]:
+    files = item.get("expectedFiles")
+    if not isinstance(files, list):
+        return []
+    return [p for p in files if isinstance(p, str)]
+
+
 def check_task_target_roots(
     artifact: Artifact,
     known_roots: Collection[str] | None,
@@ -49,28 +77,9 @@ def check_task_target_roots(
     except ValueError:
         return []
     findings: list[Finding] = []
-    idx = 1
     for item in items:
         task_id = str(item.get("id") or "tasks")
-        files = item.get("expectedFiles")
-        if not isinstance(files, list):
-            continue
-        for path in files:
-            if not isinstance(path, str) or _matches_known_root(path, known_roots):
-                continue
-            findings.append(
-                Finding(
-                    id=f"MECH-PATH-{idx}",
-                    severity="MAJOR",
-                    category="COMPLETENESS",
-                    location=task_id,
-                    problem=(
-                        f"Target path '{path}' is outside known repository source roots "
-                        f"({', '.join(sorted(known_roots))})."
-                    ),
-                    required_change=f"Move '{path}' under an existing source root.",
-                    source="mechanical",
-                )
-            )
-            idx += 1
+        for path in _task_expected_files(item):
+            if not _matches_known_root(path, known_roots):
+                findings.append(_root_finding(len(findings) + 1, task_id, path, known_roots))
     return findings

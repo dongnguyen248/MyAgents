@@ -90,6 +90,28 @@ def maybe_escalate_ci(
     return True
 
 
+def _maybe_escalate_fix_invalid(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    result: AgentResult,
+) -> bool:
+    if (
+        run.state.stage != FIX_STAGE
+        or not result.errors
+        or result.errors[0].code != ERR_LLM_INVALID_RESPONSE
+    ):
+        return False
+    run.errors.extend(error.model_copy(deep=True) for error in result.errors)
+    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    engine._event(
+        run,
+        "WORKFLOW_ESCALATED",
+        redact_text(result.errors[0].message),
+        metadata={"reason": ERR_LLM_INVALID_RESPONSE},
+    )
+    return True
+
+
 def apply_non_success(
     engine: Orchestrator,
     run: WorkflowExecution,
@@ -111,21 +133,7 @@ def apply_non_success(
             ),
         )
         return
-    if engine._retry(run, step, result):
-        return
-    if (
-        run.state.stage == FIX_STAGE
-        and result.errors
-        and result.errors[0].code == ERR_LLM_INVALID_RESPONSE
-    ):
-        run.errors.extend(error.model_copy(deep=True) for error in result.errors)
-        run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-        engine._event(
-            run,
-            "WORKFLOW_ESCALATED",
-            redact_text(result.errors[0].message),
-            metadata={"reason": ERR_LLM_INVALID_RESPONSE},
-        )
+    if engine._retry(run, step, result) or _maybe_escalate_fix_invalid(engine, run, result):
         return
     if result.errors:
         run.errors.extend(error.model_copy(deep=True) for error in result.errors)

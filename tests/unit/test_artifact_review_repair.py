@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from asf.agents.artifact_review import ArtifactReviewAgent, ArtifactReviewSettings
 from asf.agents.artifact_review.prompts import ArtifactReviewPrompts
 from asf.agents.base import AgentRequest, AgentRuntime
-import pytest
 
 pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
 

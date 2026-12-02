@@ -126,16 +126,7 @@ class ArtifactReviewAgent(BaseAgent):
         mechanical = run_mechanical_checks(
             target.stage, target.artifact, upstream, max_tasks=self._settings.max_tasks
         )
-        if target.stage == "task":
-            raw_roots = request.context.get("knownRoots")
-            if isinstance(raw_roots, list):
-                mechanical = [
-                    *mechanical,
-                    *check_task_target_roots(
-                        target.artifact,
-                        [str(r) for r in raw_roots if isinstance(r, str)],
-                    ),
-                ]
+        mechanical = _apply_task_root_checks(request, target, mechanical)
         if any(finding.severity == "BLOCKER" for finding in mechanical):
             content = ArtifactReviewContent(
                 findings=mechanical,
@@ -239,14 +230,7 @@ class ArtifactReviewAgent(BaseAgent):
         target = record.target
         content = record.content
         payload = content.model_dump(mode="json", by_alias=True, exclude_none=True)
-        counts = {
-            severity: sum(
-                1
-                for f in content.findings
-                if f.severity == severity and f.status in ("NEW", "STILL_OPEN")
-            )
-            for severity in SEVERITY_ORDER
-        }
+        counts = _open_finding_counts(content.findings)
         return Artifact(
             id=self._runtime.new_id(),
             type="ARTIFACT_REVIEW",
@@ -271,6 +255,29 @@ class ArtifactReviewAgent(BaseAgent):
 
 _MAX_MECHANICAL_PREVIEW_ITEMS = 3
 _MAX_MECHANICAL_SUMMARY_CHARS = 500
+
+
+def _apply_task_root_checks(
+    request: AgentRequest,
+    target: ReviewTarget,
+    mechanical: list[Finding],
+) -> list[Finding]:
+    if target.stage != "task":
+        return mechanical
+    raw_roots = request.context.get("knownRoots")
+    if not isinstance(raw_roots, list):
+        return mechanical
+    roots = [str(r) for r in raw_roots if isinstance(r, str)]
+    return [*mechanical, *check_task_target_roots(target.artifact, roots)]
+
+
+def _open_finding_counts(findings: list[Finding]) -> dict[str, int]:
+    return {
+        severity: sum(
+            1 for f in findings if f.severity == severity and f.status in ("NEW", "STILL_OPEN")
+        )
+        for severity in SEVERITY_ORDER
+    }
 
 
 def _mechanical_summary(findings: list[Finding]) -> str:

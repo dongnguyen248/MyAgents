@@ -131,6 +131,36 @@ def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, A
     return view
 
 
+def _retest_code_fix_env(
+    service: Any,
+    run: WorkflowExecution,
+    *,
+    reason: str,
+    operator: str,
+) -> dict[str, Any] | None:
+    is_env, _, _ = classify_test_env_failure_details(
+        run.artifacts.get("TEST_REPORT"),
+        run.artifacts.get("CODE"),
+    )
+    if not is_env:
+        raise ValueError(f"Run '{run.id}' at {ESCALATED_STAGE} is not an ENV_FAILURE; use Resume")
+
+    def _retest() -> WorkflowExecution:
+        with service._engine._edit(run.id) as edited:
+            edited.state = apply(service._engine._graph, edited.state, Trigger.ADVANCE)
+            service._engine._event(
+                edited,
+                "WORKFLOW_RESUMED",
+                f"Operator '{operator}' triggered retest: {reason}",
+                metadata={"operator": operator, "reason": reason},
+            )
+            return edited
+
+    view: dict[str, Any] | None = service._operator_call("escalation retest", _retest)
+    service._drive_in_background(run.id)
+    return view
+
+
 def retest_escalated_run(
     service: Any,
     run_id: str,
@@ -141,36 +171,14 @@ def retest_escalated_run(
     """Re-run tests for a TEST_ESCALATED or ENV_FAILURE-escalated run without entering Fix."""
     run = service._operator_target(run_id)
     if run.state.stage == TEST_ESCALATED_STAGE:
-        view = service._operator_call(
+        view: dict[str, Any] | None = service._operator_call(
             "escalation retest",
             lambda: service._engine.resume(run_id, reason=reason, operator=operator),
         )
         service._drive_in_background(run_id)
         return view
     if run.state.stage == ESCALATED_STAGE:
-        is_env, _, _ = classify_test_env_failure_details(
-            run.artifacts.get("TEST_REPORT"),
-            run.artifacts.get("CODE"),
-        )
-        if not is_env:
-            raise ValueError(
-                f"Run '{run_id}' at {ESCALATED_STAGE} is not an ENV_FAILURE; use Resume"
-            )
-
-        def _retest() -> WorkflowExecution:
-            with service._engine._edit(run_id) as edited:
-                edited.state = apply(service._engine._graph, edited.state, Trigger.ADVANCE)
-                service._engine._event(
-                    edited,
-                    "WORKFLOW_RESUMED",
-                    f"Operator '{operator}' triggered retest: {reason}",
-                    metadata={"operator": operator, "reason": reason},
-                )
-                return edited
-
-        view = service._operator_call("escalation retest", _retest)
-        service._drive_in_background(run_id)
-        return view
+        return _retest_code_fix_env(service, run, reason=reason, operator=operator)
     raise ValueError(
         f"Run '{run_id}' is at {run.state.stage}; "
         "only TEST_ESCALATED or ENV_FAILURE runs can retest"
