@@ -288,14 +288,7 @@ def parse_edit_blocks(
         )
 
     changes: list[FileChange] = []
-    seen: set[str] = set()
-    for section in sections:
-        if section.path in seen:
-            raise fail(
-                f"Path {section.path!r} appears in more than one"
-                " section; combine its edits into a single section",
-            )
-        seen.add(section.path)
+    for section in _merge_modify_sections(sections):
         if section.kind == "delete":
             changes.append(
                 FileChange(
@@ -305,7 +298,9 @@ def parse_edit_blocks(
                 )
             )
         elif section.kind == "create":
-            changes.append(_create_change(section, existing_files, replaceable_paths))
+            created = _create_change(section, existing_files, replaceable_paths)
+            if created is not None:
+                changes.append(created)
         else:
             if not section.blocks:
                 raise fail(
@@ -337,24 +332,46 @@ def parse_edit_blocks(
         raise EditBlockError(str(error)) from None
 
 
+def _merge_modify_sections(sections: list[_Section]) -> list[_Section]:
+    by_path: dict[str, _Section] = {}
+    merged: list[_Section] = []
+    for section in sections:
+        existing = by_path.get(section.path)
+        if existing is None:
+            by_path[section.path] = section
+            merged.append(section)
+            continue
+        if existing.kind == "modify" and section.kind == "modify":
+            existing.blocks.extend(section.blocks)
+            continue
+        raise EditBlockError(
+            f"Path {section.path!r} appears in more than one"
+            " section; combine its edits into a single section",
+        )
+    return merged
+
+
 def _create_change(
     section: _Section,
     existing_files: Mapping[str, str],
     replaceable_paths: Collection[str],
-) -> FileChange:
+) -> FileChange | None:
     """Builds a CREATE section's change.
 
     A replaceable path (the caller vouches it exists only as a
     pending change) is a wholesale replacement of that pending
-    entry, not a collision; any other existing path is the
-    create-for-an-existing-file failure, carrying the path and its
-    current content so the caller can show the model what it hit.
+    entry, not a collision; an identical existing file is a harmless
+    no-op; any other existing path is the create-for-an-existing-file
+    failure, carrying the path and its current content so the caller
+    can show the model what it hit.
     """
     if section.file_content is None:
         raise EditBlockError(
             f"CREATE section for {section.path!r} has no FILE block with the file's content"
         )
     if section.path in existing_files and section.path not in replaceable_paths:
+        if section.file_content == existing_files[section.path]:
+            return None
         raise EditBlockError(
             f"Cannot create {section.path!r}: the file already"
             " exists; use a FILE section with SEARCH/REPLACE"

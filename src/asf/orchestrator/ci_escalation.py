@@ -5,9 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from asf.agents._shared.security import redact_text
-from asf.common.constants.errors import BlockedReason
+from asf.common.constants.errors import ERR_LLM_INVALID_RESPONSE, BlockedReason
 from asf.contracts.models import AgentResult
 from asf.orchestrator.blocked import BlockDetails, block_run
+from asf.orchestrator.code_loop import FIX_STAGE
 from asf.orchestrator.execution import WorkflowExecution
 from asf.state_machine import StageGraph, StageInfo, StageKind, Trigger, apply
 from asf.state_machine.graph import Edge
@@ -111,6 +112,20 @@ def apply_non_success(
         )
         return
     if engine._retry(run, step, result):
+        return
+    if (
+        run.state.stage == FIX_STAGE
+        and result.errors
+        and result.errors[0].code == ERR_LLM_INVALID_RESPONSE
+    ):
+        run.errors.extend(error.model_copy(deep=True) for error in result.errors)
+        run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+        engine._event(
+            run,
+            "WORKFLOW_ESCALATED",
+            redact_text(result.errors[0].message),
+            metadata={"reason": ERR_LLM_INVALID_RESPONSE},
+        )
         return
     if result.errors:
         run.errors.extend(error.model_copy(deep=True) for error in result.errors)

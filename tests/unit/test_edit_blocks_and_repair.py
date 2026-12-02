@@ -437,3 +437,139 @@ def test_blocks_completion_is_far_smaller_than_full_file_json():
     changeset = parse_edit_blocks(blocks_reply, existing_files={"src/big.py": big_file})
     assert changeset.changes[0].content == changed
     assert len(blocks_reply) * 4 < len(json_reply)
+
+
+def test_repeated_file_sections_for_same_path_are_combined_in_order():
+    reply = (
+        "FILE: src/shared/types/commandLog.types.ts\n"
+        "<<<<<<< SEARCH\nexport type A = string;\n"
+        "=======\nexport type A = number;\n>>>>>>> REPLACE\n\n"
+        "FILE: src/other.ts\n"
+        "<<<<<<< SEARCH\nexport const X = 1;\n=======\nexport const X = 2;\n>>>>>>> REPLACE\n\n"
+        "FILE: src/shared/types/commandLog.types.ts\n"
+        "<<<<<<< SEARCH\nexport type B = boolean;\n"
+        "=======\nexport type B = string;\n>>>>>>> REPLACE\n"
+    )
+    changeset = parse_edit_blocks(
+        reply,
+        existing_files={
+            "src/shared/types/commandLog.types.ts": (
+                "export type A = string;\nexport type B = boolean;\n"
+            ),
+            "src/other.ts": "export const X = 1;\n",
+        },
+    )
+    by_path = {c.path: c.content for c in changeset.changes}
+    assert (
+        by_path["src/shared/types/commandLog.types.ts"]
+        == "export type A = number;\nexport type B = string;\n"
+    )
+    assert by_path["src/other.ts"] == "export const X = 2;\n"
+
+
+def test_conflicting_duplicate_sections_still_fail():
+    for reply in (
+        "CREATE: src/a.ts\n<<<<<<< FILE\nx\n>>>>>>> FILE\n"
+        "FILE: src/a.ts\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n",
+        "FILE: src/a.ts\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\nDELETE: src/a.ts\n",
+        "CREATE: src/a.ts\n<<<<<<< FILE\nx\n>>>>>>> FILE\n"
+        "CREATE: src/a.ts\n<<<<<<< FILE\ny\n>>>>>>> FILE\n",
+    ):
+        with pytest.raises(EditBlockError, match="appears in more than one section"):
+            parse_edit_blocks(
+                reply, existing_files={"src/a.ts": "x\n"}, replaceable_paths={"src/a.ts"}
+            )
+
+
+def test_identical_create_on_existing_file_is_treated_as_noop():
+    reply = (
+        "CREATE: src/.gitkeep\n<<<<<<< FILE\n>>>>>>> FILE\n\n"
+        "FILE: src/app.ts\n<<<<<<< SEARCH\nconst x = 1;\n=======\nconst x = 2;\n>>>>>>> REPLACE\n"
+    )
+    changeset = parse_edit_blocks(
+        reply,
+        existing_files={"src/.gitkeep": "", "src/app.ts": "const x = 1;\n"},
+    )
+    assert len(changeset.changes) == 1
+    assert changeset.changes[0].path == "src/app.ts"
+    assert changeset.changes[0].content == "const x = 2;\n"
+
+
+def test_fix_invalid_response_after_repairs_escalates_instead_of_failing():
+    from asf.contracts.models import AgentResult, PlatformError, RunMetrics
+    from asf.orchestrator.code_loop import ESCALATED_STAGE
+    from tests.unit.test_fix_diagnostics import (
+        _approve_review,
+        _build_orchestrator,
+        _code_artifact,
+        _drive,
+        _start_run,
+        _test_artifact,
+    )
+
+    orch, _ = _build_orchestrator(
+        implement_fn=lambda req, _n: AgentResult(
+            request_id=req.request_id,
+            agent_id="agent-implement",
+            status="SUCCESS",
+            output={},
+            artifacts=[
+                _code_artifact(
+                    req,
+                    artifact_id="code-1",
+                    version="1",
+                    changes=[{"path": "src/app.py", "operation": "create", "content": "x = 1\n"}],
+                )
+            ],
+            metrics=RunMetrics(durationSeconds=0.1, revisionCount=1, attempt=1),
+        ),
+        review_fn=_approve_review,
+        test_fn=lambda req, n: AgentResult(
+            request_id=req.request_id,
+            agent_id="agent-test",
+            status="SUCCESS",
+            output={"verdict": "FAIL"},
+            artifacts=[
+                _test_artifact(
+                    req,
+                    artifact_id=f"rep-{n}",
+                    verdict="FAIL",
+                    commands=[
+                        {
+                            "argv": ["pytest", "-q"],
+                            "exitCode": 1,
+                            "stdout": "",
+                            "stderr": "FAILED tests/test_app.py::test_x - AssertionError",
+                        }
+                    ],
+                )
+            ],
+            metrics=RunMetrics(durationSeconds=0.1, revisionCount=1, attempt=1),
+        ),
+        fix_fn=lambda req, n: AgentResult(
+            request_id=req.request_id,
+            agent_id="agent-fix",
+            status="FAILED",
+            output={},
+            errors=[
+                PlatformError(
+                    code="LLM_INVALID_RESPONSE",
+                    message="Model output could not be repaired",
+                    category="LLM",
+                    details={"repairsAttempted": 1},
+                    retryable=True,
+                    timestamp=T_AWARE,
+                )
+            ],
+            metrics=RunMetrics(durationSeconds=0.1, revisionCount=1, attempt=1),
+        ),
+    )
+    run = _start_run(orch)
+    final = _drive(orch, run.id)
+    assert final.state.stage == ESCALATED_STAGE
+    esc = [
+        o.event
+        for o in final.observations
+        if o.event and o.event.event_type == "WORKFLOW_ESCALATED"
+    ]
+    assert esc and esc[-1].metadata.get("reason") == "LLM_INVALID_RESPONSE"
