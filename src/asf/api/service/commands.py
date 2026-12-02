@@ -38,6 +38,7 @@ from asf.api.service.approval_context import (
     DecisionRecord,
     bake_approval_context,
     record_decision,
+    stamp_autonomous_policy_version,
 )
 from asf.api.service.escalation_ops import EscalationResume, resume_escalated_run
 from asf.api.service.queue import run_claimed_manual
@@ -55,6 +56,7 @@ from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.ports import ConcurrentModificationError
 from asf.state_machine.machine import InvalidTransition
+from asf.tools.branch_integration import prepare_run_branches
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 
@@ -193,7 +195,7 @@ class CommandsMixin:
         repository = data.get("repository")
         if isinstance(repository, Mapping) and "workspaceMode" not in repository:
             data["repository"] = {**repository, "workspaceMode": NEW_PROJECT_WORKSPACE_MODE}
-        return data
+        return stamp_autonomous_policy_version(data)
 
     def _validate_profile(self, payload: Mapping[str, Any]) -> ProjectProfile:
         try:
@@ -233,10 +235,11 @@ class CommandsMixin:
         self._require_token_store(token, clear)
         if project_id not in self._projects:
             raise ProjectNotFoundError(f"Project '{project_id}' not found")
-        merged = deep_merge(
-            self._project_profiles.get(project_id, {}),
-            data,
+        previous_profile = self._project_profiles.get(project_id, {})
+        stamped_data = stamp_autonomous_policy_version(
+            dict(data), previous_profile=previous_profile
         )
+        merged = deep_merge(previous_profile, stamped_data)
         profile = self._validate_profile(merged)
         if profile.id != project_id:
             raise ValueError("Project id cannot be changed")
@@ -469,13 +472,29 @@ class CommandsMixin:
         tier = self._requirement_tier(inputs)
         if tier is not None:
             merged_context.setdefault("modelTier", tier)
+        normalized_inputs, merged_context = self._prepare_run_branches(
+            project_id, inputs, merged_context
+        )
         run = self._engine.start(
-            task_id=task_id, project_id=project_id, inputs=inputs, context=merged_context
+            task_id=task_id,
+            project_id=project_id,
+            inputs=normalized_inputs,
+            context=merged_context,
         )
         self.track(run.id)
         if run_preflight_for_run(self, run.id, project_id):
             self._drive_in_background(run.id)
         return self._engine.get(run.id)
+
+    def _prepare_run_branches(
+        self,
+        project_id: str,
+        inputs: Mapping[str, Any] | None,
+        context: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        profile = self._project_profiles.get(project_id) or {}
+        has_implement = any(s.id == "implement" for s in self._engine._definition.steps)
+        return prepare_run_branches(profile, inputs, context, has_implement=has_implement)
 
     def _start_split_run(
         self,
@@ -803,7 +822,7 @@ class CommandsMixin:
             key: run.context[key]
             # "split" rides along so a retried split part still
             # advances its chain when it completes.
-            for key in ("title", "priority", "workflowType", "split")
+            for key in ("title", "priority", "workflowType", "split", "targetBranch")
             if isinstance(run.context, Mapping) and run.context.get(key) is not None
         }
         # The task's approval skips are part of how it was created:

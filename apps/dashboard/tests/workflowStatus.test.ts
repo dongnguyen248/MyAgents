@@ -15,6 +15,16 @@ test('known statuses keep their tone, icon and label', () => {
     icon: '✕',
     label: 'Failed',
   });
+  assert.deepEqual(workflowStatusBadge('BLOCKED'), {
+    tone: 'danger',
+    icon: '⊘',
+    label: 'Blocked',
+  });
+  assert.deepEqual(workflowStatusBadge('COMPLETED_WITH_WARNINGS'), {
+    tone: 'warn',
+    icon: '⚠',
+    label: 'Completed With Warnings',
+  });
 });
 
 test('UNKNOWN renders as a warn badge labelled Unknown', () => {
@@ -35,14 +45,20 @@ test('an arbitrary status string never throws', () => {
 test('workflowTraceabilityRows surfaces branch, commit, CR url, and excludedFiles', () => {
   const wf = {
     branchName: 'asf/task-1-r1',
+    targetBranch: 'develop',
+    ciVerifiedCommitSha: 'b'.repeat(40),
     lastPushedCommitSha: 'a'.repeat(40),
+    teamsReportStatus: 'SENT',
     changeRequestUrl: 'https://gitlab.example.com/mr/1',
     excludedFiles: ['debug.log', 'tmp.bin'],
   } as Workflow;
   const rows = workflowTraceabilityRows(wf);
   assert.deepEqual(rows, [
     { label: 'Branch', value: 'asf/task-1-r1' },
+    { label: 'Target branch', value: 'develop' },
+    { label: 'CI verified commit', value: 'b'.repeat(40) },
     { label: 'Last pushed commit', value: 'a'.repeat(40) },
+    { label: 'Teams report', value: 'SENT' },
     { label: 'Change request', value: 'https://gitlab.example.com/mr/1' },
     { label: 'Excluded files', value: 'debug.log, tmp.bin' },
   ]);

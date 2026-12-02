@@ -1,5 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { batchInputs, batchLines, slugOf, type BatchDefaults } from '../../lib/batchTasks';
+import {
+  createBranchLoader,
+  isBranchSelectionValid,
+  type BranchLoadState,
+} from '../../lib/taskBranchSelection';
+import { api } from '../../services/api';
 import type { Project } from '../../types/project';
 import type { StartRunInput, TaskPriority, WorkflowType } from '../../types/task';
 import { Card } from '../common/Layout';
@@ -178,8 +184,82 @@ function plannedInputs(
   return [single];
 }
 
-function canSubmit(projectId: string, batch: boolean, text: string, single: StartRunInput): boolean {
-  if (!projectId) {return false;}
+function TargetBranchField({
+  branchState,
+  onBranch,
+}: {
+  branchState: BranchLoadState;
+  onBranch: (value: string) => void;
+}) {
+  const { loading, summary, error, targetBranch } = branchState;
+  if (error) {
+    return (
+      <label className="field">
+        <span>Target branch</span>
+        <input type="text" value="Unavailable" disabled title={error} />
+      </label>
+    );
+  }
+  if (summary && !summary.isGitRepo) {
+    return (
+      <label className="field">
+        <span>Target branch</span>
+        <input type="text" value="No Git repository" disabled />
+      </label>
+    );
+  }
+  const branches = summary?.branches ?? [];
+  const placeholder = loading ? 'Loading branches…' : 'Select branch…';
+  return (
+    <label className="field">
+      <span>Target branch</span>
+      <select
+        value={targetBranch}
+        onChange={(e) => onBranch(e.target.value)}
+        disabled={loading || branches.length === 0}
+        required={Boolean(summary?.isGitRepo && branches.length > 0)}
+      >
+        {!targetBranch && <option value="">{placeholder}</option>}
+        {branches.map((branch) => (
+          <option key={branch} value={branch}>
+            {branch}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function useProjectBranches(projectId: string) {
+  const [branchState, setBranchState] = useState<BranchLoadState>({
+    loading: false,
+    targetBranch: '',
+  });
+  const loaderRef = useRef<((id: string) => Promise<void>) | null>(null);
+  if (!loaderRef.current) {
+    loaderRef.current = createBranchLoader((id) => api.listProjectBranches(id), setBranchState);
+  }
+  useEffect(() => {
+    void loaderRef.current?.(projectId);
+  }, [projectId]);
+  const setTargetBranch = (targetBranch: string) =>
+    setBranchState((prev) => ({ ...prev, targetBranch }));
+  return { branchState, setTargetBranch };
+}
+
+function canSubmit(
+  projectId: string,
+  batch: boolean,
+  text: string,
+  single: StartRunInput,
+  branchState: BranchLoadState,
+): boolean {
+  if (!projectId || branchState.loading) {
+    return false;
+  }
+  if (!isBranchSelectionValid(branchState.summary, branchState.targetBranch)) {
+    return false;
+  }
   if (batch) {
     return batchLines(text).length > 0;
   }
@@ -240,6 +320,7 @@ export function TaskForm({ projects, onCreate, onCancel }: Props) {
   const [skip, setSkip] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | undefined>();
   const [submitting, setSubmitting] = useState(false);
+  const { branchState, setTargetBranch } = useProjectBranches(projectId);
 
   const changeTitle = (value: string) => {
     setTitle(value);
@@ -251,6 +332,7 @@ export function TaskForm({ projects, onCreate, onCancel }: Props) {
     projectId,
     priority,
     workflowType,
+    ...(branchState.targetBranch ? { targetBranch: branchState.targetBranch } : {}),
     skipApprovals: GATES.filter(([gate]) => skip[gate]).map(([gate]) => gate),
   };
   const single: StartRunInput = {
@@ -260,7 +342,7 @@ export function TaskForm({ projects, onCreate, onCancel }: Props) {
     requirement,
   };
   const planned = plannedInputs(batch, batchText, defaults, single);
-  const ready = canSubmit(projectId, batch, batchText, single);
+  const ready = canSubmit(projectId, batch, batchText, single, branchState);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -279,6 +361,7 @@ export function TaskForm({ projects, onCreate, onCancel }: Props) {
       <form className="form" onSubmit={submit}>
         <div className="form-grid">
           <ProjectPicker projects={projects} projectId={projectId} onProject={setProjectId} />
+          <TargetBranchField branchState={branchState} onBranch={setTargetBranch} />
           <PriorityField priority={priority} onPriority={setPriority} />
           <WorkflowField workflowType={workflowType} onWorkflow={setWorkflowType} />
         </div>

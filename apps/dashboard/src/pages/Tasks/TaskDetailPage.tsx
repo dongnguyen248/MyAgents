@@ -86,12 +86,12 @@ export function TaskDetailPage() {
                   {resuming ? 'Resuming…' : 'Resume'}
                 </button>
               )}
-              {workflow && ['FAILED', 'CANCELLED', 'COMPLETED'].includes(workflow.status) && (
+              {workflow && ['FAILED', 'CANCELLED', 'COMPLETED', 'BLOCKED'].includes(workflow.status) && (
                 <button type="button" className={workflow.status === 'FAILED' ? 'btn' : 'btn btn-primary'} onClick={() => runAgain(workflow.id)} disabled={retrying || resuming}>
                   {retrying ? 'Starting…' : 'Run again'}
                 </button>
               )}
-              {workflow && !['FAILED', 'CANCELLED', 'COMPLETED'].includes(workflow.status) && (
+              {workflow && !['FAILED', 'CANCELLED', 'COMPLETED', 'BLOCKED'].includes(workflow.status) && (
                 <button type="button" className="btn btn-danger" onClick={() => setConfirmingCancel(true)} disabled={cancelling}>
                   Cancel run
                 </button>

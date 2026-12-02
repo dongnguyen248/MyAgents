@@ -15,7 +15,7 @@ const POSITION: Record<TaskStatus, number> = {
   PLAN_DRAFT: 3, PLAN_REVIEW: 4, PLAN_REJECTED: 4, PLAN_APPROVED: 5,
   TASK_DRAFT: 5, TASK_REVIEW: 6, TASK_REJECTED: 6, TASK_APPROVED: 7,
   IMPLEMENTING: 7, CODE_REVIEW: 8, TESTING: 9, CI: 10, READY_TO_MERGE: 11,
-  COMPLETED: 12, FAILED: -1, CANCELLED: -1,
+  COMPLETED: 12, FAILED: -1, CANCELLED: -1, BLOCKED: -1,
 };
 /** Mock-only: where terminal failures/cancellations happened. A backend sends steps directly. */
 const TERMINAL_AT: Record<string, number> = { 'VHPC-1022': 7, 'ERP-3324': 9, 'ERP-3323': 1 };

@@ -106,7 +106,7 @@ export type CentreTone = 'normal' | 'warn' | 'failed' | 'unknown' | 'done';
 /** Centre ring tone from the run status string the page already
  * shows. The string itself is never changed, only the tone. */
 export function centreTone(runStatus: string): CentreTone {
-  if (runStatus === 'FAILED') {
+  if (runStatus === 'FAILED' || runStatus === 'BLOCKED') {
     return 'failed';
   }
   if (runStatus === 'ESCALATED') {

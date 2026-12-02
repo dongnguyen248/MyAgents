@@ -34,6 +34,7 @@ export interface Project {
   approvalMaxRevisions: number | null;
   /** Profile `configuration.approval.onExhausted`: '' = default (escalate). */
   approvalOnExhausted: string;
+  approvalPolicyVersion?: number | null;
   agentIds: string[];
   ci: CiStatus;
   ciFailures24h: number;
@@ -59,7 +60,13 @@ export interface ProjectProfileInput {
   legacyRuleFiles?: string[];
   hasInlineRules?: boolean;
   configuration: {
-    approval?: { channel: string; mode?: string; maxRevisions?: number; onExhausted?: string };
+    approval?: {
+      channel: string;
+      mode?: string;
+      maxRevisions?: number;
+      onExhausted?: string;
+      policyVersion?: number;
+    };
     testCommands?: string[][];
   };
   /** Write-only: a new hosting token to store on the backend for this project. */
@@ -69,4 +76,11 @@ export interface ProjectProfileInput {
   /** Read-only status carried into the edit form (never sent back as a change). */
   hostingTokenConfigured?: boolean;
   hostingTokenHint?: string | null;
+}
+
+export interface ProjectBranches {
+  projectId: string;
+  isGitRepo: boolean;
+  branches: string[];
+  currentBranch: string | null;
 }

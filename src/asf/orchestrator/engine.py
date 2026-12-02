@@ -13,9 +13,17 @@ from asf.approval.service import ApprovalService
 from asf.contracts.models import ActivityEvent, AgentRequest, AgentResult, PlatformError
 from asf.orchestrator.ai_review import ai_stage, dispatch_claimed
 from asf.orchestrator.ai_review_apply import apply_review_result
-from asf.orchestrator.budget import RunBudget, budget_exceeded_message
+from asf.orchestrator.blocked import fail_or_block_budget
+from asf.orchestrator.budget import RunBudget, budget_exceeded_message, run_budget_metadata
 from asf.orchestrator.ci_escalation import apply_non_success, ci_escalation_graph
-from asf.orchestrator.ci_push_state import ci_push_metadata, record_pushed_commit, stamp_finished_at
+from asf.orchestrator.ci_push_state import (
+    IntegrationContext,
+    ci_push_metadata,
+    maybe_run_post_test_integration,
+    record_pushed_commit,
+    send_terminal_teams_report,
+    stamp_finished_at,
+)
 from asf.orchestrator.code_loop import (
     ESCALATED_STAGE,
     FIX_STAGE,
@@ -27,6 +35,7 @@ from asf.orchestrator.code_loop import (
     ordered_task_ids,
 )
 from asf.orchestrator.execution import Observation, WorkflowExecution, request_feedback
+from asf.orchestrator.fix_diagnostics import handle_repeated_fix_changeset
 from asf.orchestrator.ports import (
     ConcurrentModificationError,
     EventPublisher,
@@ -35,6 +44,7 @@ from asf.orchestrator.ports import (
 )
 from asf.orchestrator.quality_routing import apply_quality_result
 from asf.orchestrator.registry import AgentRegistry
+from asf.orchestrator.run_report import finalize_terminal_run
 from asf.state_machine.graph import build_graph
 from asf.state_machine.machine import InvalidTransition, RunState, allowed_triggers, apply
 from asf.state_machine.status import kind_of, run_status, task_status
@@ -60,6 +70,15 @@ def _comparable_settings(settings: dict[str, Any]) -> dict[str, Any]:
     if isinstance(code_loop, dict):
         comparable["codeLoop"] = {**code_loop, "max_fixes": 0}
     return comparable
+
+
+_TERMINAL_KINDS = (
+    StageKind.COMPLETED,
+    StageKind.COMPLETED_WITH_WARNINGS,
+    StageKind.FAILED,
+    StageKind.CANCELLED,
+    StageKind.BLOCKED,
+)
 
 
 class Orchestrator:
@@ -107,6 +126,19 @@ class Orchestrator:
         self._actions = dict(actions or {})
         self._events = events
         self._metrics = metrics
+        resolver_t = Callable[[WorkflowExecution], IntegrationContext | None] | None
+        self._integration_resolver: resolver_t = None
+        self._teams_reporter: Callable[[WorkflowExecution], bool | None] | None = None
+
+    def configure_integration(
+        self,
+        *,
+        resolver: Callable[[WorkflowExecution], IntegrationContext | None] | None = None,
+        teams_reporter: Callable[[WorkflowExecution], bool | None] | None = None,
+    ) -> None:
+        """Configure post-test Git/CI integration and terminal Teams reporting."""
+        self._integration_resolver = resolver
+        self._teams_reporter = teams_reporter
 
     def _settings(self) -> dict[str, Any]:
         # (see _comparable_settings for the load-time comparison)
@@ -142,11 +174,13 @@ class Orchestrator:
             before = run.snapshot()
             try:
                 yield run
+                if run.teams_report_status is None:
+                    send_terminal_teams_report(self, run, self._teams_reporter)
                 if run.state.stage != before.state.stage:
                     self._event(
                         run,
                         "WORKFLOW_COMPLETED"
-                        if run.state.stage == "COMPLETED"
+                        if run.state.stage in ("COMPLETED", "COMPLETED_WITH_WARNINGS")
                         else "WORKFLOW_STAGE_CHANGED",
                         "Workflow stage changed",
                     )
@@ -237,6 +271,11 @@ class Orchestrator:
             started_at=now,
             updated_at=now,
             branch_name=branch_for_run(task_id, run_id),
+            target_branch=(
+                context.get("targetBranch")
+                if isinstance(context, Mapping) and isinstance(context.get("targetBranch"), str)
+                else None
+            ),
         )
         self._event(run, "WORKFLOW_STARTED", "Workflow execution started")
         if self._store:
@@ -349,7 +388,7 @@ class Orchestrator:
             if run.in_flight is not None:
                 raise ValueError("Interrupted dispatch requires explicit recover() before retry")
             kind = kind_of(self._graph, run.state.stage)
-            if kind in (StageKind.COMPLETED, StageKind.FAILED, StageKind.CANCELLED):
+            if kind in _TERMINAL_KINDS:
                 raise InvalidTransition(run.state.stage, Trigger.COMPLETE.value)
             if kind == StageKind.REVIEW:
                 self._sync_approval(run)
@@ -381,8 +420,8 @@ class Orchestrator:
         )
         if exceeded is not None:
             # The budget is checked BEFORE dispatch: an over-budget
-            # run fails here and the model is never called again.
-            self._fail(claimed, "RUN_BUDGET_EXCEEDED", exceeded, "WORKFLOW")
+            # run stops here and the model is never called again.
+            fail_or_block_budget(self, claimed, exceeded)
         else:
             self._active.add(run_id)
             try:
@@ -445,13 +484,13 @@ class Orchestrator:
                     claimed.retry_attempts = pre_dispatch.retry_attempts
                     self._fail(claimed, *failure)
             if claimed.state.stage != stored.state.stage:
-                self._event(
-                    claimed,
+                evt = (
                     "WORKFLOW_COMPLETED"
                     if claimed.state.stage == "COMPLETED"
-                    else "WORKFLOW_STAGE_CHANGED",
-                    "Workflow stage changed",
+                    else "WORKFLOW_STAGE_CHANGED"
                 )
+                self._event(claimed, evt, "Workflow stage changed")
+            finalize_terminal_run(self._graph, self._definition, claimed, self._now())
             claimed.in_flight = None
             claimed.touch(self._now())
             if self._store:
@@ -480,8 +519,12 @@ class Orchestrator:
                 "Agent raised outside its result contract",
                 "AGENT",
             )
+            if run.teams_report_status is None:
+                send_terminal_teams_report(self, run, self._teams_reporter)
             return
         self._apply_result(run, step, agent_id, request, result)
+        if run.teams_report_status is None:
+            send_terminal_teams_report(self, run, self._teams_reporter)
 
     def _prepare_dispatch(
         self,
@@ -594,7 +637,7 @@ class Orchestrator:
                         )[:500]
                     )
                 inputs["previousFixError"] = summary
-        request_metadata = ci_push_metadata(run, step, attempt)
+        request_metadata = self._step_request_metadata(run, step, attempt)
         if step.timeout is not None:
             # The step's configured timeout becomes a live deadline:
             # BaseAgent turns it into per-call remaining time for the
@@ -615,6 +658,15 @@ class Orchestrator:
         )
         run.attempts[step.id] = attempt
         return step, agent_id, execute, request
+
+    def _step_request_metadata(
+        self, run: WorkflowExecution, step: WorkflowStepDef, attempt: int
+    ) -> dict[str, Any]:
+        metadata = ci_push_metadata(run, step, attempt)
+        budget_meta = run_budget_metadata(self._budget, run.results)
+        if budget_meta is not None:
+            metadata["runBudget"] = budget_meta
+        return metadata
 
     def _apply_result(
         self,
@@ -696,12 +748,17 @@ class Orchestrator:
         if self._code_loop is not None and step.agent_type in ("implement", "fix"):
             if not self._linked_output(run, step, result):
                 return
+            if handle_repeated_fix_changeset(self, run, step.agent_type, result):
+                return
             run.artifacts.pop("CODE_REVIEW", None)
             run.artifacts.pop("TEST_REPORT", None)
         self._publish_artifacts(run, result)
         run.feedback = []
         run.retry_attempts = 0
-        run.state = apply(self._graph, run.state, Trigger.COMPLETE)
+        next_state = apply(self._graph, run.state, Trigger.COMPLETE)
+        if not maybe_run_post_test_integration(self, run, next_state, skipped=skipped):
+            return
+        run.state = next_state
         if skipped:
             # Advance through the gate exactly as an approval would
             # (REVIEW -> APPROVED -> next step), leaving an audit
@@ -1000,7 +1057,11 @@ class Orchestrator:
                 run,
                 "WORKFLOW_RESUMED",
                 "Operator resumed an escalated execution",
-                metadata={"reason": reason, "operator": operator},
+                metadata={
+                    "reason": reason,
+                    "operator": operator,
+                    "beforeArtifactIds": list(run.artifact_history.keys()),
+                },
             )
         return self.get(run_id)
 
@@ -1071,7 +1132,12 @@ class Orchestrator:
             settings=self._settings(),
             started_at=now,
             updated_at=now,
-            branch_name=branch_for_run(source.task_id, new_run_id),
+            branch_name=source.branch_name or branch_for_run(source.task_id, source.id),
+            base_commit_sha=source.base_commit_sha,
+            target_branch=source.target_branch,
+            pushed_commit_sha=source.pushed_commit_sha,
+            ci_verified_commit_sha=source.ci_verified_commit_sha,
+            integration_steps=dict(source.integration_steps),
             task_order=list(source.task_order),
             item_index=source.item_index,
             item_results=deepcopy(source.item_results),
@@ -1087,7 +1153,12 @@ class Orchestrator:
                 ),
             ],
         )
-        self._event(run, "WORKFLOW_RESUMED", f"Resumed from failed run {source.id}")
+        self._event(
+            run,
+            "WORKFLOW_RESUMED",
+            f"Resumed from failed run {source.id}",
+            metadata={"beforeArtifactIds": list(run.artifact_history.keys())},
+        )
         if self._store:
             with self._store.transaction():
                 self._store.create_execution(run)
@@ -1104,7 +1175,9 @@ class Orchestrator:
         terminal = (
             StageKind.FAILED,
             StageKind.COMPLETED,
+            StageKind.COMPLETED_WITH_WARNINGS,
             StageKind.CANCELLED,
+            StageKind.BLOCKED,
             StageKind.ESCALATED,
         )
         for observation in reversed(run.observations):
@@ -1176,7 +1249,7 @@ class Orchestrator:
             raise ValueError("A running dispatch cannot be failed by an operator")
         with self._edit(run_id) as run:
             kind = kind_of(self._graph, run.state.stage)
-            if kind in (StageKind.COMPLETED, StageKind.FAILED, StageKind.CANCELLED):
+            if kind in _TERMINAL_KINDS:
                 raise InvalidTransition(run.state.stage, Trigger.FAIL.value)
             run.in_flight = None
             run.recovery_notes.append(reason)
@@ -1203,7 +1276,7 @@ class Orchestrator:
             raise ValueError("A running dispatch cannot be (un)paused")
         with self._edit(run_id) as run:
             kind = kind_of(self._graph, run.state.stage)
-            if kind in (StageKind.COMPLETED, StageKind.FAILED, StageKind.CANCELLED):
+            if kind in _TERMINAL_KINDS:
                 raise InvalidTransition(run.state.stage, "PAUSE")
             if run.paused == paused:
                 return self.get(run_id)

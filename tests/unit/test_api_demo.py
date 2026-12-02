@@ -78,7 +78,7 @@ def test_workflow_view_exposes_artifact_contents(tmp_path: Path):
     service, engine, _store = build_demo(tmp_path, ephemeral=True)
     run = service.start_run(
         "artifact-task",
-        service.list_projects()[0]["id"],
+        "vhpc",
         inputs={
             "spec": {"requirement": "Demonstrate the artifacts view"},
             "implement": {"taskItemId": "T1", "ref": "main"},

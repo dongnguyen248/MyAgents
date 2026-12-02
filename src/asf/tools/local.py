@@ -110,7 +110,7 @@ from asf.tools.ports import (
     missing_working_directory,
     spawn_failure,
 )
-from asf.tools.worktree import GitWorktreeWorkspace, run_git
+from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, run_git
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +178,35 @@ class LocalRepository:
                 path=path,
                 ref=ref,
             ) from None
+
+    def _is_git_repo(self) -> bool:
+        if not (self._root / ".git").exists():
+            return False
+        try:
+            run_git(self._root, "rev-parse", "--git-dir")
+            return True
+        except WorktreeError:
+            return False
+
+    def read_base_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
+        resolve_within(self._root, path)
+        if not self._is_git_repo():
+            return self.read_file(path, ref, max_bytes=max_bytes)
+        try:
+            text = run_git(self._root, "show", f"HEAD:{path}")
+        except WorktreeError:
+            raise FileNotFoundInRepository(path, ref) from None
+        if len(text.encode("utf-8")) > max_bytes:
+            raise FileTooLargeError(path, ref, max_bytes=max_bytes)
+        return text
+
+    def base_snapshot_provenance(
+        self, ref: str = "HEAD", previous_changeset: ChangeSet | None = None
+    ) -> tuple[str, str] | None:
+        del ref
+        from asf.tools.provenance import git_snapshot_provenance
+
+        return git_snapshot_provenance(self._root, previous_changeset)
 
 
 _ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -454,6 +483,13 @@ class LocalSandbox:
                 self._settings.env_extra,
                 home=home,
             )
+            src_dir = self._root / "src"
+            if src_dir.is_dir():
+                resolved_src = str(src_dir.resolve())
+                existing_pp = env.get("PYTHONPATH", "")
+                env["PYTHONPATH"] = (
+                    f"{resolved_src}{os.pathsep}{existing_pp}" if existing_pp else resolved_src
+                )
             outcomes = self._execute_all(commands, env, fail_fast=fail_fast)
         return SandboxResult(commands=tuple(outcomes), relabels=relabels)
 
@@ -762,12 +798,7 @@ class LocalWorkspace:
             if self.workspace_settings_of(binding.project_id).mode != "direct":
                 self._warn_non_git(binding.project_id, plain)
             return plain
-        path = self._worktrees.ensure(
-            plain,
-            binding.project_id,
-            binding.run_id,
-            ref or "HEAD",
-        )
+        path = self._worktrees.ensure(plain, binding.project_id, binding.run_id, ref or "HEAD")
         self._managed_worktrees.add(path)
         return path
 
@@ -999,7 +1030,10 @@ class WorkspaceRepository:
         self._fallback = fallback
 
     def _delegate(self, ref: str) -> RepositoryPort:
-        root = self._workspace.current_root(ref)
+        try:
+            root = self._workspace.current_root(ref)
+        except WorktreeError as exc:
+            raise RepositoryError(exc.reason or "Workspace worktree setup failed") from None
         return LocalRepository(root) if root is not None else self._fallback
 
     def list_tree(self, ref: str, prefix: str = "") -> tuple[str, ...]:
@@ -1007,6 +1041,17 @@ class WorkspaceRepository:
 
     def read_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
         return self._delegate(ref).read_file(path, ref, max_bytes)
+
+    def read_base_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
+        delegate = self._delegate(ref)
+        reader = getattr(delegate, "read_base_file", delegate.read_file)
+        return reader(path, ref, max_bytes)
+
+    def base_snapshot_provenance(
+        self, ref: str = "HEAD", previous_changeset: ChangeSet | None = None
+    ) -> tuple[str, str] | None:
+        resolver = getattr(self._delegate(ref), "base_snapshot_provenance", None)
+        return resolver(ref, previous_changeset) if callable(resolver) else None
 
 
 class WorkspaceSandbox:

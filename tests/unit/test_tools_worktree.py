@@ -14,12 +14,15 @@ import sys
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from asf.agents.base import AgentRuntime
 from asf.api.demo import _WorkspaceBindingAgent
 from asf.api.service import FactoryService
 from asf.contracts.models import AgentRequest, AgentResult, Artifact, RunMetrics
+from asf.models.fake import ScriptedModelGateway
 from asf.tools.changeset import ChangeSet, FileChange
 from asf.tools.fake import InMemoryRepository, ScriptedSandbox
 from asf.tools.local import LocalWorkspace, WorkspaceRepository, WorkspaceSandbox
@@ -473,3 +476,191 @@ def test_service_terminal_hook_fires_on_completion_and_cancel():
         assert (run2.id, "proj-1", "CANCELLED") in calls
     finally:
         service.shutdown()
+
+
+def _init_master_repo(path: Path) -> Path:
+    path.mkdir()
+    git(path, "init", "-b", "master")
+    git(path, "config", "user.name", "Test")
+    git(path, "config", "user.email", "test@local")
+    (path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (path / "keep.txt").write_text("KEEP\n", encoding="utf-8")
+    git(path, "add", ".")
+    git(path, "commit", "-m", "init")
+    git(path, "branch", "other-branch")
+    return path
+
+
+def _make_fix_agent(
+    workspace: LocalWorkspace, replies: list[str]
+) -> tuple[Any, ScriptedModelGateway]:
+    from asf.agents.fix import FixAgent, FixSettings
+    from asf.agents.loading import load_fix_prompts
+    from asf.tools.local import WorkspaceRepository
+
+    gateway = ScriptedModelGateway(replies)
+    runtime = AgentRuntime(models=gateway, clock=lambda: NOW, new_id=lambda: "fix-id-1")
+    agent = FixAgent(
+        runtime,
+        WorkspaceRepository(workspace, InMemoryRepository()),
+        FixSettings(prompts=load_fix_prompts(), edit_format="blocks", repair_attempts=1),
+    )
+    return agent, gateway
+
+
+def _fix_req(ref: str, *, run_id: str = "run-1") -> AgentRequest:
+    from tests.unit.test_fix_agent import fix_request
+
+    base = fix_request()
+    artifacts = []
+    for art in base.artifacts:
+        if art.type == "CODE":
+            artifacts.append(art.model_copy(update={"metadata": {**art.metadata, "baseRef": ref}}))
+        else:
+            artifacts.append(art)
+    return base.model_copy(
+        update={
+            "input": {**base.input, "ref": ref},
+            "artifacts": artifacts,
+            "metadata": {**base.metadata, "runId": run_id},
+        }
+    )
+
+
+def test_fix_worktree_missing_ref_logs_sanitized_diagnostic_and_fails_safely(
+    tmp_path: Path, caplog: Any
+) -> None:
+    repo = _init_master_repo(tmp_path / "repo")
+    workspace = make_workspace(tmp_path, repo)
+    agent, gateway = _make_fix_agent(workspace, [])
+
+    token = workspace.bind("proj", "run-missing-ref")
+    try:
+        with caplog.at_level("WARNING"):
+            result = agent.execute(_fix_req("main", run_id="run-missing-ref"))
+    finally:
+        workspace.reset_binding(token)
+
+    assert result.status == "FAILED"
+    assert result.errors[0].code == "REPOSITORY_ERROR"
+    assert result.errors[0].details == {"reason": "Git ref 'main' does not exist in repository"}
+    assert str(repo) not in str(result.errors[0].details)
+    assert gateway.requests == []
+    assert "operation=resolve_ref" in caplog.text
+    assert "ref=main" in caplog.text
+    assert "run=run-missing-ref" in caplog.text
+    assert "other-branch" in git(repo, "branch", "--list")
+    assert (repo / "keep.txt").read_text(encoding="utf-8") == "KEEP\n"
+
+
+def test_fix_worktree_stale_registration_and_unexpected_redaction(
+    tmp_path: Path, caplog: Any
+) -> None:
+    repo = _init_master_repo(tmp_path / "repo")
+    workspace = make_workspace(tmp_path, repo)
+    assert workspace.worktrees is not None
+
+    # Externally delete the worktree directory so .git/worktrees metadata is stale.
+    wt_path = workspace.worktrees.ensure(repo, "proj", "run-stale", "master")
+    import shutil
+
+    shutil.rmtree(wt_path)
+    agent, gateway = _make_fix_agent(workspace, [])
+    token = workspace.bind("proj", "run-stale")
+    try:
+        with caplog.at_level("WARNING"):
+            result = agent.execute(_fix_req("master", run_id="run-stale"))
+    finally:
+        workspace.reset_binding(token)
+
+    assert result.status == "FAILED"
+    assert result.errors[0].code == "REPOSITORY_ERROR"
+    reason = str(result.errors[0].details.get("reason", ""))
+    assert "Stale worktree registration" in reason
+    assert str(repo) not in reason
+    assert gateway.requests == []
+
+    # Unexpected exceptions in BaseAgent log redacted details without exposing secrets to UI.
+    from asf.agents.base import BaseAgent, Issue
+    from asf.contracts.models import AgentMetadata
+
+    class _ExplodingAgent(BaseAgent):
+        @property
+        def metadata(self) -> AgentMetadata:
+            return AgentMetadata(
+                id="agent-fix",
+                name="Fix Agent",
+                type="fix",
+                version="1",
+                status="IDLE",
+            )
+
+        def _check(self, request: AgentRequest) -> list[Issue]:
+            return []
+
+        def _run(self, request: AgentRequest) -> tuple[dict[str, Any], list[Any]]:
+            raise RuntimeError("boom token=ghp_123456789012345678901234567890123456")
+
+    exploding = _ExplodingAgent(
+        AgentRuntime(models=ScriptedModelGateway([]), clock=lambda: NOW, new_id=lambda: "e-1")
+    )
+    with caplog.at_level("ERROR"):
+        err_res = exploding.execute(_fix_req("master", run_id="run-err"))
+    assert err_res.errors[0].details == {"exceptionType": "RuntimeError"}
+    assert "ghp_123456789012345678901234567890123456" not in caplog.text
+    assert "exceptionType=RuntimeError" in caplog.text
+
+
+def test_fail_cleanup_then_resume_with_valid_baseline_succeeds(tmp_path: Path) -> None:
+    repo = _init_master_repo(tmp_path / "repo")
+    workspace = make_workspace(tmp_path, repo)
+
+    t1 = workspace.bind("proj", "run-1")
+    try:
+        workspace.current_root("master")
+    finally:
+        workspace.reset_binding(t1)
+    workspace.finish_run("proj", "run-1", "FAILED")
+    workspace.sweep_orphans(lambda _rid: "FAILED")
+
+    fix_reply = (
+        "CREATE: src/calculator.py\n"
+        "<<<<<<< FILE\n"
+        "def add(a: int, b: int) -> int:\n"
+        "    return a + b\n"
+        ">>>>>>> FILE\n"
+    )
+    agent, gateway = _make_fix_agent(workspace, [fix_reply])
+    t2 = workspace.bind("proj", "run-2")
+    try:
+        result = agent.execute(_fix_req("master", run_id="run-2"))
+    finally:
+        workspace.reset_binding(t2)
+
+    assert result.status == "SUCCESS"
+    assert len(gateway.requests) == 1
+    assert workspace.worktrees is not None and workspace.worktrees.has_worktree("proj", "run-2")
+    assert (repo / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert "other-branch" in git(repo, "branch", "--list")
+
+
+def test_new_run_refuses_preexisting_branch_and_resume_reuses_branch(tmp_path: Path) -> None:
+    from asf.tools.worktree import WorktreeError
+    from asf.tools.worktree_retention import branch_for_run
+
+    repo = _init_master_repo(tmp_path / "repo")
+    workspace = make_workspace(tmp_path, repo)
+    assert workspace.worktrees is not None
+
+    hostile_branch = branch_for_run("../../etc/passwd;rm -rf", "run-10")
+    assert hostile_branch == "asf/etc-passwd-rm-rf-run-10"
+
+    # Pre-create branch as if colliding with a brand-new run
+    git(repo, "branch", "asf/run-collide", "master")
+    with pytest.raises(WorktreeError, match="already exists"):
+        workspace.worktrees.ensure(repo, "proj", "run-collide", "master")
+
+    # Resume explicitly opts into reusing the existing branch
+    workspace.worktrees.register_run_branch("run-collide", "asf/run-collide", allow_existing=True)
+    wt = workspace.worktrees.ensure(repo, "proj", "run-collide", "master")
+    assert (wt / ".git").exists()

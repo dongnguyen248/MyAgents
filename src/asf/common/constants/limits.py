@@ -68,6 +68,11 @@ MAX_TASKS_PER_RUN: Final[int] = 100
 # Max milestones allowed per PLAN artifact (count, output)
 MAX_MILESTONES_PER_PLAN: Final[int] = 20
 
+# Default and bounds for CI gate polling timeout (seconds, integration)
+DEFAULT_CI_TIMEOUT_SECONDS: Final[int] = 900
+MIN_CI_TIMEOUT_SECONDS: Final[int] = 30
+MAX_CI_TIMEOUT_SECONDS: Final[int] = 7200
+
 
 def agent_input_limit(hard_cap: int, model: str | None, parameters: Mapping[str, Any]) -> int:
     """Effective char input limit: min(hard_cap, model token budget)."""

@@ -19,7 +19,7 @@ import { Card } from '../common/Layout';
  */
 export function RunLiveActivity({ workflow }: { workflow: Workflow }) {
   const activity = workflow.currentActivity;
-  const terminal = ['COMPLETED', 'FAILED', 'CANCELLED'].includes(workflow.status);
+  const terminal = ['COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED'].includes(workflow.status);
   const now = useNow(Boolean(activity) && !terminal);
   if (!activity || terminal) {
     return null;

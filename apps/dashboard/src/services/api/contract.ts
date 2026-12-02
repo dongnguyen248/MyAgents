@@ -4,7 +4,7 @@ import type { ModelSettings } from '../../types/agentSetup';
 import type { Approval, ApprovalDecisionInput } from '../../types/approval';
 import type { MapEvent, MapSnapshot } from '../../types/map';
 import type { MetricsOverview } from '../../types/metrics';
-import type { Project, ProjectProfileInput } from '../../types/project';
+import type { Project, ProjectBranches, ProjectProfileInput } from '../../types/project';
 import type { QueueSnapshot } from '../../types/queue';
 import type { LlmModelRequest, LlmProfile, LlmProfileInput, LlmTestResult } from '../../types/llm';
 import type { Skill } from '../../types/skill';
@@ -57,6 +57,7 @@ export interface FactoryApi {
   startRun(input: StartRunInput): Promise<Workflow>;
   /** Register many runs at once; beyond capacity they wait in the queue. */
   startRunsBulk(inputs: StartRunInput[]): Promise<{ runs: Workflow[]; queue: QueueSnapshot }>;
+  listProjectBranches(projectId: string): Promise<ProjectBranches>;
   /** The admission queue: runs driving now and runs waiting for a slot. */
   getQueue(): Promise<QueueSnapshot>;
 

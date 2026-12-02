@@ -27,11 +27,15 @@ function runBody(input: StartRunInput) {
   return {
     taskId: input.taskId,
     projectId: input.projectId,
-    inputs: { spec: { requirement: input.requirement } },
+    inputs: {
+      spec: { requirement: input.requirement },
+      ...(input.targetBranch ? { implement: { ref: input.targetBranch } } : {}),
+    },
     context: {
       ...(input.title ? { title: input.title } : {}),
       ...(input.priority ? { priority: input.priority } : {}),
       ...(input.workflowType ? { workflowType: input.workflowType } : {}),
+      ...(input.targetBranch ? { targetBranch: input.targetBranch } : {}),
       ...(input.skipApprovals?.length ? { skipApprovals: input.skipApprovals } : {}),
     },
   };
@@ -104,6 +108,8 @@ export function createHttpApi(baseUrl: string): FactoryApi {
       send<{ runs: Workflow[]; queue: QueueSnapshot }>('/runs/bulk', 'POST', {
         runs: inputs.map(runBody),
       }),
+    listProjectBranches: (projectId) =>
+      get(`/projects/${encodeURIComponent(projectId)}/branches`),
     getQueue: () => get<QueueSnapshot>('/queue'),
 
     listWorkflows: () => get('/workflows'),

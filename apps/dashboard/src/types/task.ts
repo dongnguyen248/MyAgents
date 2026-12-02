@@ -6,7 +6,7 @@ export type TaskStatus =
   | 'PLAN_DRAFT' | 'PLAN_REVIEW' | 'PLAN_REJECTED' | 'PLAN_APPROVED'
   | 'TASK_DRAFT' | 'TASK_REVIEW' | 'TASK_REJECTED' | 'TASK_APPROVED'
   | 'IMPLEMENTING' | 'CODE_REVIEW' | 'TESTING' | 'CI' | 'READY_TO_MERGE'
-  | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'BLOCKED';
 
 export type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 export type WorkflowType = 'feature-development' | 'bug-fix' | 'refactoring';
@@ -45,6 +45,8 @@ export interface StartRunInput {
   requirement: string;
   priority?: TaskPriority;
   workflowType?: WorkflowType;
+  /** Selected base & merge target branch for Git-backed projects. */
+  targetBranch?: string;
   /** Approval steps to skip for this task: 'spec' | 'plan' | 'task'. */
   skipApprovals?: string[];
 }

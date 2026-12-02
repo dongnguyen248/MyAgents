@@ -77,3 +77,65 @@ def test_dashboard_api_full_chain():
         "/activity",
         params={"taskId": "task-1"},
     ).json()
+
+
+def test_project_branches_and_target_branch_validation(tmp_path):
+    import subprocess
+    from pathlib import Path
+
+    repo = Path(tmp_path) / "repo"
+    repo.mkdir()
+    for args in (
+        ("init", "-b", "master"),
+        ("config", "user.name", "Test"),
+        ("config", "user.email", "test@local"),
+    ):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)  # noqa: S603, S607
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    for args in (("add", "."), ("commit", "-m", "init"), ("branch", "feature-x")):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)  # noqa: S603, S607
+
+    service, _metrics = build_service()
+    service.create_project(
+        {
+            "id": "git-proj",
+            "name": "Git Proj",
+            "repository": {"provider": "github", "path": str(repo)},
+            "technology": {"backend": ["python"], "frontend": []},
+            "workflow": "software-development",
+        }
+    )
+    client = TestClient(create_app(service))
+
+    resp = client.get("/projects/git-proj/branches")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "projectId": "git-proj",
+        "isGitRepo": True,
+        "branches": ["feature-x", "master"],
+        "currentBranch": "master",
+    }
+    assert client.get("/projects/missing-proj/branches").status_code == 404
+
+    bad = client.post(
+        "/runs",
+        json={
+            "taskId": "t-bad",
+            "projectId": "git-proj",
+            "inputs": {"spec": {"requirement": "Test"}},
+            "context": {"targetBranch": "main"},
+        },
+    )
+    assert bad.status_code == 422
+
+    ok = client.post(
+        "/runs",
+        json={
+            "taskId": "t-ok",
+            "projectId": "git-proj",
+            "inputs": {"spec": {"requirement": "Test"}},
+            "context": {"targetBranch": "feature-x"},
+        },
+    )
+    assert ok.status_code == 201
+    service.wait_for_drives()

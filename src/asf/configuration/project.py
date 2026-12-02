@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
+from asf.common.constants.limits import (
+    DEFAULT_CI_TIMEOUT_SECONDS,
+    MAX_CI_TIMEOUT_SECONDS,
+    MIN_CI_TIMEOUT_SECONDS,
+)
 from asf.configuration.platform import ConfigModel
+
+_ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 #: How a project's local folder (``repository.path``) is used by runs:
 #: ``direct`` — agents edit the folder itself, protected by the undo
@@ -61,6 +69,48 @@ def keep_changes_on_failure_of(repository: Mapping[str, Any]) -> bool:
     return raw
 
 
+def required_ci_checks_of(repository: Mapping[str, Any]) -> tuple[str, ...]:
+    """Validated ``repository.requiredCiChecks`` (empty means all checks must pass)."""
+    raw = repository.get("requiredCiChecks")
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or any(not isinstance(x, str) or not x.strip() for x in raw):
+        raise ValueError("repository.requiredCiChecks must be a list of nonblank strings")
+    cleaned = [x.strip() for x in raw]
+    if len(set(cleaned)) != len(cleaned):
+        raise ValueError("repository.requiredCiChecks must not contain duplicates")
+    return tuple(cleaned)
+
+
+def ci_timeout_seconds_of(repository: Mapping[str, Any]) -> int:
+    """Validated ``repository.ciTimeoutSeconds`` (default 900s, bounds 30..7200)."""
+    raw = repository.get("ciTimeoutSeconds", DEFAULT_CI_TIMEOUT_SECONDS)
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, int)
+        or not (MIN_CI_TIMEOUT_SECONDS <= raw <= MAX_CI_TIMEOUT_SECONDS)
+    ):
+        raise ValueError(
+            f"repository.ciTimeoutSeconds must be {MIN_CI_TIMEOUT_SECONDS}.."
+            f"{MAX_CI_TIMEOUT_SECONDS}; got {raw!r}"
+        )
+    return raw
+
+
+def teams_webhook_env_of(configuration: Mapping[str, Any]) -> str | None:
+    """Validated ``configuration.teamsWebhookEnv``; rejects raw webhook URLs in YAML."""
+    if "teamsWebhookUrl" in configuration:
+        raise ValueError(
+            "Store Teams webhook URLs in an environment variable via configuration.teamsWebhookEnv"
+        )
+    raw = configuration.get("teamsWebhookEnv")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or _ENV_NAME_RE.fullmatch(raw) is None:
+        raise ValueError("configuration.teamsWebhookEnv must be a valid environment variable name")
+    return raw
+
+
 class ProjectProfile(ConfigModel):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
@@ -86,6 +136,13 @@ class ProjectProfile(ConfigModel):
             if not rule.lower().endswith(".md"):
                 raise ValueError(f"Rule id must name a Markdown file: {rule!r}")
         return rules
+
+    @model_validator(mode="after")
+    def validate_integration_settings(self) -> ProjectProfile:
+        required_ci_checks_of(self.repository)
+        ci_timeout_seconds_of(self.repository)
+        teams_webhook_env_of(self.configuration)
+        return self
 
     def to_contract(self) -> dict[str, Any]:
         return self.model_dump(by_alias=True, mode="json")

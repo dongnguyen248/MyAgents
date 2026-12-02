@@ -6,7 +6,7 @@ import { titleCase } from '../../utils/format';
 export const ALL_STATUSES: TaskStatus[] = [
   'NEW', 'SPEC_DRAFT', 'SPEC_REVIEW', 'SPEC_REJECTED', 'SPEC_APPROVED', 'PLAN_DRAFT', 'PLAN_REVIEW', 'PLAN_REJECTED', 'PLAN_APPROVED',
   'TASK_DRAFT', 'TASK_REVIEW', 'TASK_REJECTED', 'TASK_APPROVED', 'IMPLEMENTING', 'CODE_REVIEW', 'TESTING', 'CI', 'READY_TO_MERGE',
-  'COMPLETED', 'FAILED', 'CANCELLED',
+  'COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED',
 ];
 const WORKFLOWS: WorkflowType[] = ['feature-development', 'bug-fix', 'refactoring'];
 const PRIORITIES: TaskPriority[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];

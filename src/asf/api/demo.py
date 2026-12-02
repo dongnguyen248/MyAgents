@@ -89,6 +89,7 @@ from asf.models.limited import ConcurrencyLimitedGateway
 from asf.orchestrator import AgentRegistry, Orchestrator
 from asf.orchestrator.budget import RunBudget
 from asf.orchestrator.code_loop import CodeLoopPolicy
+from asf.orchestrator.integration_wiring import wire_production_integration
 from asf.orchestrator.ports import ExecutionStore
 from asf.storage.mariadb import MariaDbConfig, MariaDbExecutionStore
 from asf.storage.memory import InMemoryStore
@@ -102,6 +103,7 @@ from asf.tools.local import (
     SandboxSettings,
 )
 from asf.tools.ports import RepositoryPort, SandboxPort
+from asf.tools.provenance import resolve_workspace_provenance, stamp_code_provenance_meta
 from asf.tools.worktree import GitWorktreeWorkspace
 from asf.workflow.loader import load_workflow
 
@@ -401,6 +403,7 @@ class DemoFactoryService(FactoryService):
         }
         for step, values in dict(inputs or {}).items():
             merged_inputs[step] = {**merged_inputs.get(step, {}), **dict(values)}
+        _sync_code_step_refs(merged_inputs, inputs, context)
         merged_context = self._build_initial_context(project_id, context)
         return super().start_run(
             task_id,
@@ -408,6 +411,23 @@ class DemoFactoryService(FactoryService):
             inputs=merged_inputs,
             context=_with_review_rounds(merged_context, self._max_review_rounds),
         )
+
+
+def _sync_code_step_refs(
+    merged_inputs: dict[str, Any],
+    inputs: Any,
+    context: Any,
+) -> None:
+    ctx_target = context.get("targetBranch") if isinstance(context, Mapping) else None
+    raw_impl = inputs.get("implement") if isinstance(inputs, Mapping) else None
+    impl_ref = raw_impl.get("ref") if isinstance(raw_impl, Mapping) else None
+    selected_ref = ctx_target or impl_ref
+    if not isinstance(selected_ref, str) or not selected_ref.strip():
+        return
+    clean_ref = selected_ref.strip()
+    for code_step in ("implement", "review", "test"):
+        if code_step in merged_inputs:
+            merged_inputs[code_step]["ref"] = clean_ref
 
 
 def _project_writer(
@@ -487,7 +507,21 @@ class _WorkspaceBindingAgent:
     def validate(self, request: AgentRequest) -> ValidationResult:
         return self._inner.validate(request)
 
+    def _register_run_branch(self, request: AgentRequest) -> None:
+        run_id = request.metadata.get("runId")
+        branch_name = request.metadata.get("branchName")
+        worktrees = self._workspace.worktrees
+        if (
+            worktrees is not None
+            and isinstance(run_id, str)
+            and run_id
+            and isinstance(branch_name, str)
+            and branch_name
+        ):
+            worktrees.register_run_branch(run_id, branch_name, allow_existing=True)
+
     def execute(self, request: AgentRequest) -> AgentResult:
+        self._register_run_branch(request)
         run_id = request.metadata.get("runId")
         token = self._workspace.bind(
             request.project_id,
@@ -496,7 +530,9 @@ class _WorkspaceBindingAgent:
         try:
             if self._workspace.has_local_root(request.project_id):
                 with self._workspace.project_lock(request.project_id):
+                    provenance = resolve_workspace_provenance(self._workspace, request, self._role)
                     result = self._inner.execute(request)
+                    stamp_code_provenance_meta(result, provenance, self._role)
                     self._commit_after_passing_tests(request, result)
                     return result
             return self._inner.execute(request)
@@ -904,6 +940,7 @@ def build_demo(
     service._llm_profiles = LlmProfiles.at(data_dir)
     service._max_review_rounds = _max_review_rounds_of(platform)
     service_ref["service"] = service
+    wire_production_integration(engine, profile_of, hosting_tokens.get, workspace)
 
     # Startup sweep: worktrees whose run ended FAILED/CANCELLED (or
     # whose run the store no longer knows) while the backend was down
@@ -919,7 +956,8 @@ def build_demo(
         if execution is None:
             return None
         stage = execution.state.stage
-        return stage if stage in {"COMPLETED", "FAILED", "CANCELLED"} else "ACTIVE"
+        terminal = {"COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED", "CANCELLED"}
+        return stage if stage in terminal else "ACTIVE"
 
     try:
         workspace.sweep_orphans(_stage_of)

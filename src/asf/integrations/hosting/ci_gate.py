@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -10,8 +11,20 @@ from pathlib import Path
 from typing import Any
 
 from asf.agents._shared.security import redact_text
+from asf.common.constants.errors import (
+    ERR_CI_FAILED,
+    ERR_CI_GATE_MISSING,
+    ERR_CI_TIMEOUT,
+    ERR_INTEGRATION_UNAVAILABLE,
+)
+from asf.common.constants.limits import DEFAULT_CI_TIMEOUT_SECONDS
 from asf.contracts.models import AgentRequest, AgentResult, PlatformError, RunMetrics
-from asf.integrations.hosting.ports import HostingError, HostingProvider, PipelineRef
+from asf.integrations.hosting.ports import (
+    CommitCheck,
+    HostingError,
+    HostingProvider,
+    PipelineRef,
+)
 from asf.integrations.hosting.pre_push_check import (
     validate_changesets_for_push,
     validate_worktree_for_push,
@@ -101,6 +114,13 @@ def _evaluate_missing_pipeline(
             code="PIPELINE_PENDING_CREATION",
             message="CI pipeline has not been created yet; waiting within 120s grace period",
             retryable=True,
+            output=output,
+        )
+        return _fail_result(request, now, now, spec)
+    if request.context.get("targetBranch"):
+        spec = _FailureSpec(
+            code=ERR_CI_GATE_MISSING,
+            message="No CI pipeline or check reported after grace period",
             output=output,
         )
         return _fail_result(request, now, now, spec)
@@ -337,7 +357,8 @@ def _run_provider_cycle(
         if isinstance(sha_or_fail, AgentResult):
             return sha_or_fail
         output["commit"] = sha_or_fail
-        _open_cr(provider, push_args, output)
+        if not request.context.get("targetBranch"):
+            _open_cr(provider, push_args, output)
         return provider.pipeline_status(branch=branch, commit_sha=sha_or_fail), output
     except HostingError as error:
         return _hosting_error_result(request, started, clock(), (error, output))
@@ -359,3 +380,123 @@ def execute_run_pipeline(
         {"id": pipeline.id, "status": pipeline.status, "url": url} if pipeline else None
     )
     return evaluate_pipeline_gate(request, clock(), output, pipeline)
+
+
+@dataclass(frozen=True)
+class CommitGateRequest:
+    branch: str
+    commit_sha: str
+    required_checks: tuple[str, ...] = ()
+    timeout_seconds: int = DEFAULT_CI_TIMEOUT_SECONDS
+    poll_interval_seconds: float = 5.0
+
+
+@dataclass(frozen=True)
+class CommitGateResult:
+    status: str  # "PASS" | "FAILED"
+    commit_sha: str
+    code: str | None = None
+    message: str = ""
+    checks: tuple[CommitCheck, ...] = ()
+
+
+def _fetch_checks(provider: Any, branch: str, commit_sha: str) -> tuple[CommitCheck, ...]:
+    if hasattr(provider, "commit_checks"):
+        return tuple(provider.commit_checks(branch=branch, commit_sha=commit_sha))
+    pipeline = provider.pipeline_status(branch=branch, commit_sha=commit_sha)
+    if pipeline is None:
+        return ()
+    return (CommitCheck(name="pipeline", status=pipeline.status, url=pipeline.url),)
+
+
+def _has_missing_or_pending(
+    relevant: tuple[CommitCheck, ...],
+    by_name: dict[str, CommitCheck],
+    required: tuple[str, ...],
+) -> bool:
+    if not relevant:
+        return True
+    if required and any(name not in by_name for name in required):
+        return True
+    return any(check.status in {"RUNNING", "UNKNOWN"} for check in relevant)
+
+
+def _evaluate_checks_once(
+    checks: tuple[CommitCheck, ...],
+    required: tuple[str, ...],
+    commit_sha: str,
+) -> CommitGateResult | None:
+    by_name = {c.name: c for c in checks}
+    relevant = tuple(by_name[n] for n in required if n in by_name) if required else checks
+    failed = next((c for c in relevant if c.status == "FAIL"), None)
+    if failed is not None:
+        return CommitGateResult(
+            status="FAILED",
+            commit_sha=commit_sha,
+            code=ERR_CI_FAILED,
+            message=f"CI check '{failed.name}' failed for {commit_sha[:12]}",
+            checks=checks,
+        )
+    if _has_missing_or_pending(relevant, by_name, required):
+        return None
+    return CommitGateResult(
+        status="PASS",
+        commit_sha=commit_sha,
+        message=f"All CI checks passed for {commit_sha[:12]}",
+        checks=relevant,
+    )
+
+
+def _deadline_gate_failure(
+    last_checks: tuple[CommitCheck, ...],
+    request: CommitGateRequest,
+) -> CommitGateResult:
+    seen = {c.name for c in last_checks}
+    missing = bool(request.required_checks) and any(n not in seen for n in request.required_checks)
+    if not last_checks or missing:
+        return CommitGateResult(
+            status="FAILED",
+            commit_sha=request.commit_sha,
+            code=ERR_CI_GATE_MISSING,
+            message=f"Required CI check(s) missing for {request.commit_sha[:12]}",
+            checks=last_checks,
+        )
+    return CommitGateResult(
+        status="FAILED",
+        commit_sha=request.commit_sha,
+        code=ERR_CI_TIMEOUT,
+        message=(
+            f"CI checks timed out after {request.timeout_seconds}s for {request.commit_sha[:12]}"
+        ),
+        checks=last_checks,
+    )
+
+
+def evaluate_commit_ci_gate(
+    provider: Any,
+    request: CommitGateRequest,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> CommitGateResult:
+    """Poll CI checks for exact ``commit_sha``; 0/pending/missing checks never pass."""
+    deadline = clock() + max(0.0, float(request.timeout_seconds))
+    last_checks: tuple[CommitCheck, ...] = ()
+    while True:
+        try:
+            last_checks = _fetch_checks(provider, request.branch, request.commit_sha)
+        except HostingError as exc:
+            return CommitGateResult(
+                status="FAILED",
+                commit_sha=request.commit_sha,
+                code=ERR_INTEGRATION_UNAVAILABLE,
+                message=redact_text(str(exc)),
+            )
+        verdict = _evaluate_checks_once(last_checks, request.required_checks, request.commit_sha)
+        if verdict is not None:
+            return verdict
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(request.poll_interval_seconds, remaining))
+    return _deadline_gate_failure(last_checks, request)

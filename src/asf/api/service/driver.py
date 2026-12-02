@@ -55,7 +55,7 @@ def _adoptable(
     but an AI review stage is owned by the review loop, so adoption
     resumes it like any running step.
     """
-    if run.state.stage in ("COMPLETED", "FAILED", "CANCELLED"):
+    if run.state.stage in ("COMPLETED", "FAILED", "CANCELLED", "BLOCKED"):
         return False
     if run.in_flight is not None or run.retry_at is not None:
         return False

@@ -117,6 +117,28 @@ interface SectionsProps {
   decision: DecisionProps;
 }
 
+function BlockedRunsCard({ workflows }: { workflows: Workflow[] }) {
+  const blocked = workflows.filter((w) => w.status === 'BLOCKED');
+  if (blocked.length === 0) {
+    return null;
+  }
+  return (
+    <Card title="Blocked runs">
+      <ul>
+        {blocked.map((w) => (
+          <li key={w.id}>
+            <Link to={`/workflows/${w.id}`}>{w.taskId}</Link>{' '}
+            <span className="muted small">
+              {w.projectId.toUpperCase()} · {w.blockedReason ?? 'BLOCKED'}
+              {w.error?.message ? ` — ${w.error.message}` : ''}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 function ApprovalsSections(props: SectionsProps) {
   const groups = groupApprovals(props.list, props.workflows);
   const selected =
@@ -130,6 +152,7 @@ function ApprovalsSections(props: SectionsProps) {
         onSelect={props.onSelect}
         decision={props.decision}
       />
+      <BlockedRunsCard workflows={props.workflows} />
       <AiReviewedCard groups={groups} />
     </>
   );
@@ -155,8 +178,8 @@ export function ApprovalsPage() {
   return (
     <>
       <PageHeader
-        title="Approvals"
-        subtitle="Human decisions the factory is waiting for, and the AI review history."
+        title="Reviews & Reports"
+        subtitle="Human decisions, blocked runs, AI review history, and final reports."
       />
       <AsyncView {...approvals}>
         {(list) => (
