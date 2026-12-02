@@ -8,10 +8,12 @@ import pytest
 from asf.tools.changeset import ChangeSet
 from asf.tools.local import (
     CommandResult,
+    LocalSandbox,
     SandboxResult,
     SandboxSettings,
     build_sandbox_env,
 )
+from asf.tools.ports import CommandSpec
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,6 +64,7 @@ def test_resolve_sandbox_python_validates_modes_and_paths(tmp_path: Path) -> Non
 
     fake_exe = tmp_path / "python"
     fake_exe.write_text("", encoding="utf-8")
+    fake_exe.chmod(0o755)
     assert resolve_sandbox_python(str(fake_exe), project_id="p1") == str(fake_exe)
 
     with pytest.raises(ValueError, match="sandboxPython"):
@@ -73,6 +76,24 @@ def test_resolve_sandbox_python_validates_modes_and_paths(tmp_path: Path) -> Non
 def test_sandbox_settings_carries_python_executable() -> None:
     settings = SandboxSettings(python_executable="/opt/venv/bin/python")
     assert settings.python_executable == "/opt/venv/bin/python"
+
+
+def test_sandbox_captures_interpreter_and_modules_beyond_output_limit(tmp_path: Path) -> None:
+    sandbox = LocalSandbox(
+        tmp_path,
+        settings=SandboxSettings(python_executable=sys.executable, python_source="backend"),
+    )
+    script = (
+        "import sys; print('x' * 5000); "
+        "print(\"ModuleNotFoundError: No module named 'fastapi'\"); "
+        "print(\"ModuleNotFoundError: No module named 'httpx'\"); sys.exit(2)"
+    )
+    result = sandbox._run_commands([CommandSpec(("python", "-c", script), output_limit_bytes=128)])
+    command = result.commands[0]
+    assert command.interpreter == sys.executable
+    assert command.interpreter_source == "backend"
+    assert command.stdout_truncated
+    assert command.missing_modules == ("fastapi", "httpx")
 
 
 def test_preflight_sandbox_python_reports_missing_module_and_interpreter() -> None:
