@@ -13,6 +13,8 @@ import re
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.model_ids import (
     checked_model_id,
     model_id_problem,

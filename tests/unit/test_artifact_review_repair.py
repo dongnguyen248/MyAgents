@@ -9,6 +9,10 @@ from typing import Any
 from asf.agents.artifact_review import ArtifactReviewAgent, ArtifactReviewSettings
 from asf.agents.artifact_review.prompts import ArtifactReviewPrompts
 from asf.agents.base import AgentRequest, AgentRuntime
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.model_settings import ModelSettings, SettingsRoutingGateway
 from asf.contracts.models import Artifact, ModelMessage, ModelRequest, ModelResponse, ModelUsage
 from asf.models.errors import ModelGatewayError

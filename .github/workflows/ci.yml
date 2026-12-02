@@ -42,7 +42,9 @@ jobs:
         # though developer venvs (which have all extras) pass.
         # -c requirements.lock pins every resolved version (dev tools
         # included) to the same set the docs install locally.
-        run: pip install -e ".[dev,api,mariadb]" -c requirements.lock
+        run: |
+          pip install -e ".[dev,api,mariadb]" -c requirements.lock
+          python -c "import fastapi, httpx, pymysql"
       # Steps after Install carry `if: !cancelled()` so every check
       # runs and reports even when an earlier one fails; a failing
       # step still fails the job (no continue-on-error anywhere).

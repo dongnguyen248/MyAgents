@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service import escalation_ops
 from asf.api.service.escalation_ops import EscalationResume
 from asf.api.service.now_activity import enrich_activity

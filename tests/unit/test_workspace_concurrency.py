@@ -23,7 +23,10 @@ import pytest
 
 from asf.agents.base import AgentRuntime
 from asf.agents.spec.factory import build_spec_agent
-from asf.api.demo import _WorkspaceBindingAgent
+from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service import FactoryService
 from asf.approval.models import ApprovalPolicy
 from asf.approval.service import ApprovalService

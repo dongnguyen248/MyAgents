@@ -20,6 +20,8 @@ from uuid import uuid4
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.demo import build_demo
 from asf.orchestrator.execution import WorkflowExecution
 from asf.state_machine.machine import RunState

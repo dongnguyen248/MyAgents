@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service import FactoryService
 from asf.integrations.hosting.actions import build_hosting_actions
 from asf.integrations.hosting.ports import HostingError

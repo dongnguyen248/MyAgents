@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service import FactoryService
 from asf.tools.changeset import ChangeSet, FileChange
 from asf.tools.fake import ScriptedSandbox

@@ -20,6 +20,10 @@ from asf.agents.artifact_review import ArtifactReviewAgent, ArtifactReviewSettin
 from asf.agents.base import AgentRuntime
 from asf.agents.loading import load_artifact_review_prompts
 from asf.agents.spec.factory import build_spec_agent
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service import FactoryService
 from asf.api.service.escalation_ops import approve_escalated_run
 from asf.api.service.reviews_view import run_reviews

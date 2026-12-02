@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.demo import build_demo
 from asf.api.service.now_activity import enrich_activity
 from asf.contracts.models import ActivityEvent

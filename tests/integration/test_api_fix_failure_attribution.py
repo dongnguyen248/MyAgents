@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service import FactoryService
 from tests.integration.test_orchestrator_rework import change, drive, harness, review
 

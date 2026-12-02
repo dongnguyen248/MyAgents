@@ -15,6 +15,10 @@ import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service.queue import LANE_NEW, LANE_RESUME, Admission, QueueMixin, RunQueue
 from tests.unit.test_api_service import build_service
 

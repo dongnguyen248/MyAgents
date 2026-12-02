@@ -80,10 +80,7 @@ from asf.configuration.secrets import SecretRef
 from asf.configuration.yamlio import scan_secrets
 from asf.contracts.models import (
     ActivityEvent,
-    AgentMetadata,
-    AgentRequest,
     AgentResult,
-    ValidationResult,
 )
 from asf.models.limited import ConcurrencyLimitedGateway
 from asf.orchestrator import AgentRegistry, Orchestrator
@@ -103,7 +100,7 @@ from asf.tools.local import (
     SandboxSettings,
 )
 from asf.tools.ports import RepositoryPort, SandboxPort
-from asf.tools.provenance import resolve_workspace_provenance, stamp_code_provenance_meta
+from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
 from asf.tools.worktree import GitWorktreeWorkspace
 from asf.workflow.loader import load_workflow
 
@@ -468,119 +465,6 @@ def _project_remover(projects_dir: Path) -> Callable[[str], None]:
         (projects_dir / f"{project_id}.yaml").unlink(missing_ok=True)
 
     return remove
-
-
-class _WorkspaceBindingAgent:
-    """Agent wrapper that binds the local workspace to the run's project.
-
-    The repository/sandbox ports carry no project id, so before the code
-    agents (implement, test, fix) execute, the workspace is bound to the
-    request's project AND run; the routed ports then resolve that
-    project's ``repository.path`` folder — or, for a git project, the
-    run's own worktree — for the duration of the step. The binding is a
-    ContextVar scoped to this execution (set here, reset in a finally),
-    so runs of different projects driven in parallel stay isolated.
-    For a project WITH a local folder, the whole execution also holds
-    that project's lock: two runs of the same project never apply
-    change sets or run commands against one working tree at once.
-
-    The test wrapper additionally records the run's green state (a
-    worktree commit, or a journal baseline advance in direct mode) when the
-    step's TEST_REPORT verdict is PASS, so the next item and the fix
-    loop build on the last green state (see asf.tools.worktree).
-    """
-
-    def __init__(
-        self,
-        inner: Any,
-        workspace: LocalWorkspace,
-        *,
-        role: str = "code",
-    ) -> None:
-        self._inner = inner
-        self._workspace = workspace
-        self._role = role
-
-    def get_metadata(self) -> AgentMetadata:
-        return self._inner.get_metadata()
-
-    def validate(self, request: AgentRequest) -> ValidationResult:
-        return self._inner.validate(request)
-
-    def _register_run_branch(self, request: AgentRequest) -> None:
-        run_id = request.metadata.get("runId")
-        branch_name = request.metadata.get("branchName")
-        worktrees = self._workspace.worktrees
-        if (
-            worktrees is not None
-            and isinstance(run_id, str)
-            and run_id
-            and isinstance(branch_name, str)
-            and branch_name
-        ):
-            worktrees.register_run_branch(run_id, branch_name, allow_existing=True)
-
-    def execute(self, request: AgentRequest) -> AgentResult:
-        self._register_run_branch(request)
-        run_id = request.metadata.get("runId")
-        token = self._workspace.bind(
-            request.project_id,
-            run_id if isinstance(run_id, str) and run_id else None,
-        )
-        try:
-            if self._workspace.has_local_root(request.project_id):
-                with self._workspace.project_lock(request.project_id):
-                    provenance = resolve_workspace_provenance(self._workspace, request, self._role)
-                    result = self._inner.execute(request)
-                    stamp_code_provenance_meta(result, provenance, self._role)
-                    self._commit_after_passing_tests(request, result)
-                    return result
-            return self._inner.execute(request)
-        finally:
-            self._workspace.reset_binding(token)
-
-    def _commit_after_passing_tests(
-        self,
-        request: AgentRequest,
-        result: AgentResult,
-    ) -> None:
-        if self._role != "test":
-            return
-        report = next(
-            (a for a in result.artifacts if a.type == "TEST_REPORT"),
-            None,
-        )
-        verdict = None
-        if report is not None and isinstance(report.content, dict):
-            structured = report.content.get("report")
-            if isinstance(structured, dict):
-                verdict = structured.get("verdict")
-        if verdict != "PASS":
-            return
-        code = next(
-            (a for a in request.artifacts if a.type == "CODE"),
-            None,
-        )
-        item = None
-        if code is not None:
-            item = code.metadata.get("taskItemId")
-        item = item or request.input.get("taskItemId") or "?"
-        message = (
-            f"asf: task item {item} — code "
-            f"{code.id if code is not None else '?'} "
-            f"v{code.version if code is not None else '?'} (tests passed)"
-        )
-        try:
-            self._workspace.record_green_state(message)
-        except Exception:
-            # The tests passed; losing the green-state record must not
-            # fail the step — but it must be loud: the fix loop's
-            # baseline guarantee degrades without it.
-            logger.exception(
-                "Could not record the green state of project %s after "
-                "passing tests; the passing state is uncommitted",
-                request.project_id,
-            )
 
 
 def _profile_root(profile: ProjectProfile) -> str | None:

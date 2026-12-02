@@ -3,6 +3,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 
+import pytest
+
+pytest.importorskip("httpx", reason="requires the api extra: pip install -e .[api]")
+
 import httpx
 import pytest
 import yaml

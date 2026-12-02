@@ -6,6 +6,10 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.configured_gateway import build_configured_gateway
 from asf.contracts.models import ModelMessage, ModelRequest
 from asf.integrations.conversational_prompt import (

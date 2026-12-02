@@ -5,6 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service.approval_context import approval_settings_view
 from asf.api.service.review_state import (
     approval_view_fields,

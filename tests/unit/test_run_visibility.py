@@ -12,6 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from asf.agents.base import AgentRuntime
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.demo import build_demo
 from asf.api.service import FactoryService
 from asf.contracts.models import ActivityEvent, Artifact, PlatformError

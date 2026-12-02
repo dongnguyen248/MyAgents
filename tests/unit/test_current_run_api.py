@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.demo import build_demo
 from asf.contracts.models import PlatformError
 from asf.state_machine.machine import RunState

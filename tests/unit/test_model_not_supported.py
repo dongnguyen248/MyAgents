@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.model_settings import ModelSettings, SettingsRoutingGateway, agent_key
 from asf.contracts.models import ModelMessage, ModelRequest, ModelResponse, ModelUsage
 from asf.integrations.openai_compatible import OpenAICompatibleGateway

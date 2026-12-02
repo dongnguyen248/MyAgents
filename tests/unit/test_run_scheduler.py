@@ -20,6 +20,9 @@ from pydantic import ValidationError
 from asf.agents.base import AgentRuntime
 from asf.agents.plan.factory import build_plan_agent
 from asf.agents.spec.factory import build_spec_agent
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.scheduler import RunScheduler
 from asf.api.service import FactoryService
 from asf.approval.models import ApprovalPolicy

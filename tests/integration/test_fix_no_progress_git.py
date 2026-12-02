@@ -19,7 +19,7 @@ from asf.agents.spec import build_spec_agent
 from asf.agents.task import build_task_agent
 from asf.agents.test import build_test_agent
 from asf.agents.test.agent import CommandResult, SandboxResult
-from asf.api.demo import _WorkspaceBindingAgent
+from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
 from asf.approval.models import ApprovalPolicy
 from asf.models.fake import ScriptedModelGateway
 from asf.orchestrator import AgentRegistry, CodeLoopPolicy, Orchestrator

@@ -19,7 +19,10 @@ from typing import Any
 import pytest
 
 from asf.agents.base import AgentRuntime
-from asf.api.demo import _WorkspaceBindingAgent
+from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service import FactoryService
 from asf.contracts.models import AgentRequest, AgentResult, Artifact, RunMetrics
 from asf.models.fake import ScriptedModelGateway

@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.decomposer import RequirementDecomposer
 from asf.models.fake import ScriptedModelGateway
 

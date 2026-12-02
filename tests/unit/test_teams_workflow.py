@@ -8,6 +8,10 @@ import urllib.request
 from datetime import timedelta
 from urllib.error import URLError
 
+import pytest
+
+pytest.importorskip("httpx", reason="requires the api extra: pip install -e .[api]")
+
 import httpx
 import pytest
 

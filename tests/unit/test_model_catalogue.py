@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.model_catalogue import (
     ModelCatalogueError,
     list_models,

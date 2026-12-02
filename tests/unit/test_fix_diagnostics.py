@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service.review_state import escalation_waiting
 from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import (

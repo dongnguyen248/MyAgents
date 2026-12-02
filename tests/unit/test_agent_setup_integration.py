@@ -1,5 +1,9 @@
 from pathlib import Path
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from fastapi.testclient import TestClient
 
 from asf.agents._shared.skills import skills_for_agent

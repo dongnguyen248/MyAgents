@@ -6,6 +6,10 @@ import unittest
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 

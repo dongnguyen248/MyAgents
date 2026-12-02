@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.demo import build_demo
 from asf.api.service import FactoryService, status_fallback
 from asf.api.service.driver import _adoptable

@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service.review_state import escalation_waiting
 from asf.contracts.models import AgentResult, Artifact, RunMetrics
 from asf.orchestrator import CodeLoopPolicy, Orchestrator

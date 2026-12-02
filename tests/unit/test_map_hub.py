@@ -4,6 +4,10 @@ import time
 import unittest
 from datetime import UTC, datetime
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service.map_hub import MAX_EVENTS_PER_RUN, MAX_RUNS, MapHub
 from asf.contracts.map_events import MapEvent
 

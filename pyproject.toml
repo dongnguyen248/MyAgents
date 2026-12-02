@@ -144,3 +144,8 @@ extra_checks = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-rs --strict-markers"
+markers = [
+    "requires_api: requires the 'api' extra (fastapi, httpx)",
+    "requires_mariadb: requires the 'mariadb' extra (pymysql)",
+]

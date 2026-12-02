@@ -6,6 +6,10 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.retention_loop import RETENTION_SWEEP_INTERVAL_SECONDS, run_retention_sweep_once
 from asf.configuration.project import DEFAULT_BRANCH_RETENTION_DAYS, branch_retention_days_of
 from asf.orchestrator.execution import WorkflowExecution

@@ -16,6 +16,9 @@ from asf.agents.base import AgentRuntime
 from asf.agents.plan.factory import build_plan_agent
 from asf.agents.spec.agent import MAX_REQUIREMENT_CHARS
 from asf.agents.spec.factory import build_spec_agent
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.hosting_tokens import HostingTokens
 from asf.api.service import (
     COMPLEX_REQUIREMENT_CHARS,
