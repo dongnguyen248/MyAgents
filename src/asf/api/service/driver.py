@@ -35,6 +35,28 @@ from asf.workflow.definition import WorkflowStepDef
 drive_logger = logging.getLogger("asf.api.drive")
 
 
+def _record_preflight_escalation(engine: Orchestrator, run_id: str, res: Any) -> None:
+    from asf.agents._shared.security import redact_text
+    from asf.state_machine.machine import InvalidTransition, apply
+    from asf.state_machine.triggers import Trigger
+
+    with engine._edit(run_id) as edited:
+        with suppress(InvalidTransition):
+            edited.state = apply(engine._graph, edited.state, Trigger.ESCALATE)
+        engine._event(
+            edited,
+            "WORKFLOW_ESCALATED",
+            redact_text(res.message),
+            metadata={
+                "reason": res.reason,
+                "missingModules": list(res.missing_modules),
+                "interpreter": res.interpreter,
+                "hostPort": res.host_port,
+                "suggestedActions": list(res.suggested_actions),
+            },
+        )
+
+
 def _drive_stop_reason(status: str) -> str:
     """The DRIVE_STOPPED reason for a status a drive cannot advance."""
     if status == "WAITING_APPROVAL":
@@ -266,6 +288,35 @@ class DriverMixin(QueueMixin):
             )
         self._flush_observations_quietly(run_id)
 
+    def _run_sandbox_provider_preflight(self, run_id: str) -> bool:
+        """Run sandbox/provider preflight before the first model-calling dispatch."""
+        preflight = getattr(self, "_preflight", None)
+        if preflight is None:
+            return True
+        run = self._engine.get(run_id)
+        if run.results or run.in_flight is not None:
+            return True
+        if self._workflow_status(run) not in ("RUNNING", "AI_REVIEWING"):
+            return True
+        from asf.orchestrator.preflight_port import PreflightRequest
+
+        profile = getattr(self, "_project_profiles", {}).get(run.project_id) or {}
+        test_fn = getattr(self, "_default_test_commands", None)
+        test_cmds = test_fn(run.project_id) if callable(test_fn) else ()
+        res = preflight.check(
+            PreflightRequest(
+                run_id=run.id,
+                project_id=run.project_id,
+                project_profile=profile,
+                test_commands=test_cmds,
+            )
+        )
+        if res.ok:
+            return True
+        _record_preflight_escalation(self._engine, run_id, res)
+        self._flush_observations_quietly(run_id)
+        return False
+
     def _drive(self, run_id: str) -> None:
         """Advance a run automatically until it needs a human or stops.
 
@@ -283,6 +334,8 @@ class DriverMixin(QueueMixin):
         DRIVE_STOPPED event (see _note_drive_stop) — a drive never
         just silently stops anymore.
         """
+        if not self._run_sandbox_provider_preflight(run_id):
+            return
         ticks = 0
         stop_reason: str | None = None
         stop_error: str | None = None

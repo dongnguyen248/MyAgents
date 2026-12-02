@@ -25,6 +25,17 @@ from asf.orchestrator.test_ops import (
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
 
+_PREFLIGHT_ENV_REASONS = ("ENV_FAILURE", "PROVIDER_UNREACHABLE")
+
+
+def _latest_escalation_reason(run: WorkflowExecution) -> str:
+    for obs in reversed(run.observations):
+        ev = obs.event
+        if ev is not None and ev.event_type == "WORKFLOW_ESCALATED":
+            return str(ev.metadata.get("reason") or "")
+    return ""
+
+
 __all__ = [
     "EscalationResume",
     "approve_escalated_run",
@@ -116,6 +127,8 @@ def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, A
         )
         if is_env:
             raise ValueError("Fix the environment, then use Retest")
+    if _latest_escalation_reason(run) in _PREFLIGHT_ENV_REASONS:
+        raise ValueError("Fix the environment, then use Retest")
     agent_id = escalated_agent_id(service, run)
     view = service._operator_call(
         "escalation resume",
@@ -170,15 +183,19 @@ def retest_escalated_run(
 ) -> dict[str, Any] | None:
     """Re-run tests for a TEST_ESCALATED or ENV_FAILURE-escalated run without entering Fix."""
     run = service._operator_target(run_id)
-    if run.state.stage == TEST_ESCALATED_STAGE:
+    if run.state.stage == ESCALATED_STAGE:
+        return _retest_code_fix_env(service, run, reason=reason, operator=operator)
+    is_preflight_env = (
+        service._workflow_status(run) == "ESCALATED"
+        and _latest_escalation_reason(run) in _PREFLIGHT_ENV_REASONS
+    )
+    if run.state.stage == TEST_ESCALATED_STAGE or is_preflight_env:
         view: dict[str, Any] | None = service._operator_call(
             "escalation retest",
             lambda: service._engine.resume(run_id, reason=reason, operator=operator),
         )
         service._drive_in_background(run_id)
         return view
-    if run.state.stage == ESCALATED_STAGE:
-        return _retest_code_fix_env(service, run, reason=reason, operator=operator)
     raise ValueError(
         f"Run '{run_id}' is at {run.state.stage}; "
         "only TEST_ESCALATED or ENV_FAILURE runs can retest"

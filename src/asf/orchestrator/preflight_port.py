@@ -1,0 +1,209 @@
+"""PreflightPort strategy, cache, and sandbox/provider preflight implementation."""
+
+from __future__ import annotations
+
+import socket
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import urlparse
+
+from asf.agents._shared.security import redact_text
+from asf.orchestrator.sandbox_preflight import (
+    _missing_modules_from,
+    _uses_pytest,
+)
+from asf.tools.changeset import ChangeSet
+from asf.tools.ports import CommandSpec, SandboxPort
+
+PREFLIGHT_CACHE_TTL_SECONDS = 300.0
+_PIP_INSTALL_HINT = 'Run: pip install -e ".[dev,api,mariadb]" -c requirements.lock'
+_SANDBOX_PYTHON_HINT = "Or set configuration.sandboxPython to the project venv Python."
+_PROVIDER_HINT = "Start the configured model provider or update baseUrl in Model Settings."
+
+
+@dataclass(frozen=True)
+class PreflightRequest:
+    """Inputs needed to validate sandbox environment and model provider reachability."""
+
+    run_id: str
+    project_id: str
+    project_profile: Mapping[str, Any]
+    test_commands: Sequence[Sequence[str]]
+    model_base_url: str | None = None
+
+
+@dataclass(frozen=True)
+class PreflightResult:
+    """Outcome of pre-dispatch sandbox and provider checks."""
+
+    ok: bool
+    reason: str = ""
+    message: str = ""
+    missing_modules: tuple[str, ...] = ()
+    interpreter: str = ""
+    host_port: str = ""
+    suggested_actions: tuple[str, ...] = ()
+
+
+class PreflightPort(Protocol):
+    """Strategy port executed before the first model-calling agent dispatch."""
+
+    def check(self, request: PreflightRequest) -> PreflightResult:
+        """Return PreflightResult(ok=True) when safe to dispatch, else escalation details."""
+        ...
+
+
+class NullPreflight:
+    """No-op preflight strategy for unit/fake-gateway test assemblies."""
+
+    def check(self, request: PreflightRequest) -> PreflightResult:
+        return PreflightResult(ok=True)
+
+
+def _lock_mtime(profile: Mapping[str, Any]) -> float:
+    repo = profile.get("repository")
+    if not isinstance(repo, Mapping):
+        return 0.0
+    raw_path = repo.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return 0.0
+    lock_file = Path(raw_path) / "requirements.lock"
+    try:
+        return lock_file.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _configured_interpreter_key(profile: Mapping[str, Any]) -> str:
+    cfg = profile.get("configuration")
+    if isinstance(cfg, Mapping):
+        raw = cfg.get("sandboxPython")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return "default"
+
+
+def _resolve_base_url(request: PreflightRequest, model_settings: Any) -> str:
+    if request.model_base_url:
+        return request.model_base_url.strip()
+    if model_settings is None or not hasattr(model_settings, "current"):
+        return ""
+    current = model_settings.current()
+    if not isinstance(current, Mapping):
+        return ""
+    provider = str(current.get("provider") or "").strip().lower()
+    if not provider or provider == "scripted":
+        return ""
+    base = str(current.get("baseUrl") or "").strip()
+    if base:
+        return base
+    from asf.api.configured_gateway import DEFAULT_BASE_URLS
+
+    return str(DEFAULT_BASE_URLS.get(provider, ""))
+
+
+def _check_provider(base_url: str, timeout: float = 1.5) -> PreflightResult:
+    parsed = urlparse(base_url)
+    host = parsed.hostname
+    if not host:
+        return PreflightResult(ok=True)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    host_port = f"{host}:{port}"
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return PreflightResult(ok=True)
+    except OSError:
+        msg = f"Model provider unreachable at {host_port}"
+        return PreflightResult(
+            ok=False,
+            reason="PROVIDER_UNREACHABLE",
+            message=redact_text(msg),
+            host_port=host_port,
+            suggested_actions=(_PROVIDER_HINT,),
+        )
+
+
+class SandboxProviderPreflight:
+    """Real preflight checking sandbox Python modules and model provider TCP reachability."""
+
+    def __init__(
+        self,
+        *,
+        sandbox: SandboxPort,
+        workspace: Any = None,
+        model_settings: Any = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._sandbox = sandbox
+        self._workspace = workspace
+        self._model_settings = model_settings
+        self._clock = clock
+        self._ttl_seconds = PREFLIGHT_CACHE_TTL_SECONDS
+        self._cache: dict[tuple[str, str, float, str], tuple[float, PreflightResult]] = {}
+
+    def check(self, request: PreflightRequest) -> PreflightResult:
+        base_url = _resolve_base_url(request, self._model_settings)
+        cache_key = (
+            request.project_id,
+            _configured_interpreter_key(request.project_profile),
+            _lock_mtime(request.project_profile),
+            base_url,
+        )
+        now = self._clock()
+        cached = self._cache.get(cache_key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        result = self._run_checks(request, base_url)
+        if result.ok:
+            self._cache[cache_key] = (now + self._ttl_seconds, result)
+        return result
+
+    def _run_checks(self, request: PreflightRequest, base_url: str) -> PreflightResult:
+        if _uses_pytest(request.test_commands):
+            py_result = self._check_python(request)
+            if not py_result.ok:
+                return py_result
+        if base_url:
+            return _check_provider(base_url)
+        return PreflightResult(ok=True)
+
+    def _run_python_probe(self, project_id: str) -> Any:
+        # ChangeSet requires >= 1 change for agent outputs; preflight runs read-only.
+        empty_changes = ChangeSet.model_construct(changes=[])
+        commands = [
+            CommandSpec(argv=("python", "-c", "import sys; print(sys.executable)")),
+            CommandSpec(argv=("python", "-m", "pytest", "--collect-only", "-q")),
+        ]
+        token = (
+            self._workspace.bind(project_id, None)
+            if self._workspace is not None and hasattr(self._workspace, "bind")
+            else None
+        )
+        try:
+            return self._sandbox.run(commands, empty_changes, "HEAD", fail_fast=False)
+        finally:
+            if token is not None:
+                self._workspace.reset_binding(token)
+
+    def _check_python(self, request: PreflightRequest) -> PreflightResult:
+        res = self._run_python_probe(request.project_id)
+        interpreter = res.commands[0].stdout.strip() if res.commands else "unknown"
+        collect = res.commands[1] if len(res.commands) > 1 else None
+        if collect is None or collect.exit_code == 0:
+            return PreflightResult(ok=True, interpreter=interpreter)
+        missing = tuple(_missing_modules_from(f"{collect.stdout}\n{collect.stderr}"))
+        if not missing:
+            return PreflightResult(ok=True, interpreter=interpreter)
+        mods = ", ".join(missing)
+        msg = f"Missing Python modules in sandbox interpreter ({interpreter}): {mods}."
+        return PreflightResult(
+            ok=False,
+            reason="ENV_FAILURE",
+            message=redact_text(msg),
+            missing_modules=missing,
+            interpreter=interpreter,
+            suggested_actions=(_PIP_INSTALL_HINT, _SANDBOX_PYTHON_HINT),
+        )

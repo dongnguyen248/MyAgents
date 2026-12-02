@@ -865,7 +865,14 @@ def build_demo(
     service._agent_rule_settings = AgentRuleSettings(data_dir / "agent-rules.json")
     # Named LLM endpoints from the LLM page, beside the model settings.
     service._llm_profiles = LlmProfiles.at(data_dir)
+    from asf.orchestrator.preflight_port import SandboxProviderPreflight
+
     service._max_review_rounds = _max_review_rounds_of(platform)
+    service._preflight = SandboxProviderPreflight(
+        sandbox=sandbox,
+        workspace=workspace,
+        model_settings=model_settings,
+    )
     service_ref["service"] = service
     wire_production_integration(engine, profile_of, hosting_tokens.get, workspace)
 

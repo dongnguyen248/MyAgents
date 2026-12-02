@@ -117,6 +117,9 @@ def build_graph(definition: WorkflowDefinition) -> StageGraph:
                 )
             )
 
+            # S_DRAFT --ESCALATE--> S_ESCALATED (preflight/operator escalation)
+            edges.append(Edge(source=draft, trigger=Trigger.ESCALATE, target=escalated))
+
             # S_ESCALATED --RESUME--> S_DRAFT
             edges.append(Edge(source=escalated, trigger=Trigger.RESUME, target=draft))
 

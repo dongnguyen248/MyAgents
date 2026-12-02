@@ -347,6 +347,9 @@ class FactoryService(QueriesMixin, CommandsMixin, DriverMixin, DiscoveryWatchMix
         # The assembly injects a clock; the engine's own clock is the fallback
         # so this service still never reads the system clock directly.
         self._clock = clock or getattr(engine, "_clock", None)
+        from asf.orchestrator.preflight_port import NullPreflight, PreflightPort
+
+        self._preflight: PreflightPort = NullPreflight()
         # Retry scheduler: wakes runs when their retry_at comes due so
         # a scheduled retry resumes on its own (see api/scheduler.py).
         # Its clock resolves lazily so stub engines in tests (which
