@@ -1,0 +1,47 @@
+# Recommended project profile for a Python + React/TypeScript monorepo (e.g. myagent).
+# Copy to projects/<id>.yaml and adjust repository.path and sandboxPython for your machine.
+id: myagent-example
+name: MyAgent Example
+description: AI Software Factory - multi-agent dev platform
+repository:
+  provider: github
+  path: /path/to/MyAgents
+  workspaceMode: auto
+  keepChangesOnFailure: false
+technology:
+  backend:
+    - python
+    - fastapi
+  frontend:
+    - react
+    - typescript
+enabledAgents: []
+enabledSkills:
+  - python
+  - react
+  - git
+  - testing
+  - security
+enabledRules:
+  - code-structure-rules.md
+workflow: software-development
+configuration:
+  approval:
+    mode: ai
+    onExhausted: accept_with_warnings
+    blockOn:
+      - BLOCKER
+      - MAJOR
+  testCommands:
+    - - python
+      - -m
+      - pytest
+      - -q
+  sandboxPython: .venv/Scripts/python.exe
+  stackRoots:
+    python:
+      - src/
+      - tests/
+    typescript:
+      - apps/dashboard/
+status: ACTIVE

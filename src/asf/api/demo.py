@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -271,6 +272,7 @@ class DemoFactoryService(FactoryService):
         self._agent_skill_settings = AgentSkillSettings()
         self._agent_rule_settings = AgentRuleSettings()
         self._llm_profiles = LlmProfiles()
+        self._reload_test_configuration: Callable[[str], list[list[str]]] | None = None
         self._projects_dir = projects_dir
         # The skills catalogue lives at the repository root beside
         # projects/ and templates/; tests may point it elsewhere.
@@ -326,8 +328,11 @@ class DemoFactoryService(FactoryService):
         "ts": (("npm", "test"),),
         "react": (("npm", "test"),),
         "node": (("npm", "test"),),
+        "vitest": (("npx", "vitest", "run"),),
+        "jest": (("npx", "jest"),),
         "java": (("mvn", "test"),),
         "maven": (("mvn", "test"),),
+        "gradle": (("gradle", "test"),),
         "spring": (("mvn", "test"),),
         "csharp": (("dotnet", "test"),),
         "c#": (("dotnet", "test"),),
@@ -583,6 +588,14 @@ def _parse_sandbox_limits(raw_limits: Any, project_id: str) -> SandboxResourceLi
     )
 
 
+def _python_source(raw: object) -> str:
+    if raw == "backend":
+        return "backend"
+    if raw is None or raw == "inherit":
+        return "PATH"
+    return "sandboxPython"
+
+
 def _profile_sandbox_settings(profile: ProjectProfile) -> SandboxSettings | None:
     """Extracts a local project's sandbox settings from its profile."""
     configuration = profile.configuration
@@ -597,7 +610,32 @@ def _profile_sandbox_settings(profile: ProjectProfile) -> SandboxSettings | None
         env_extra=_parse_sandbox_env(raw_env, profile.id),
         resource_limits=_parse_sandbox_limits(raw_limits, profile.id),
         python_executable=resolve_sandbox_python(raw_python, project_id=profile.id),
+        python_source=_python_source(raw_python),
     )
+
+
+def _reload_project_test_configuration(
+    service: DemoFactoryService, workspace: LocalWorkspace, projects_dir: Path, project_id: str
+) -> list[list[str]]:
+    from asf.agents.test.agent import checked_test_commands
+
+    current = service._project_profiles[project_id]
+    loaded = load_projects(projects_dir)[project_id]
+    configuration = dict(current.get("configuration") or {})
+    for key in ("sandboxPython", "testCommands"):
+        if key in loaded.configuration:
+            configuration[key] = loaded.configuration[key]
+        else:
+            configuration.pop(key, None)
+    updated = {**current, "configuration": configuration}
+    profile = ProjectProfile.model_validate(updated)
+    settings = _profile_sandbox_settings(profile)
+    raw_commands = configuration.get("testCommands")
+    if raw_commands is not None and raw_commands != []:
+        checked_test_commands(raw_commands)
+    service._project_profiles[project_id] = updated
+    workspace.set_sandbox_settings(project_id, settings)
+    return service._default_test_commands(project_id)
 
 
 def _max_review_rounds_of(platform: PlatformConfig) -> int:
@@ -868,6 +906,10 @@ def build_demo(
     from asf.orchestrator.preflight_port import SandboxProviderPreflight
 
     service._max_review_rounds = _max_review_rounds_of(platform)
+
+    service._reload_test_configuration = partial(
+        _reload_project_test_configuration, service, workspace, projects_dir
+    )
     service._preflight = SandboxProviderPreflight(
         sandbox=sandbox,
         workspace=workspace,

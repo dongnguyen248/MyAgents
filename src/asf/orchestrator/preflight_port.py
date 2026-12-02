@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import socket
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -19,6 +20,7 @@ from asf.tools.changeset import ChangeSet
 from asf.tools.ports import CommandSpec, SandboxPort
 
 PREFLIGHT_CACHE_TTL_SECONDS = 300.0
+_MAX_LOCK_BYTES = 8 * 1024 * 1024
 _PIP_INSTALL_HINT = 'Run: pip install -e ".[dev,api,mariadb]" -c requirements.lock'
 _SANDBOX_PYTHON_HINT = "Or set configuration.sandboxPython to the project venv Python."
 _PROVIDER_HINT = "Start the configured model provider or update baseUrl in Model Settings."
@@ -44,6 +46,7 @@ class PreflightResult:
     message: str = ""
     missing_modules: tuple[str, ...] = ()
     interpreter: str = ""
+    interpreter_source: str = ""
     host_port: str = ""
     suggested_actions: tuple[str, ...] = ()
 
@@ -63,18 +66,22 @@ class NullPreflight:
         return PreflightResult(ok=True)
 
 
-def _lock_mtime(profile: Mapping[str, Any]) -> float:
+def _lock_fingerprint(profile: Mapping[str, Any]) -> str:
     repo = profile.get("repository")
     if not isinstance(repo, Mapping):
-        return 0.0
+        return ""
     raw_path = repo.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
-        return 0.0
+        return ""
     lock_file = Path(raw_path) / "requirements.lock"
     try:
-        return lock_file.stat().st_mtime
+        with lock_file.open("rb") as file:
+            data = file.read(_MAX_LOCK_BYTES + 1)
+        if len(data) > _MAX_LOCK_BYTES:
+            return ""
+        return hashlib.sha256(data).hexdigest()
     except OSError:
-        return 0.0
+        return ""
 
 
 def _configured_interpreter_key(profile: Mapping[str, Any]) -> str:
@@ -84,6 +91,15 @@ def _configured_interpreter_key(profile: Mapping[str, Any]) -> str:
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
     return "default"
+
+
+def _interpreter_source(profile: Mapping[str, Any]) -> str:
+    configured = _configured_interpreter_key(profile)
+    if configured == "backend":
+        return "backend"
+    if configured in ("default", "inherit"):
+        return "PATH"
+    return "sandboxPython"
 
 
 def _resolve_base_url(request: PreflightRequest, model_settings: Any) -> str:
@@ -142,26 +158,37 @@ class SandboxProviderPreflight:
         self._model_settings = model_settings
         self._clock = clock
         self._ttl_seconds = PREFLIGHT_CACHE_TTL_SECONDS
-        self._cache: dict[tuple[str, str, float, str], tuple[float, PreflightResult]] = {}
+        self._cache: dict[
+            tuple[str, str, str, str, tuple[tuple[str, ...], ...]],
+            tuple[float, PreflightResult],
+        ] = {}
 
     def check(self, request: PreflightRequest) -> PreflightResult:
         base_url = _resolve_base_url(request, self._model_settings)
         cache_key = (
             request.project_id,
             _configured_interpreter_key(request.project_profile),
-            _lock_mtime(request.project_profile),
+            _lock_fingerprint(request.project_profile),
             base_url,
+            tuple(tuple(command) for command in request.test_commands),
         )
         now = self._clock()
-        cached = self._cache.get(cache_key)
+        cached = self._cache.get(cache_key) if cache_key[2] else None
         if cached is not None and cached[0] > now:
             return cached[1]
         result = self._run_checks(request, base_url)
-        if result.ok:
+        if result.ok and cache_key[2]:
             self._cache[cache_key] = (now + self._ttl_seconds, result)
         return result
 
     def _run_checks(self, request: PreflightRequest, base_url: str) -> PreflightResult:
+        if not request.test_commands:
+            return PreflightResult(
+                ok=False,
+                reason="NO_TEST_COMMANDS",
+                message="No testCommands configured or inferred from project technologies.",
+                suggested_actions=("Set configuration.testCommands in the project profile.",),
+            )
         if _uses_pytest(request.test_commands):
             py_result = self._check_python(request)
             if not py_result.ok:
@@ -194,16 +221,27 @@ class SandboxProviderPreflight:
         collect = res.commands[1] if len(res.commands) > 1 else None
         if collect is None or collect.exit_code == 0:
             return PreflightResult(ok=True, interpreter=interpreter)
-        missing = tuple(_missing_modules_from(f"{collect.stdout}\n{collect.stderr}"))
+        missing = tuple(
+            dict.fromkeys(
+                (
+                    *_missing_modules_from(f"{collect.stdout}\n{collect.stderr}"),
+                    *collect.missing_modules,
+                )
+            )
+        )
         if not missing:
             return PreflightResult(ok=True, interpreter=interpreter)
         mods = ", ".join(missing)
-        msg = f"Missing Python modules in sandbox interpreter ({interpreter}): {mods}."
+        source = _interpreter_source(request.project_profile)
+        msg = f"Missing Python modules in sandbox interpreter ({interpreter}, {source}): {mods}."
+        if collect.missing_modules_truncated:
+            msg += " Missing module list truncated."
         return PreflightResult(
             ok=False,
             reason="ENV_FAILURE",
             message=redact_text(msg),
             missing_modules=missing,
             interpreter=interpreter,
+            interpreter_source=source,
             suggested_actions=(_PIP_INSTALL_HINT, _SANDBOX_PYTHON_HINT),
         )

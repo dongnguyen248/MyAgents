@@ -41,6 +41,7 @@ class _SpyGateway(ModelGateway):
 class _MissingFastapiSandbox(SandboxPort):
     def __init__(self, interpreter: str = "/fake/venv/bin/python") -> None:
         self.calls = 0
+        self.fixed = False
         self._interpreter = interpreter
 
     def run(
@@ -52,6 +53,15 @@ class _MissingFastapiSandbox(SandboxPort):
         fail_fast: bool = True,
     ) -> SandboxResult:
         self.calls += 1
+        if self.fixed:
+            return SandboxResult(
+                commands=(
+                    CommandResult(exit_code=0, stdout=self._interpreter, stderr="", duration_ms=1),
+                    CommandResult(
+                        exit_code=0, stdout="10 tests collected\n", stderr="", duration_ms=1
+                    ),
+                )
+            )
         return SandboxResult(
             commands=(
                 CommandResult(exit_code=0, stdout=self._interpreter, stderr="", duration_ms=1),
@@ -264,6 +274,7 @@ def test_retest_works_after_preflight_env_escalation(tmp_path: Path) -> None:
     service._drive(run.id)
     assert engine.get(run.id).state.stage == "SPEC_ESCALATED"
 
+    sandbox.fixed = True
     retested = retest_escalated_run(service, run.id, reason="Installed extras")
     assert retested is not None
     assert retested["status"] == "RUNNING"
