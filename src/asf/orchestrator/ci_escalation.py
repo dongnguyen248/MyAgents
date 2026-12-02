@@ -112,6 +112,29 @@ def _maybe_escalate_fix_invalid(
     return True
 
 
+def _maybe_escalate_integration_unavailable(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    result: AgentResult,
+) -> bool:
+    if not result.errors or result.errors[0].code != "INTEGRATION_UNAVAILABLE":
+        return False
+    can_escalate = any(
+        e.source == run.state.stage and e.trigger == Trigger.ESCALATE for e in engine._graph.edges
+    )
+    if not can_escalate:
+        return False
+    run.errors.extend(error.model_copy(deep=True) for error in result.errors)
+    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    engine._event(
+        run,
+        "WORKFLOW_ESCALATED",
+        redact_text(result.errors[0].message),
+        metadata={"reason": "PROVIDER_UNREACHABLE", "errorCode": "INTEGRATION_UNAVAILABLE"},
+    )
+    return True
+
+
 def apply_non_success(
     engine: Orchestrator,
     run: WorkflowExecution,
@@ -134,6 +157,8 @@ def apply_non_success(
         )
         return
     if engine._retry(run, step, result) or _maybe_escalate_fix_invalid(engine, run, result):
+        return
+    if _maybe_escalate_integration_unavailable(engine, run, result):
         return
     if result.errors:
         run.errors.extend(error.model_copy(deep=True) for error in result.errors)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
@@ -10,6 +11,7 @@ from typing import Any, Literal
 from asf.approval.errors import ApprovalError
 from asf.approval.models import ApprovalDecision, ApprovalPolicy, ApprovalRequest, ApprovalSpec
 from asf.approval.service import ApprovalService
+from asf.configuration.platform import RetryPolicySettings
 from asf.contracts.models import ActivityEvent, AgentRequest, AgentResult, PlatformError
 from asf.orchestrator.ai_review import ai_stage, dispatch_claimed
 from asf.orchestrator.ai_review_apply import apply_review_result
@@ -887,10 +889,18 @@ class Orchestrator:
         )
         return True
 
+    _DEFAULT_TRANSPORT_RETRY_POLICY = RetryPolicySettings(
+        max_attempts=3,
+        backoff_seconds=5,
+        retry_on=["INTEGRATION_UNAVAILABLE"],
+    )
+
     def _effective_retry_policy(self, step: WorkflowStepDef) -> Any:
         if step.retry_policy is not None:
             return step.retry_policy
-        return self._code_loop.fix_retry_policy if self._code_loop is not None else None
+        if self._code_loop is not None and self._code_loop.fix_retry_policy is not None:
+            return self._code_loop.fix_retry_policy
+        return self._DEFAULT_TRANSPORT_RETRY_POLICY
 
     def _retry(
         self,
@@ -913,7 +923,9 @@ class Orchestrator:
         ):
             return False
         # Clock-driven scheduling: tick never sleeps or calls the provider before due time.
-        delay = min((policy.backoff_seconds or 0) * (2 ** min(run.retry_attempts - 1, 16)), 3600)
+        base = min((policy.backoff_seconds or 0) * (2 ** min(run.retry_attempts - 1, 16)), 3600)
+        jitter = base * (secrets.randbelow(250) / 1000.0)
+        delay = min(base + jitter, 3600.0)
         run.retry_at = self._now() + timedelta(seconds=delay)
         self._event(run, "WORKFLOW_RETRY_SCHEDULED", "Retryable step failure scheduled")
         return True

@@ -46,6 +46,33 @@ def code_steps(definition: WorkflowDefinition) -> dict[str, WorkflowStepDef]:
 _LOOP_STAGES = (FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE, TEST_ESCALATED_STAGE)
 
 
+def _plain_step_escalations(
+    graph: StageGraph,
+    definition: WorkflowDefinition,
+    steps: dict[str, WorkflowStepDef],
+) -> tuple[list[StageInfo], list[Edge]]:
+    existing = {s.name for s in graph.stages} | set(_LOOP_STAGES)
+    extra_stages: list[StageInfo] = []
+    extra_edges: list[Edge] = []
+    for step in definition.steps:
+        if step.requires_approval or step.stage == steps["test"].stage:
+            continue
+        esc = f"{step.stage}_ESCALATED"
+        if esc in existing:
+            continue
+        extra_stages.append(StageInfo(esc, StageKind.ESCALATED, step.id))
+        extra_edges.extend(
+            [
+                Edge(step.stage, Trigger.ESCALATE, esc),
+                Edge(esc, Trigger.RESUME, step.stage),
+                Edge(esc, Trigger.FAIL, "FAILED"),
+                Edge(esc, Trigger.CANCEL, "CANCELLED"),
+                Edge(esc, Trigger.BLOCK, "BLOCKED"),
+            ]
+        )
+    return extra_stages, extra_edges
+
+
 def loop_graph(
     graph: StageGraph,
     definition: WorkflowDefinition,
@@ -56,8 +83,9 @@ def loop_graph(
         raise ValueError("Workflow stages collide with code-loop stages")
     if any(step.id == FIX_STEP for step in definition.steps):
         raise ValueError("Workflow step ID collides with the code-loop step")
-    stages = (*graph.stages, *_loop_stages(steps))
-    edges = [*graph.edges, *_loop_edges(graph, steps)]
+    extra_stages, extra_edges = _plain_step_escalations(graph, definition, steps)
+    stages = (*graph.stages, *_loop_stages(steps), *extra_stages)
+    edges = [*graph.edges, *_loop_edges(graph, steps), *extra_edges]
     return StageGraph(stages, tuple(edges), {**graph.max_revisions, FIX_STEP: policy.max_fixes})
 
 
