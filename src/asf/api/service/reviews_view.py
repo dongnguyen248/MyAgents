@@ -54,12 +54,23 @@ def _round_view(artifact: Any) -> dict[str, Any]:
         for view in (_finding_view(item) for item in review.get("findings", []))
         if view is not None
     ]
-    counts = artifact.metadata.get("findingCounts")
-    if not isinstance(counts, dict):
+    open_statuses = {"NEW", "STILL_OPEN"}
+    if findings:
         counts = {
-            severity: sum(1 for item in findings if item["severity"] == severity)
+            severity: sum(
+                1
+                for item in findings
+                if item["severity"] == severity and item.get("status") in open_statuses
+            )
             for severity in _SEVERITIES
         }
+    else:
+        raw_counts = artifact.metadata.get("findingCounts")
+        counts = (
+            raw_counts
+            if isinstance(raw_counts, dict)
+            else {severity: 0 for severity in _SEVERITIES}
+        )
     return {
         "round": artifact.metadata.get("round"),
         "verdict": artifact.metadata.get("verdict"),

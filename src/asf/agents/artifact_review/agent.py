@@ -126,7 +126,10 @@ class ArtifactReviewAgent(BaseAgent):
             target.stage, target.artifact, upstream, max_tasks=self._settings.max_tasks
         )
         if any(finding.severity == "BLOCKER" for finding in mechanical):
-            content = ArtifactReviewContent(findings=mechanical, summary=MECHANICAL_SUMMARY)
+            content = ArtifactReviewContent(
+                findings=mechanical,
+                summary=_mechanical_summary(mechanical),
+            )
             return self._assemble(request, target, content)
         messages = build_artifact_review_messages(
             prompts=self._settings.prompts,
@@ -226,7 +229,11 @@ class ArtifactReviewAgent(BaseAgent):
         content = record.content
         payload = content.model_dump(mode="json", by_alias=True, exclude_none=True)
         counts = {
-            severity: sum(1 for f in content.findings if f.severity == severity)
+            severity: sum(
+                1
+                for f in content.findings
+                if f.severity == severity and f.status in ("NEW", "STILL_OPEN")
+            )
             for severity in SEVERITY_ORDER
         }
         return Artifact(
@@ -249,6 +256,18 @@ class ArtifactReviewAgent(BaseAgent):
                 "harnessFingerprint": self._harness_fingerprint(),
             },
         )
+
+
+_MAX_MECHANICAL_PREVIEW_ITEMS = 3
+_MAX_MECHANICAL_SUMMARY_CHARS = 500
+
+
+def _mechanical_summary(findings: list[Finding]) -> str:
+    blockers = [f"{f.id} ({f.location}): {f.problem}" for f in findings if f.severity == "BLOCKER"]
+    detail = "; ".join(blockers[:_MAX_MECHANICAL_PREVIEW_ITEMS])
+    if len(blockers) > _MAX_MECHANICAL_PREVIEW_ITEMS:
+        detail += f" (+{len(blockers) - _MAX_MECHANICAL_PREVIEW_ITEMS} more)"
+    return f"{MECHANICAL_SUMMARY} Failed checks: {detail}"[:_MAX_MECHANICAL_SUMMARY_CHARS]
 
 
 def _previous_ai_findings(target: ReviewTarget) -> list[Finding]:

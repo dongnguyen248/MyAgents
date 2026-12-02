@@ -224,7 +224,7 @@ class AiReviewApply:
         # project's onExhausted choice governs, while stagnation is
         # the early stop for rounds that still have revisions left.
         if run.state.revisions.get(step.id, 0) >= self._effective_max(run, step, resolved):
-            if resolved.on_exhausted == "accept_with_warnings":
+            if resolved.on_exhausted == "accept_with_warnings" and not _has_open_blocker(content):
                 self._accept_with_warnings(run, step, content)
             elif resolved.on_exhausted == "block":
                 self._block_revisions_exhausted(run, step, feedback)
@@ -300,7 +300,9 @@ class AiReviewApply:
         if not detect_stagnation(state.previous, state.current, block_on=state.resolved.block_on):
             return False
         self._event_stagnation(run, step)
-        if state.resolved.on_exhausted == "accept_with_warnings":
+        if state.resolved.on_exhausted == "accept_with_warnings" and not _has_open_blocker(
+            state.content
+        ):
             self._accept_with_warnings(run, step, state.content, reason="NO_PROGRESS")
         elif state.resolved.on_exhausted == "block":
             self._block_revisions_exhausted(run, step, state.feedback)
@@ -399,3 +401,9 @@ def _approval_comment(content: ArtifactReviewContent) -> str:
     if non_blocking:
         comment += "\nNon-blocking findings:\n" + non_blocking
     return comment
+
+
+def _has_open_blocker(content: ArtifactReviewContent) -> bool:
+    return any(
+        f.severity == "BLOCKER" and f.status in ("NEW", "STILL_OPEN") for f in content.findings
+    )

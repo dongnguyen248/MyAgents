@@ -64,13 +64,13 @@ class Clock:
         self.now += timedelta(seconds=seconds)
 
 
-def rc_reply(status: str = "NEW") -> str:
+def rc_reply(status: str = "NEW", *, severity: str = "BLOCKER") -> str:
     return json.dumps(
         {
             "findings": [
                 {
                     "id": "F-001",
-                    "severity": "BLOCKER",
+                    "severity": severity,
                     "category": "TRACEABILITY",
                     "location": "REQ-2",
                     "problem": "REQ-2 has no acceptance criterion.",
@@ -350,8 +350,19 @@ def test_exhaustion_escalates_with_max_revisions_reason_and_resume_works() -> No
 def test_accept_with_warnings_continues_at_exhaustion() -> None:
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=1)]
     contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC)]}
-    harness = Harness(steps, replies=[rc_reply(), rc_reply("STILL_OPEN")], contents=contents)
-    context = {"approval": {"overrides": {"onExhausted": "accept_with_warnings"}}}
+    harness = Harness(
+        steps,
+        replies=[rc_reply(severity="MAJOR"), rc_reply("STILL_OPEN", severity="MAJOR")],
+        contents=contents,
+    )
+    context = {
+        "approval": {
+            "overrides": {
+                "onExhausted": "accept_with_warnings",
+                "blockOn": ["BLOCKER", "MAJOR"],
+            }
+        }
+    }
     run = harness.start(context=context)
     run = harness.drive(run.id)
     assert run.state.stage == "COMPLETED"
@@ -382,8 +393,12 @@ def test_stagnation_reports_warnings_instead_of_parking_the_run() -> None:
     trivial = GOOD_SPEC.replace("Build a calculator.", "Build a calculator!")
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=3)]
     contents = {"spec": [md(GOOD_SPEC), md(trivial)]}
-    harness = Harness(steps, replies=[rc_reply(), rc_reply("STILL_OPEN")], contents=contents)
-    run = harness.start()
+    harness = Harness(
+        steps,
+        replies=[rc_reply(severity="MAJOR"), rc_reply("STILL_OPEN", severity="MAJOR")],
+        contents=contents,
+    )
+    run = harness.start(context={"approval": {"overrides": {"blockOn": ["BLOCKER", "MAJOR"]}}})
     run = harness.drive(run.id)
     assert run.state.stage == "COMPLETED"
     assert not harness.events(run.id, "WORKFLOW_ESCALATED")
