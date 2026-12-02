@@ -35,28 +35,6 @@ from asf.workflow.definition import WorkflowStepDef
 drive_logger = logging.getLogger("asf.api.drive")
 
 
-def _record_preflight_escalation(engine: Orchestrator, run_id: str, res: Any) -> None:
-    from asf.agents._shared.security import redact_text
-    from asf.state_machine.machine import InvalidTransition, apply
-    from asf.state_machine.triggers import Trigger
-
-    with engine._edit(run_id) as edited:
-        with suppress(InvalidTransition):
-            edited.state = apply(engine._graph, edited.state, Trigger.ESCALATE)
-        engine._event(
-            edited,
-            "WORKFLOW_ESCALATED",
-            redact_text(res.message),
-            metadata={
-                "reason": res.reason,
-                "missingModules": list(res.missing_modules),
-                "interpreter": res.interpreter,
-                "hostPort": res.host_port,
-                "suggestedActions": list(res.suggested_actions),
-            },
-        )
-
-
 def _drive_stop_reason(status: str) -> str:
     """The DRIVE_STOPPED reason for a status a drive cannot advance."""
     if status == "WAITING_APPROVAL":
@@ -298,7 +276,7 @@ class DriverMixin(QueueMixin):
             return True
         if self._workflow_status(run) not in ("RUNNING", "AI_REVIEWING"):
             return True
-        from asf.orchestrator.preflight_port import PreflightRequest
+        from asf.orchestrator.preflight_port import PreflightRequest, record_preflight_escalation
 
         profile = getattr(self, "_project_profiles", {}).get(run.project_id) or {}
         test_fn = getattr(self, "_default_test_commands", None)
@@ -313,7 +291,7 @@ class DriverMixin(QueueMixin):
         )
         if res.ok:
             return True
-        _record_preflight_escalation(self._engine, run_id, res)
+        record_preflight_escalation(self._engine, run_id, res)
         self._flush_observations_quietly(run_id)
         return False
 

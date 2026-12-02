@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import secrets
+from typing import TYPE_CHECKING, Any
 
 from asf.agents._shared.security import redact_text
 from asf.common.constants.errors import ERR_LLM_INVALID_RESPONSE, BlockedReason
+from asf.configuration.platform import RetryPolicySettings
 from asf.contracts.models import AgentResult
 from asf.orchestrator.blocked import BlockDetails, block_run
 from asf.orchestrator.code_loop import FIX_STAGE
@@ -110,6 +112,25 @@ def _maybe_escalate_fix_invalid(
         metadata={"reason": ERR_LLM_INVALID_RESPONSE},
     )
     return True
+
+
+DEFAULT_TRANSPORT_RETRY_POLICY = RetryPolicySettings(
+    max_attempts=3,
+    backoff_seconds=5,
+    retry_on=["INTEGRATION_UNAVAILABLE"],
+)
+
+
+def compute_retry_delay_seconds(
+    policy: RetryPolicySettings,
+    retry_attempts: int,
+    errors: list[Any],
+) -> float:
+    """Exponential backoff with bounded jitter for transport failures."""
+    base = min((policy.backoff_seconds or 0) * (2 ** min(retry_attempts - 1, 16)), 3600)
+    is_transport = any(getattr(e, "code", None) == "INTEGRATION_UNAVAILABLE" for e in errors)
+    jitter = base * (secrets.randbelow(250) / 1000.0) if is_transport else 0.0
+    return float(min(base + jitter, 3600.0))
 
 
 def _maybe_escalate_integration_unavailable(

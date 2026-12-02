@@ -6,6 +6,7 @@ import hashlib
 import socket
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -80,6 +81,8 @@ def _lock_fingerprint(profile: Mapping[str, Any]) -> str:
         if len(data) > _MAX_LOCK_BYTES:
             return ""
         return hashlib.sha256(data).hexdigest()
+    except FileNotFoundError:
+        return "missing"
     except OSError:
         return ""
 
@@ -244,4 +247,27 @@ class SandboxProviderPreflight:
             interpreter=interpreter,
             interpreter_source=source,
             suggested_actions=(_PIP_INSTALL_HINT, _SANDBOX_PYTHON_HINT),
+        )
+
+
+def record_preflight_escalation(engine: Any, run_id: str, res: PreflightResult) -> None:
+    """Transition an un-dispatched run to ESCALATED and log preflight metadata."""
+    from asf.state_machine.machine import InvalidTransition, apply
+    from asf.state_machine.triggers import Trigger
+
+    with engine._edit(run_id) as edited:
+        with suppress(InvalidTransition):
+            edited.state = apply(engine._graph, edited.state, Trigger.ESCALATE)
+        engine._event(
+            edited,
+            "WORKFLOW_ESCALATED",
+            redact_text(res.message),
+            metadata={
+                "reason": res.reason,
+                "missingModules": list(res.missing_modules),
+                "interpreter": res.interpreter,
+                "interpreterSource": res.interpreter_source,
+                "hostPort": res.host_port,
+                "suggestedActions": list(res.suggested_actions),
+            },
         )
