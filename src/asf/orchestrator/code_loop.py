@@ -112,6 +112,7 @@ def _test_escalation_edges(graph: StageGraph, steps: dict[str, WorkflowStepDef])
     )
     return [
         Edge(test_stage, Trigger.ESCALATE, TEST_ESCALATED_STAGE),
+        Edge(ESCALATED_STAGE, Trigger.ADVANCE, test_stage),
         Edge(TEST_ESCALATED_STAGE, Trigger.RESUME, test_stage),
         Edge(TEST_ESCALATED_STAGE, Trigger.COMPLETE, after_test),
         Edge(TEST_ESCALATED_STAGE, Trigger.ADVANCE, steps["implement"].stage),

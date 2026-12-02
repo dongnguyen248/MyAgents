@@ -38,6 +38,7 @@ from asf.api.service import (
 from asf.api.service.escalation_ops import (
     approve_escalated_run,
     replace_test_commands_run,
+    retest_escalated_run,
     skip_tests_run,
 )
 from asf.api.service.reviews_view import run_reviews as service_run_reviews
@@ -102,6 +103,7 @@ def _register_escalation_routes(app: FastAPI, service: FactoryService) -> None:
     audit events.
     """
     _register_resume_route(app, service)
+    _register_retest_route(app, service)
     _register_approve_route(app, service)
     _register_skip_tests_route(app, service)
     _register_replace_commands_route(app, service)
@@ -125,6 +127,23 @@ def _register_resume_route(app: FastAPI, service: FactoryService) -> None:
             view = service.resume_escalation(
                 run_id, reason=reason, operator=_operator(request), guidance=guidance
             )
+        except KeyError:
+            return _not_found("Run")
+        except ValueError as error:
+            return JSONResponse(status_code=409, content={"detail": str(error)})
+        return view if view is not None else _not_found("Run")
+
+
+def _register_retest_route(app: FastAPI, service: FactoryService) -> None:
+    @app.post("/runs/{run_id}/escalation/retest")
+    async def retest_escalation(
+        run_id: str, request: Request, payload: dict[str, Any] = Body(...)
+    ) -> Any:
+        reason = _reason(payload)
+        if isinstance(reason, JSONResponse):
+            return reason
+        try:
+            view = retest_escalated_run(service, run_id, reason=reason, operator=_operator(request))
         except KeyError:
             return _not_found("Run")
         except ValueError as error:
