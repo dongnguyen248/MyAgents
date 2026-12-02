@@ -108,7 +108,7 @@ Project profile, `configuration.approval`:
 | `mode` | `ai` / `human` / `none` | from the workflow step | Who decides the SPEC/PLAN/TASK gates. |
 | `perStage` | map of step id → the same keys | — | Per-stage overrides; highest precedence. |
 | `maxRevisions` | integer 1..10 | 4 in `ai` mode, 3 in `human` | Producer revisions (review rounds) allowed per gate before the loop ends. |
-| `onExhausted` | `accept_with_warnings` / `escalate` | `accept_with_warnings` | What happens when the loop stops converging: `maxRevisions` used up **or** the rounds stagnate (same blockers, no real edit). `accept_with_warnings` approves with the open findings attached as warnings and keeps the run moving; `escalate` parks it for a human decision. |
+| `onExhausted` | `accept_with_warnings` / `escalate` | `accept_with_warnings` | What happens when the loop stops converging: `maxRevisions` used up **or** the rounds stagnate (same blockers, no real edit). `accept_with_warnings` approves with the open findings attached as warnings and keeps the run moving (except when any open `BLOCKER` with status `NEW`/`STILL_OPEN` remains, which always escalates); `escalate` parks it for a human decision. `RESOLVED` findings are excluded from open round counts. |
 | `blockOn` | list of `BLOCKER` / `MAJOR` / `MINOR` / `NIT` | `BLOCKER`, `MAJOR` | Severities that block approval. `BLOCKER` is always forced in. |
 | `channel` | existing channel keys | — | Approval channel (dashboard / Teams), unchanged from Phase 8. |
 | `notifyOnEscalation` | boolean | `false` | Teams channel only: send one informational message when a gate escalates (never per-round cards in `ai` mode). |
