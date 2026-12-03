@@ -234,7 +234,17 @@ python scripts\gemini_smoke.py
   - `INFRA` / `FLAKY`: tự động retrigger pipeline (tối đa `maxCiRetriggers`, mặc định `2`), hết ngân sách thì escalate sang `CI_ESCALATED`.
   - `ENV` / `CONFIG` / `UNKNOWN`: escalate ngay sang `CI_ESCALATED` kèm `pipelineUrl`, `evidence`, `suggestedActions`.
 - **Quyền token provider & bảo vệ file CI**:
-  - GitHub token cần tối thiểu `actions:read` + `checks:read` (và `actions:write` nếu dùng Retrigger). GitLab token cần `read_api` (và `api` nếu dùng Retrigger).
+  - Tách biệt quyền **ĐỌC** (mặc định, `allowRetrigger: false`) và quyền **GHI** (`allowRetrigger: true` khi cho phép retrigger):
+
+| Thao tác | Provider | Method & Endpoint | Đọc/Ghi | Scope GitHub | Scope GitLab |
+|---|---|---|---|---|---|
+| Liệt kê job lỗi | GitHub | `GET /repos/{o}/{r}/actions/runs?head_sha=...` & `/jobs` | Đọc | `actions:read`, `checks:read` | — |
+| Tải log job | GitHub | `GET /repos/{o}/{r}/actions/jobs/{id}/logs` (redirect tới blob) | Đọc | `actions:read` | — |
+| Liệt kê job lỗi | GitLab | `GET /projects/{id}/pipelines` & `/jobs?scope[]=failed` | Đọc | — | `read_api` |
+| Tải trace job | GitLab | `GET /projects/{id}/jobs/{id}/trace` | Đọc | — | `read_api` |
+| Retrigger CI | GitHub | `POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs` | **Ghi** | `actions:write` | — |
+| Retry pipeline | GitLab | `POST /projects/{id}/pipelines/{id}/retry` | **Ghi** | — | `api` |
+
   - `configuration.ci.protectedPaths` mặc định chặn `FixAgent` sửa `.github/workflows/**`, `.gitlab-ci.yml`, `Jenkinsfile`, `**/Dockerfile*` trừ khi đặt `autoFixPipelineConfig: true`.
 - **Thao tác trên Dashboard (`CI_ESCALATED`)**:
   - Card **CI Failed** hiển thị check lỗi, link pipeline, classification, evidence, raw log thu gọn, và các nút **Retrigger** (`POST /runs/{id}/escalation/retrigger-ci`), **Resume**, **Send to Fix** (`POST /runs/{id}/escalation/send-ci-fix`), **Cancel**.

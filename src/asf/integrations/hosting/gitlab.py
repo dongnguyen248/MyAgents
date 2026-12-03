@@ -267,7 +267,9 @@ class GitLabProvider:
 
     def job_log_tail(self, *, job_id: str, max_bytes: int = CI_LOG_TAIL_BYTES) -> str:
         """Fetch and redact bounded trace tail for one GitLab CI job."""
-        text = self._http.request_text("GET", f"/projects/{self._project}/jobs/{job_id}/trace")
+        text = self._http.request_text(
+            "GET", f"/projects/{self._project}/jobs/{job_id}/trace", max_bytes=max_bytes
+        )
         return extract_log_excerpt(text, max_bytes)
 
     def _merge_requests(self, branch: str, *, state: str) -> list[dict[str, Any]]:

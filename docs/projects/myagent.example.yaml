@@ -50,6 +50,7 @@ configuration:
   ci:
     maxCiFixAttempts: 2
     maxCiRetriggers: 2
+    allowRetrigger: false
     autoFixPipelineConfig: false
     protectedPaths:
       - ".github/workflows/**"

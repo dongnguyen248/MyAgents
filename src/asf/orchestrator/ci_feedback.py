@@ -13,6 +13,7 @@ from asf.integrations.hosting.ci_logs import (
     collect_failed_job_evidence,
     retrigger_provider_pipeline,
 )
+from asf.integrations.hosting.ports import HostingError
 from asf.orchestrator.ci_escalation import CI_ESCALATED_STAGE
 from asf.orchestrator.ci_failure import (
     CiContextFacts,
@@ -53,6 +54,7 @@ class _CiFailureCtx:
     max_retriggers: int
     analysis: CiFailureAnalysis
     provider: Any = None
+    allow_retrigger: bool = False
 
 
 def append_fix_reports(run: WorkflowExecution, types: list[str]) -> None:
@@ -63,14 +65,15 @@ def append_fix_reports(run: WorkflowExecution, types: list[str]) -> None:
         types.append("CI_REPORT")
 
 
-def _ci_settings(run: WorkflowExecution) -> tuple[int, int]:
+def _ci_settings(run: WorkflowExecution) -> tuple[int, int, bool]:
     project = run.context.get("project")
     ci_cfg = project.get("ci") if isinstance(project, Mapping) else None
     if not isinstance(ci_cfg, Mapping):
-        return _DEFAULT_MAX_CI_FIX_ATTEMPTS, _DEFAULT_MAX_CI_RETRIGGERS
+        return _DEFAULT_MAX_CI_FIX_ATTEMPTS, _DEFAULT_MAX_CI_RETRIGGERS, False
     max_fix = int(ci_cfg.get("maxCiFixAttempts", _DEFAULT_MAX_CI_FIX_ATTEMPTS))
     max_retrigger = int(ci_cfg.get("maxCiRetriggers", _DEFAULT_MAX_CI_RETRIGGERS))
-    return max(0, max_fix), max(0, max_retrigger)
+    allow_retrigger = bool(ci_cfg.get("allowRetrigger", False))
+    return max(0, max_fix), max(0, max_retrigger), allow_retrigger
 
 
 def _changed_paths(run: WorkflowExecution) -> tuple[str, ...]:
@@ -180,35 +183,57 @@ def _route_code_failure(
     _escalate_ci_failure(engine, run, ci_ctx, "CI_FIX_BUDGET_EXHAUSTED")
 
 
+def _record_retrigger(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    ci_ctx: _CiFailureCtx,
+    ref: Any,
+) -> None:
+    retriggers = int(run.context.get("_ciRetriggers", 0)) + 1
+    run.context["_ciRetriggers"] = retriggers
+    run.retry_at = engine._now() + timedelta(seconds=_RETRIGGER_BASE_SECONDS * retriggers)
+    label = ci_ctx.analysis.classification
+    url = sanitize_url(str(getattr(ref, "url", "") or ci_ctx.pipeline_url))
+    engine._event(
+        run,
+        "CI_RETRIGGERED",
+        f"CI {label} — retriggered ({retriggers}/{ci_ctx.max_retriggers})",
+        metadata={
+            "operator": "auto",
+            "reason": label,
+            "classification": label,
+            "pipelineId": str(getattr(ref, "id", "") or ""),
+            "retryAt": run.retry_at.isoformat(),
+            "pipelineUrl": url,
+        },
+    )
+
+
 def _route_transient_failure(
     engine: Orchestrator,
     run: WorkflowExecution,
     ci_ctx: _CiFailureCtx,
 ) -> None:
-    analysis = ci_ctx.analysis
-    retriggers = int(run.context.get("_ciRetriggers", 0))
-    can_retry = retriggers < ci_ctx.max_retriggers and bool(ci_ctx.sha)
-    if can_retry and retrigger_provider_pipeline(
-        ci_ctx.provider, branch=ci_ctx.branch, commit_sha=ci_ctx.sha
-    ):
-        run.context["_ciRetriggers"] = retriggers + 1
-        delay = _RETRIGGER_BASE_SECONDS * (retriggers + 1)
-        run.retry_at = engine._now() + timedelta(seconds=delay)
-        msg = (
-            f"CI {analysis.classification} — retriggered ({retriggers + 1}/{ci_ctx.max_retriggers})"
-        )
-        engine._event(
-            run,
-            "CI_RETRIGGERED",
-            msg,
-            metadata={
-                "classification": analysis.classification,
-                "retryAt": run.retry_at.isoformat(),
-                "pipelineUrl": sanitize_url(ci_ctx.pipeline_url),
-            },
-        )
+    label = ci_ctx.analysis.classification
+    if not ci_ctx.allow_retrigger:
+        _escalate_ci_failure(engine, run, ci_ctx, "CI_RETRIGGER_DISABLED")
         return
-    _escalate_ci_failure(engine, run, ci_ctx, f"CI_{analysis.classification}")
+    retriggers = int(run.context.get("_ciRetriggers", 0))
+    if retriggers >= ci_ctx.max_retriggers or not ci_ctx.sha:
+        _escalate_ci_failure(engine, run, ci_ctx, f"CI_{label}")
+        return
+    try:
+        ref = retrigger_provider_pipeline(
+            ci_ctx.provider, branch=ci_ctx.branch, commit_sha=ci_ctx.sha
+        )
+    except HostingError as err:
+        reason = "CI_RETRIGGER_FORBIDDEN" if err.status in (401, 403) else f"CI_{label}"
+        _escalate_ci_failure(engine, run, ci_ctx, reason)
+        return
+    if not ref:
+        _escalate_ci_failure(engine, run, ci_ctx, f"CI_{label}")
+        return
+    _record_retrigger(engine, run, ci_ctx, ref)
 
 
 def _route_failure(
@@ -272,10 +297,9 @@ def _collect_and_classify(
     )
     analysis = classify_ci_failure(jobs, facts)
     payload, pipeline_url = _build_ci_payload(sha, jobs, analysis, (gate, logs_unavail))
-    max_fix, max_retrigger = _ci_settings(run)
-    return _CiFailureCtx(
-        sha, branch, pipeline_url, logs_unavail, seen, max_fix, max_retrigger, analysis, provider
-    ), payload
+    max_fix, max_retrigger, allow_retrigger = _ci_settings(run)
+    args = (sha, branch, pipeline_url, logs_unavail, seen, max_fix, max_retrigger)
+    return _CiFailureCtx(*args, analysis, provider, allow_retrigger), payload
 
 
 def handle_ci_gate_failure(

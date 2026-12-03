@@ -159,6 +159,8 @@ def test_ci_graph_attaches_ci_fix_and_retrigger_for_code_loop() -> None:
 def test_ci_code_failure_routes_to_fix_then_no_progress() -> None:
     orch = _make_orch(_code_loop_definition())
     run = _make_run_at_testing(orch)
+    with orch._edit(run.id) as edited:
+        edited.context["project"] = {"ci": {"allowRetrigger": True}}
     provider = _FakeCiProvider(
         [FailedJob(id="j1", name="unit", url="https://ci/1", failure_reason="pytest failed")],
         {"j1": "FAILED src/app.py::test_add - AssertionError"},
@@ -191,6 +193,8 @@ def test_ci_code_failure_routes_to_fix_then_no_progress() -> None:
 def test_ci_infra_retriggers_up_to_cap_then_escalates() -> None:
     orch = _make_orch(_code_loop_definition())
     run = _make_run_at_testing(orch)
+    with orch._edit(run.id) as edited:
+        edited.context["project"] = {"ci": {"allowRetrigger": True}}
     provider = _FakeCiProvider(
         [
             FailedJob(
@@ -218,6 +222,8 @@ def test_ci_infra_retriggers_up_to_cap_then_escalates() -> None:
 def test_ci_config_escalates_immediately() -> None:
     orch = _make_orch(_code_loop_definition())
     run = _make_run_at_testing(orch)
+    with orch._edit(run.id) as edited:
+        edited.context["project"] = {"ci": {"allowRetrigger": True}}
     provider = _FakeCiProvider(
         [FailedJob(id="j1", name="lint", url="https://ci/3", failure_reason="yaml syntax error")],
         {"j1": "yaml syntax error in .github/workflows/ci.yml"},

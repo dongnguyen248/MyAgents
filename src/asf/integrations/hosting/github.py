@@ -225,7 +225,9 @@ class GitHubProvider:
 
     def job_log_tail(self, *, job_id: str, max_bytes: int = CI_LOG_TAIL_BYTES) -> str:
         """Fetch and redact bounded log tail for one GitHub Actions job."""
-        text = self._http.request_text("GET", f"{self._repo_path}/actions/jobs/{job_id}/logs")
+        text = self._http.request_text(
+            "GET", f"{self._repo_path}/actions/jobs/{job_id}/logs", max_bytes=max_bytes
+        )
         return extract_log_excerpt(text, max_bytes)
 
     def _parse_check_runs_page(

@@ -117,6 +117,25 @@ def retrigger_provider_pipeline(
     return None
 
 
+_GITHUB_ACTIVE_STATUSES = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
+_GITLAB_ACTIVE_STATUSES = frozenset(
+    {"running", "pending", "created", "waiting_for_resource", "preparing"}
+)
+
+
+def _post_retrigger(http: Any, path: str, scope_hint: str) -> Any:
+    try:
+        return http.request("POST", path)
+    except HostingError as err:
+        if err.status in (401, 403):
+            raise HostingError(
+                f"CI token lacks write scope ({scope_hint}) to retrigger pipeline",
+                status=err.status,
+                retryable=False,
+            ) from None
+        raise
+
+
 def _retrigger_github(provider: Any, commit_sha: str) -> Any:
     from asf.integrations.hosting.ports import PipelineRef
 
@@ -127,14 +146,14 @@ def _retrigger_github(provider: Any, commit_sha: str) -> Any:
     latest = run_list[0] if isinstance(run_list, list) and run_list else None
     if not isinstance(latest, dict) or "id" not in latest:
         return None
-    provider._http.request(
-        "POST", f"{provider._repo_path}/actions/runs/{latest['id']}/rerun-failed-jobs"
-    )
-    return PipelineRef(
-        id=str(latest["id"]),
-        status="RUNNING",
-        url=str(latest.get("html_url") or ""),
-    )
+    url = str(latest.get("html_url") or "")
+    if str(latest.get("status") or "").lower() not in _GITHUB_ACTIVE_STATUSES:
+        _post_retrigger(
+            provider._http,
+            f"{provider._repo_path}/actions/runs/{latest['id']}/rerun-failed-jobs",
+            "actions:write",
+        )
+    return PipelineRef(id=str(latest["id"]), status="RUNNING", url=url)
 
 
 def _retrigger_gitlab(provider: Any, commit_sha: str) -> Any:
@@ -147,11 +166,14 @@ def _retrigger_gitlab(provider: Any, commit_sha: str) -> Any:
     latest = pipelines[0] if isinstance(pipelines, list) and pipelines else None
     if not isinstance(latest, dict) or "id" not in latest:
         return None
-    retried = provider._http.request(
-        "POST", f"/projects/{provider._project}/pipelines/{latest['id']}/retry"
-    )
-    url = retried.get("web_url") if isinstance(retried, dict) else latest.get("web_url")
-    return PipelineRef(id=str(latest["id"]), status="RUNNING", url=str(url or ""))
+    url = str(latest.get("web_url") or "")
+    if str(latest.get("status") or "").lower() not in _GITLAB_ACTIVE_STATUSES:
+        retried = _post_retrigger(
+            provider._http, f"/projects/{provider._project}/pipelines/{latest['id']}/retry", "api"
+        )
+        if isinstance(retried, dict) and retried.get("web_url"):
+            url = str(retried["web_url"])
+    return PipelineRef(id=str(latest["id"]), status="RUNNING", url=url)
 
 
 def github_failed_jobs(

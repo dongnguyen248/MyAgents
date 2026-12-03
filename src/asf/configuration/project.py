@@ -123,6 +123,7 @@ class CiFeedbackSettings(ConfigModel):
         ]
     )
     auto_fix_pipeline_config: bool = False
+    allow_retrigger: bool = False
 
 
 def _validate_project_ci_config(configuration: dict[str, Any]) -> None:
