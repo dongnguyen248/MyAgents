@@ -91,9 +91,7 @@ def test_test_progress_heartbeat_does_not_cause_lost_race() -> None:
     run = orch.start(task_id="t-b3", project_id="p-1", inputs={})
     finished = orch.tick(run.id)
     assert finished.state.stage == "COMPLETED"
-    assert any(
-        o.event and o.event.event_type == "TEST_PROGRESS" for o in finished.observations
-    )
+    assert any(o.event and o.event.event_type == "TEST_PROGRESS" for o in finished.observations)
 
 
 def test_external_in_flight_hijack_still_raises_lost_race() -> None:
