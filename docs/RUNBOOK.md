@@ -201,3 +201,4 @@ python scripts\gemini_smoke.py
 - **Cách khắc phục**:
   1. Đặt `configuration.sandboxPython: "backend"` (khuyên dùng) hoặc đường dẫn tuyệt đối tới `.venv\Scripts\python.exe` trong `projects/<project-id>.yaml`.
   2. Bấm **Retest** trên dashboard (hoặc `POST /runs/<run-id>/escalation/retest`): backend tự reload `sandboxPython` / `testCommands` / `stackRoots`, xoá cache preflight của project và ghi sự kiện `CONFIG_REFRESHED` rồi `SANDBOX_PREFLIGHT_OK` khi đạt.
+- **Chuẩn hoá line endings (CRLF → LF)**: Repo đã có `.gitattributes` và `.editorconfig` đặt `eol=lf` (ngoại trừ `*.ps1`/`*.bat`/`*.cmd`). Để chuẩn hoá các file cũ trong một commit riêng: chạy `git add --renormalize . && git commit -m "chore: normalize line endings"`.
