@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ActivityEvent, ActivityLevel } from '../../types/activity';
 import { clock } from '../../utils/format';
 import { EmptyState } from '../common/Layout';
+
+export const MAX_ACTIVITY_CHARS = 200;
 
 const LEVEL: Record<ActivityLevel, [string, string]> = {
   info: ['•', 'Info'],
@@ -9,6 +12,27 @@ const LEVEL: Record<ActivityLevel, [string, string]> = {
   warn: ['!', 'Warning'],
   error: ['✕', 'Error'],
 };
+
+function ActivityMessage({ message }: { message: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (message.length <= MAX_ACTIVITY_CHARS) {
+    return <>{message}</>;
+  }
+  const visible = expanded ? message : `${message.slice(0, MAX_ACTIVITY_CHARS)}…`;
+  return (
+    <>
+      {visible}{' '}
+      <button
+        type="button"
+        className="btn-link"
+        data-testid="activity-toggle"
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        {expanded ? 'Show less' : 'Show more'}
+      </button>
+    </>
+  );
+}
 
 export function ActivityFeed({ events, showTask = true }: { events: ActivityEvent[]; showTask?: boolean }) {
   if (!events.length) {return <EmptyState>No events recorded.</EmptyState>;}
@@ -23,7 +47,7 @@ export function ActivityFeed({ events, showTask = true }: { events: ActivityEven
             <div>
               <div className="feed-source">{e.sourceLabel}</div>
               <div>
-                {e.message}
+                <ActivityMessage message={e.message} />
                 {showTask && e.taskId && <> · <Link to={`/tasks/${e.taskId}`}>{e.taskId}</Link></>}
               </div>
               {typeof e.metadata?.errorCode === 'string' && (

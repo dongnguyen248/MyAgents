@@ -664,6 +664,18 @@ export const mockApi: FactoryApi = {
     return delay(workflow);
   },
 
+  fetchSandboxDiagnostics: (projectId) =>
+    delay({
+      projectId,
+      interpreter: '/venv/bin/python',
+      interpreterSource: 'sandboxPython',
+      pythonVersion: '3.12.0',
+      pathPython: '/usr/bin/python3',
+      modules: { fastapi: true, httpx: true, pymysql: true, pytest: true },
+      warnings: [],
+      platform: 'posix',
+    }),
+
   resumeEscalation: (runId, reason) => {
     const workflow = workflowStore.find((w) => w.id === runId);
     if (!workflow) {

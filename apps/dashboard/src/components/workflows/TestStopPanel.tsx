@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  fetchSandboxDiagnostics,
   replaceTestCommands,
   resumeEscalation,
   retestEscalation,
@@ -18,7 +19,7 @@ import {
   type TestStopGateway,
   type TestStopViewModel,
 } from '../../lib/testStopActions';
-import type { Workflow } from '../../types/workflow';
+import type { SandboxDiagnostics, Workflow } from '../../types/workflow';
 import { Card } from '../common/Layout';
 
 interface Props {
@@ -175,8 +176,16 @@ function MissingModulesNotice({ modules }: { modules: string[] }) {
   };
   return (
     <div>
+      <p>Missing modules:</p>
+      <div className="filters" data-testid="missing-modules-chips">
+        {modules.map((mod) => (
+          <span key={mod} className="badge badge-warn">
+            {mod}
+          </span>
+        ))}
+      </div>
       <p>
-        Missing modules: <code>{modules.join(', ')}</code>
+        <code>{INSTALL_COMMAND}</code>
       </p>
       <button type="button" className="btn" onClick={copyInstall}>
         {copied ? 'Copied install command' : 'Copy install command'}
@@ -185,25 +194,117 @@ function MissingModulesNotice({ modules }: { modules: string[] }) {
   );
 }
 
-function EnvDiagnostics({ workflow }: { workflow: Workflow }) {
-  const w = workflow.waiting;
-  const modules = w?.missingModules ?? [];
-  if (!w || (!modules.length && !w.interpreter && !w.hostPort)) {
+function DiagnosticsModuleChips({ modules }: { modules: Record<string, boolean> }) {
+  return (
+    <div className="filters">
+      {Object.entries(modules).map(([mod, ok]) => (
+        <span key={mod} className={ok ? 'badge badge-ok' : 'badge badge-warn'}>
+          {mod}: {ok ? 'ok' : 'missing'}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+interface LiveDiagProps {
+  diag: SandboxDiagnostics | undefined;
+  diagError: string | undefined;
+}
+
+function LiveDiagnosticsResult({ diag, diagError }: LiveDiagProps) {
+  if (diagError) {
+    return (
+      <p className="alert" role="alert">
+        {diagError}
+      </p>
+    );
+  }
+  if (!diag) {
     return null;
   }
   return (
-    <div className="panel-section">
-      {w.interpreter ? (
+    <div data-testid="sandbox-diagnostics-result">
+      <p>
+        Live probe: <code>{diag.interpreter}</code> ({diag.interpreterSource}) — Python{' '}
+        <code>{diag.pythonVersion || 'unknown'}</code>
+      </p>
+      <DiagnosticsModuleChips modules={diag.modules} />
+      {diag.warnings.map((warn, idx) => (
+        <p key={idx} className="alert">
+          {warn}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function EnvDiagnosticsMeta({ workflow }: { workflow: Workflow }) {
+  const w = workflow.waiting;
+  const modules = w?.missingModules ?? [];
+  return (
+    <>
+      {w?.interpreter ? (
         <p>
-          Interpreter: <code>{w.interpreter}</code>
+          Interpreter: <code>{w.interpreter}</code>{' '}
+          {w.interpreterSource ? <span className="badge">{w.interpreterSource}</span> : null}
         </p>
       ) : null}
-      {w.hostPort ? (
+      {w?.hostPort ? (
         <p>
           Provider endpoint: <code>{w.hostPort}</code>
         </p>
       ) : null}
       {modules.length > 0 ? <MissingModulesNotice modules={modules} /> : null}
+    </>
+  );
+}
+
+function RawOutputDetails({ reason }: { reason: string | null | undefined }) {
+  if (!reason) {
+    return null;
+  }
+  return (
+    <details>
+      <summary>Raw output</summary>
+      <pre style={{ maxHeight: '14rem', overflow: 'auto', fontFamily: 'monospace' }}>{reason}</pre>
+    </details>
+  );
+}
+
+function useSandboxDiagnostics(projectId: string) {
+  const [diag, setDiag] = useState<SandboxDiagnostics | undefined>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const run = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      setDiag(await fetchSandboxDiagnostics(projectId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Diagnostics failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { diag, busy, error, run };
+}
+
+function EnvDiagnostics({ workflow }: { workflow: Workflow }) {
+  const w = workflow.waiting;
+  const probe = useSandboxDiagnostics(workflow.projectId);
+  if (!w || (!w.missingModules?.length && !w.interpreter && !w.hostPort && !w.reason)) {
+    return null;
+  }
+  return (
+    <div className="panel-section" data-testid="env-diagnostics-card">
+      <EnvDiagnosticsMeta workflow={workflow} />
+      <div>
+        <button type="button" className="btn" onClick={() => void probe.run()} disabled={probe.busy}>
+          {probe.busy ? 'Running diagnostics…' : 'Run diagnostics'}
+        </button>
+      </div>
+      <LiveDiagnosticsResult diag={probe.diag} diagError={probe.error} />
+      <RawOutputDetails reason={w.reason} />
     </div>
   );
 }
@@ -214,7 +315,6 @@ export function TestStopPanel({ workflow, onChanged, onCancel, cancelBusy }: Pro
   const params: ActParams = { form, workflowId: workflow.id, onChanged, gateway: defaultGateway };
   return (
     <Card title={view.title}>
-      {workflow.waiting?.reason ? <p>{workflow.waiting.reason}</p> : null}
       <p>{view.bodyCopy}</p>
       <EnvDiagnostics workflow={workflow} />
       <TestStopFields form={form} view={view} />

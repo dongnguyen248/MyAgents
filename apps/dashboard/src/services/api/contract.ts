@@ -10,7 +10,7 @@ import type { LlmModelRequest, LlmProfile, LlmProfileInput, LlmTestResult } from
 import type { Skill } from '../../types/skill';
 import type { RuleFile } from '../../types/rule';
 import type { StartRunInput, Task, TaskFilter } from '../../types/task';
-import type { RunDiagnostics, RunReviews, Workflow } from '../../types/workflow';
+import type { RunDiagnostics, RunReviews, SandboxDiagnostics, Workflow } from '../../types/workflow';
 
 export type Unsubscribe = () => void;
 
@@ -77,6 +77,8 @@ export interface FactoryApi {
   resumeEscalation(runId: string, reason: string, guidance?: string): Promise<Workflow>;
   /** Re-run tests/preflight for an ENV_FAILURE, PROVIDER_UNREACHABLE, or TEST_ESCALATED run without entering Fix. */
   retestEscalation(runId: string, reason?: string): Promise<Workflow>;
+  /** Inspect live sandbox Python interpreter & module availability for a project. */
+  fetchSandboxDiagnostics(projectId: string): Promise<SandboxDiagnostics>;
   /** Approve an escalated gate's artifact anyway (reason required, recorded as the decision comment). */
   approveEscalation(runId: string, reason: string): Promise<Workflow>;
   /** Skip a no-tests run's test step (reason required); scope 'run' also covers later items that collect no tests. */

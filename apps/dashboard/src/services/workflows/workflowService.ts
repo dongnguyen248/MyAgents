@@ -19,6 +19,8 @@ export const resumeEscalation = (id: string, reason: string, guidance?: string) 
   api.resumeEscalation(id, reason, guidance);
 export const retestEscalation = (id: string, reason?: string) =>
   api.retestEscalation(id, reason);
+export const fetchSandboxDiagnostics = (projectId: string) =>
+  api.fetchSandboxDiagnostics(projectId);
 
 /** Approve an escalated gate's artifact anyway; resolves to its workflow. */
 export const approveEscalation = (id: string, reason: string) => api.approveEscalation(id, reason);

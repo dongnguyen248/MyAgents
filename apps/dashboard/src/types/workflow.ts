@@ -152,8 +152,21 @@ export interface WorkflowWaiting {
   missingModules?: string[];
   /** For ENV_FAILURE: resolved sandbox Python interpreter path. */
   interpreter?: string | null;
+  /** For ENV_FAILURE: where the interpreter came from (sandboxPython, backend, PATH). */
+  interpreterSource?: string | null;
   /** For PROVIDER_UNREACHABLE: unreachable model provider host:port. */
   hostPort?: string | null;
+}
+
+export interface SandboxDiagnostics {
+  projectId: string;
+  interpreter: string;
+  interpreterSource: string;
+  pythonVersion: string;
+  pathPython: string;
+  modules: Record<string, boolean>;
+  warnings: string[];
+  platform: string;
 }
 
 export interface FixTestFailure {

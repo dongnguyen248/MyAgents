@@ -7,7 +7,7 @@ import type { Skill } from '../../types/skill';
 import type { ModelSettings } from '../../types/agentSetup';
 import type { RuleFile } from '../../types/rule';
 import type { StartRunInput } from '../../types/task';
-import type { RunDiagnostics, Workflow } from '../../types/workflow';
+import type { RunDiagnostics, SandboxDiagnostics, Workflow } from '../../types/workflow';
 import type { FactoryApi } from './contract';
 
 function ruleFileUrl(id: string): string {
@@ -129,6 +129,8 @@ export function createHttpApi(baseUrl: string): FactoryApi {
       send<Workflow>(`/runs/${runId}/escalation/retest`, 'POST', {
         ...(reason ? { reason } : {}),
       }),
+    fetchSandboxDiagnostics: (projectId) =>
+      get<SandboxDiagnostics>(`/projects/${encodeURIComponent(projectId)}/sandbox/diagnostics`),
     approveEscalation: (runId, reason) =>
       send<Workflow>(`/runs/${runId}/escalation/approve`, 'POST', { reason }),
     skipTests: (runId, reason, scope) =>

@@ -104,6 +104,9 @@ test('EscalatedPanel renders real ENV_FAILURE and NO_TESTS DOM differently', asy
   );
   assert.match(envHtml, /Environment \/ baseline test failure — a decision is needed/);
   assert.match(envHtml, /No module named &#x27;fastapi&#x27;/);
+  assert.match(envHtml, /data-testid="env-diagnostics-card"/);
+  assert.match(envHtml, /Run diagnostics/);
+  assert.match(envHtml, /<details><summary>Raw output<\/summary>/);
   assert.match(envHtml, />Retest</);
   assert.match(envHtml, /disabled="" title="Fix the environment, then use Retest">Resume with a fresh budget</);
   assert.match(envHtml, />Replace test command</);
@@ -196,4 +199,41 @@ test('runRetest, runReplace, and runSkip validate inputs and invoke gateway acti
     id: 'run-env-1',
     args: { reason: 'Installed fastapi in venv', scope: 'item' },
   });
+});
+
+test('ActivityFeed caps long messages at 200 chars with a Show more button', async () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const tmp = mkdtempSync(join(root, '.tmp-activity-'));
+  try {
+    const out = join(tmp, 'ActivityFeed.mjs');
+    await esbuild.build({
+      entryPoints: [join(root, 'src/components/activity/ActivityFeed.tsx')],
+      outfile: out,
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      external: ['react', 'react-dom', 'react-router-dom'],
+    });
+    const { ActivityFeed, MAX_ACTIVITY_CHARS } = await import(pathToFileURL(out).href);
+    const longMsg = 'A'.repeat(MAX_ACTIVITY_CHARS + 50);
+    const html = renderToStaticMarkup(
+      React.createElement(ActivityFeed, {
+        showTask: false,
+        events: [
+          {
+            id: 'ev-1',
+            timestamp: '2026-12-03T00:00:00Z',
+            level: 'error',
+            sourceLabel: 'Orchestrator',
+            message: longMsg,
+          },
+        ],
+      }),
+    );
+    assert.match(html, /data-testid="activity-toggle"/);
+    assert.match(html, /Show more/);
+    assert.ok(!html.includes(longMsg));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
