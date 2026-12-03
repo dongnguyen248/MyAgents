@@ -108,6 +108,17 @@ class JsonHttpClient:
                 status=response.status,
             ) from None
 
+    def request_text(self, method: str, path: str) -> str:
+        """Issue an HTTP request and return the decoded UTF-8 text body."""
+        response = self._transport(method, self._base + path, dict(self._headers), None)
+        if response.status >= 400:
+            raise HostingError(
+                _error_message(response),
+                status=response.status,
+                retryable=response.status == 429 or response.status >= 500,
+            )
+        return response.body.decode("utf-8", errors="replace")
+
 
 def _error_message(response: HttpResponse) -> str:
     """Best-effort provider error text: GitLab uses ``message`` (string
