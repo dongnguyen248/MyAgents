@@ -251,6 +251,7 @@ class DemoFactoryService(FactoryService):
     project/task data instead of relying on these defaults.
     """
 
+    _preflight: Any = None
     _STEP_DEFAULTS: dict[str, dict[str, Any]] = {
         "implement": {"taskItemId": "T1", "ref": "main"},
         "review": {"taskItemId": "T1", "ref": "main"},
@@ -710,9 +711,10 @@ def _attach_demo_preflight(
 ) -> None:
     from asf.orchestrator.preflight_port import SandboxProviderPreflight
 
-    service._reload_test_configuration = partial(
-        _reload_project_test_configuration, service, workspace, service._projects_dir
-    )
+    if service._projects_dir is not None:
+        service._reload_test_configuration = partial(
+            _reload_project_test_configuration, service, workspace, service._projects_dir
+        )
     service._preflight = SandboxProviderPreflight(
         sandbox=sandbox,
         workspace=workspace,

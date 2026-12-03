@@ -79,6 +79,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -355,7 +356,7 @@ def _terminate_tree(process: subprocess.Popen) -> None:
     command runs in a new process group and ``taskkill /T`` walks the
     tree (plain first, forced after the same grace period).
     """
-    if os.name == "nt":
+    if sys.platform == "win32":
         _taskkill(process.pid, force=False)
         try:
             process.wait(timeout=_TERMINATE_GRACE_SECONDS)
@@ -404,6 +405,8 @@ def _rlimit_preexec(limits: SandboxResourceLimits):  # noqa: ANN202
     """Builds a preexec_fn applying the configured POSIX rlimits."""
 
     def apply() -> None:
+        if sys.platform == "win32":
+            return
         import resource
 
         if limits.cpu_seconds is not None:
