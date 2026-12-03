@@ -316,6 +316,14 @@ export interface TestProgress {
   tail?: string;
 }
 
+export interface TestSelectionInfo {
+  mode: 'scoped' | 'full' | string;
+  reasons: string[];
+  selectedFiles: string[];
+  scopedWithoutFull?: boolean;
+  warnings?: string[];
+}
+
 export interface Workflow {
   id: string;
   taskId: string;
@@ -339,6 +347,7 @@ export interface Workflow {
   currentActivity?: WorkflowCurrentActivity | null;
   waiting?: WorkflowWaiting;
   testProgress?: TestProgress;
+  testSelection?: TestSelectionInfo;
   /** Set only while the run waits for a drive slot (see GET /queue). */
   queue?: QueueEntry | null;
   driver?: WorkflowDriver;

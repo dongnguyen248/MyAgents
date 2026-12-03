@@ -18,11 +18,14 @@ _GLOBAL_TRIGGERS = (
     "requirements.lock",
     "requirements*.txt",
     "conftest.py",
-    "tests/conftest.py",
+    "**/conftest.py",
     "package.json",
     ".github/*",
+    ".github/workflows/*",
 )
 _MAX_SCOPED_TARGETS = 20
+DEFAULT_TRANSITIVE_DEPTH = 2
+MAX_TRANSITIVE_DEPTH = 4
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,7 @@ class SelectionResult:
     commands: tuple[CommandSpec, ...]
     mode: str
     reasons: tuple[str, ...]
+    selected_files: tuple[str, ...] = ()
 
 
 def select_impacted_commands(
@@ -45,6 +49,8 @@ def select_impacted_commands(
         return SelectionResult(commands, "full", ("empty-commands-or-changes",))
     if any(_is_global_trigger(c.path) for c in changes.changes):
         return SelectionResult(commands, "full", ("global-config-changed",))
+    if _has_unparseable_python_change(changes.changes):
+        return SelectionResult(commands, "full", ("unparseable-changed-python",))
     cfg = project_cfg or {}
     targets, reasons = _collect_targets(changes, repo_root, cfg)
     if not targets:
@@ -52,11 +58,21 @@ def select_impacted_commands(
     scoped = _apply_targets(commands, targets)
     if scoped is None:
         return SelectionResult(commands, "full", ("non-pytest-commands-fallback",))
-    return SelectionResult(scoped, "scoped", tuple(reasons))
+    return SelectionResult(scoped, "scoped", tuple(reasons), tuple(targets))
+
+
+def _has_unparseable_python_change(changes: tuple[FileChange, ...] | list[FileChange]) -> bool:
+    for change in changes:
+        if change.path.endswith(".py") and change.content is not None:
+            try:
+                ast.parse(change.content)
+            except SyntaxError:
+                return True
+    return False
 
 
 def _is_global_trigger(path: str) -> bool:
-    norm = path.replace("\\", "/").lstrip("./")
+    norm = path.replace("\\", "/").removeprefix("./")
     return any(fnmatch(norm, pat) for pat in _GLOBAL_TRIGGERS)
 
 
@@ -67,6 +83,7 @@ def _collect_targets(
 ) -> tuple[list[str], list[str]]:
     targets: list[str] = []
     reasons: list[str] = []
+    depth = _transitive_depth_of(project_cfg)
     _collect_glob_targets(changes.changes, project_cfg.get("testSelection"), targets, reasons)
     for change in changes.changes:
         norm = change.path.replace("\\", "/").lstrip("./")
@@ -74,8 +91,18 @@ def _collect_targets(
             _add_unique(targets, norm)
             _add_unique(reasons, f"changed-test:{norm}")
         elif norm.endswith(".py"):
-            _collect_python_dependents(norm, repo_root, targets, reasons)
+            _collect_python_dependents(norm, repo_root, (targets, reasons), depth)
     return targets[:_MAX_SCOPED_TARGETS], reasons
+
+
+def _transitive_depth_of(project_cfg: Mapping[str, Any]) -> int:
+    raw = project_cfg.get("testSelection")
+    val = raw.get("transitiveDepth") if isinstance(raw, Mapping) else None
+    if val is None:
+        val = project_cfg.get("testSelectionDepth")
+    if type(val) is int and 1 <= val <= MAX_TRANSITIVE_DEPTH:
+        return val
+    return DEFAULT_TRANSITIVE_DEPTH
 
 
 def _collect_glob_targets(
@@ -133,24 +160,59 @@ def _has_test_functions(source: str) -> bool:
 def _collect_python_dependents(
     norm_path: str,
     repo_root: Path | None,
-    targets: list[str],
-    reasons: list[str],
+    out: tuple[list[str], list[str]],
+    depth: int = DEFAULT_TRANSITIVE_DEPTH,
 ) -> None:
     if repo_root is None or not repo_root.is_dir():
         return
-    stem = Path(norm_path).stem
-    module_name = _module_dotted_name(norm_path)
     tests_dir = repo_root / "tests"
     if not tests_dir.is_dir():
         return
+    stem = Path(norm_path).stem
+    module_name = _module_dotted_name(norm_path)
+    impacted = _expand_transitive_modules(module_name, repo_root, depth) if module_name else set()
     for test_file in sorted(tests_dir.rglob("test_*.py")):
-        rel = test_file.relative_to(repo_root).as_posix()
-        if test_file.stem == f"test_{stem}" or test_file.stem.startswith(f"test_{stem}_"):
-            _add_unique(targets, rel)
-            _add_unique(reasons, f"name-match:{rel}")
-        elif module_name and _file_imports_module(test_file, module_name):
-            _add_unique(targets, rel)
-            _add_unique(reasons, f"ast-import:{rel}")
+        _match_test_file(test_file, repo_root, (stem, impacted), out)
+
+
+def _match_test_file(
+    test_file: Path,
+    repo_root: Path,
+    criteria: tuple[str, set[str]],
+    out: tuple[list[str], list[str]],
+) -> None:
+    stem, impacted = criteria
+    targets, reasons = out
+    rel = test_file.relative_to(repo_root).as_posix()
+    if test_file.stem == f"test_{stem}" or test_file.stem.startswith(f"test_{stem}_"):
+        _add_unique(targets, rel)
+        _add_unique(reasons, f"name-match:{rel}")
+    elif impacted and any(_file_imports_module(test_file, mod) for mod in impacted):
+        _add_unique(targets, rel)
+        _add_unique(reasons, f"ast-import:{rel}")
+
+
+def _expand_transitive_modules(
+    root_module: str, repo_root: Path, max_depth: int
+) -> set[str]:
+    impacted: set[str] = {root_module}
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir() or max_depth <= 1:
+        return impacted
+    src_files = sorted(src_dir.rglob("*.py"))
+    frontier = {root_module}
+    for _ in range(max_depth - 1):
+        next_frontier: set[str] = set()
+        for path in src_files:
+            rel = path.relative_to(repo_root).as_posix()
+            mod = _module_dotted_name(rel)
+            if mod and mod not in impacted and any(_file_imports_module(path, f) for f in frontier):
+                next_frontier.add(mod)
+        if not next_frontier:
+            break
+        impacted |= next_frontier
+        frontier = next_frontier
+    return impacted
 
 
 def _module_dotted_name(norm_path: str) -> str:

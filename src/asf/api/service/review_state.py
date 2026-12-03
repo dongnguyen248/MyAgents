@@ -288,3 +288,30 @@ def is_human_wait(run: WorkflowExecution, step: WorkflowStepDef | None) -> bool:
         and run.state.stage == f"{step.stage}_REVIEW"
         and approval_mode_of(run, step) != "ai"
     )
+
+
+def test_progress_field(run: WorkflowExecution, status: str) -> dict[str, Any]:
+    if status != "RUNNING" or run.state.stage != "TESTING":
+        return {}
+    for obs in reversed(run.observations):
+        ev = obs.event
+        if ev is not None and ev.event_type == "TEST_PROGRESS" and ev.metadata:
+            return {"testProgress": dict(ev.metadata)}
+    return {}
+
+
+def test_selection_field(run: WorkflowExecution) -> dict[str, Any]:
+    art = run.artifacts.get("TEST_REPORT")
+    content = art.content if art is not None and isinstance(art.content, dict) else None
+    report = content.get("report") if isinstance(content, dict) else None
+    if not isinstance(report, dict) or "selection" not in report:
+        return {}
+    info: dict[str, Any] = {
+        "mode": report.get("selection"),
+        "reasons": list(report.get("selectionReasons") or []),
+        "selectedFiles": list(report.get("selectedFiles") or []),
+        "scopedWithoutFull": bool(report.get("scopedWithoutFull")),
+    }
+    if report.get("warnings"):
+        info["warnings"] = list(report["warnings"])
+    return {"testSelection": info}
