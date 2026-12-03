@@ -117,11 +117,12 @@ class Orchestrator:
             definition, approvals, approval_policy, (store, new_id)
         )
         self._definition = definition.model_copy(deep=True)
-        self._graph = ci_escalation_graph(build_graph(self._definition), self._definition)
+        self._graph = build_graph(self._definition)
         self._code_loop = code_loop.model_copy(deep=True) if code_loop else None
         self._budget = budget.model_copy(deep=True) if budget else None
         if self._code_loop is not None:
             self._graph = loop_graph(self._graph, self._definition, self._code_loop)
+        self._graph = ci_escalation_graph(self._graph, self._definition)
         self._registry = registry
         self._clock = clock
         self._new_id = new_id
@@ -572,8 +573,10 @@ class Orchestrator:
             )
             return None
         types = list(step.consumes)
-        if step.id == FIX_STEP and "TEST_REPORT" in run.artifacts:
-            types.append("TEST_REPORT")
+        if step.id == FIX_STEP:
+            from asf.orchestrator.ci_feedback import append_fix_reports
+
+            append_fix_reports(run, types)
         if step.agent_type == "review" and "TEST_REPORT" in run.artifacts:
             # A re-review after a fix can see the latest test report:
             # the review prompt tails it, and the configured

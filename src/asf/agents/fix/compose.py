@@ -3,10 +3,15 @@ keep the composed replacement complete and its deletes honest."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection
+from fnmatch import fnmatch
+from pathlib import PurePosixPath
 from typing import Any
 
 from asf.agents._shared.repair import RepairableOutputError
+from asf.agents.base import AgentErrorOptions, AgentExecutionError
+from asf.contracts.models import AgentRequest
 from asf.tools.changeset import ChangeSet
 from asf.tools.ports import RepositoryPort
 
@@ -158,6 +163,62 @@ class BaseSnapshotRepository:
 
 
 _PROVENANCE_PAIR_LEN = 2
+
+
+DEFAULT_PROTECTED_CI_PATHS = (
+    ".github/workflows/**",
+    ".gitlab-ci.yml",
+    "Jenkinsfile",
+    "**/Dockerfile*",
+)
+
+
+def _matches_protected_pattern(path: str, pattern: str) -> bool:
+    norm = path.replace("\\", "/").removeprefix("./")
+    if pattern.endswith("/**"):
+        prefix = pattern[:-3].rstrip("/")
+        return norm == prefix or norm.startswith(f"{prefix}/")
+    if pattern.startswith("**/"):
+        suffix = pattern[3:]
+        return fnmatch(PurePosixPath(norm).name, suffix) or fnmatch(norm, pattern)
+    return fnmatch(norm, pattern)
+
+
+def _protected_ci_settings(request: AgentRequest) -> tuple[bool, tuple[str, ...]]:
+    project = request.context.get("project")
+    if isinstance(project, str):
+        try:
+            project = json.loads(project)
+        except json.JSONDecodeError:
+            project = {}
+    if not isinstance(project, dict):
+        return False, DEFAULT_PROTECTED_CI_PATHS
+    raw_ci = project.get("ci")
+    ci_cfg: dict[str, object] = raw_ci if isinstance(raw_ci, dict) else {}
+    default_auto = project.get("autoFixPipelineConfig", False)
+    auto_fix = bool(ci_cfg.get("autoFixPipelineConfig", default_auto))
+    raw_paths = ci_cfg.get("protectedPaths", project.get("protectedPaths"))
+    if isinstance(raw_paths, list) and all(isinstance(p, str) and p.strip() for p in raw_paths):
+        return auto_fix, tuple(p.strip() for p in raw_paths)
+    return auto_fix, DEFAULT_PROTECTED_CI_PATHS
+
+
+def check_protected_ci_paths(request: AgentRequest, changeset: ChangeSet) -> None:
+    """Reject modifications to protected CI/pipeline files unless explicitly enabled."""
+    auto_fix, patterns = _protected_ci_settings(request)
+    if auto_fix:
+        return
+    blocked = [
+        c.path
+        for c in changeset.changes
+        if any(_matches_protected_pattern(c.path, pat) for pat in patterns)
+    ]
+    if blocked:
+        raise AgentExecutionError(
+            "VALIDATION_FAILED",
+            "Fix cannot modify protected CI/pipeline paths: " + ", ".join(blocked),
+            AgentErrorOptions(category="VALIDATION", retryable=False, status="REJECTED"),
+        )
 
 
 def resolve_base_provenance(

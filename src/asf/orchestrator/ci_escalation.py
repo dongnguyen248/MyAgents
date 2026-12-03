@@ -27,21 +27,42 @@ _CI_ESCALATED_MESSAGE = "Waiting for operator: CI pipeline result is unknown (ca
 
 
 def ci_escalation_graph(graph: StageGraph, definition: WorkflowDefinition) -> StageGraph:
-    """Attach CI_ESCALATED stage and transitions when a CI step exists."""
+    """Attach CI_ESCALATED stage and transitions when a CI step or code-loop exists."""
     ci_step = next((step for step in definition.steps if step.action == _CI_ACTION), None)
-    if ci_step is None:
+    has_fix_stage = any(stage.name == FIX_STAGE for stage in graph.stages)
+    if ci_step is None and not has_fix_stage:
         return graph
     if any(stage.name == CI_ESCALATED_STAGE for stage in graph.stages):
         raise ValueError("Workflow stages collide with CI escalation stage")
-    stages = (*graph.stages, StageInfo(CI_ESCALATED_STAGE, StageKind.ESCALATED, ci_step.id))
-    edges = (
+    return _attach_ci_stage(graph, definition, ci_step, has_fix_stage=has_fix_stage)
+
+
+def _attach_ci_stage(
+    graph: StageGraph,
+    definition: WorkflowDefinition,
+    ci_step: WorkflowStepDef | None,
+    *,
+    has_fix_stage: bool,
+) -> StageGraph:
+    target_step = ci_step or next(
+        (step for step in definition.steps if step.agent_type == "test"), None
+    )
+    if target_step is None:
+        return graph
+    stages = (*graph.stages, StageInfo(CI_ESCALATED_STAGE, StageKind.ESCALATED, target_step.id))
+    edges: list[Edge] = [
         *graph.edges,
-        Edge(ci_step.stage, Trigger.ESCALATE, CI_ESCALATED_STAGE),
-        Edge(CI_ESCALATED_STAGE, Trigger.RESUME, ci_step.stage),
+        Edge(CI_ESCALATED_STAGE, Trigger.RESUME, target_step.stage),
+        Edge(CI_ESCALATED_STAGE, Trigger.RETRIGGER, target_step.stage),
         Edge(CI_ESCALATED_STAGE, Trigger.CANCEL, "CANCELLED"),
         Edge(CI_ESCALATED_STAGE, Trigger.FAIL, "FAILED"),
-    )
-    return StageGraph(stages, edges, graph.max_revisions)
+    ]
+    if ci_step is not None:
+        edges.append(Edge(ci_step.stage, Trigger.ESCALATE, CI_ESCALATED_STAGE))
+    if has_fix_stage:
+        edges.append(Edge(target_step.stage, Trigger.CI_FIX, FIX_STAGE))
+        edges.append(Edge(CI_ESCALATED_STAGE, Trigger.CI_FIX, FIX_STAGE))
+    return StageGraph(stages, tuple(edges), graph.max_revisions)
 
 
 def is_pipeline_unknown(step: WorkflowStepDef, result: AgentResult) -> bool:
