@@ -8,7 +8,6 @@ from itertools import count
 import pytest
 
 from asf.agents.base import AgentRuntime
-from asf.api.service.slot_control import waiting_running_or_stalled
 from asf.contracts.models import AgentMetadata, Artifact
 from asf.models.fake import ScriptedModelGateway
 from asf.orchestrator import AgentRegistry, Orchestrator
@@ -142,6 +141,9 @@ def test_external_in_flight_hijack_still_raises_lost_race() -> None:
 
 
 def test_stalled_waiting_surfaces_lost_race_reason_and_adopt_cancel() -> None:
+    pytest.importorskip("fastapi")
+    from asf.api.service.slot_control import waiting_running_or_stalled
+
     class _FakeQueue:
         def position_of(self, _run_id: str) -> None:
             return None

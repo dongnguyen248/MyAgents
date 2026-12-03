@@ -125,16 +125,17 @@ def test_task_and_workflow_views_agree_for_unloadable_terminal_run(demo) -> None
 
 
 def test_unloadable_terminal_run_actions_surface_the_load_failure(demo) -> None:
-    # Reproduction for the S0 report: the view offers Resume / Run
-    # again for FAILED runs, but every action re-enters the engine
-    # load that fails. The API maps ValueError to 409; S0 reports
-    # this, it does not fix it.
+    # Retry and cancel still enforce strict _load on stored definition/policy;
+    # resume_run (B1) validates compatibility and forks cleanly when compatible.
     service, _engine, store = demo
     project_id = next(iter(service._projects))
     store.create_execution(_run("FAILED", run_id="legacy-actions", project_id=project_id))
-    for action in (service.retry_run, service.resume_run, service.cancel_run):
+    for action in (service.retry_run, service.cancel_run):
         with pytest.raises(ValueError, match="definition or execution policy differs"):
             action("legacy-actions")
+    resumed = service.resume_run("legacy-actions")
+    assert resumed is not None
+    assert resumed["id"] != "legacy-actions"
 
 
 def test_startup_drive_skips_unloadable_non_terminal_run(demo) -> None:
