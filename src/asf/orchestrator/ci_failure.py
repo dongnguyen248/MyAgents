@@ -148,9 +148,10 @@ def _signature(classification: str, evidence: Sequence[str]) -> str:
 
 
 def _ci_report_dict(payload: Mapping[str, Any]) -> dict[str, Any]:
+    raw_url = str(payload.get("pipelineUrl") or "").split("?", 1)[0]
     return {
         "commitSha": str(payload.get("commitSha") or ""),
-        "pipelineUrl": sanitize_ci_log(str(payload.get("pipelineUrl") or "")),
+        "pipelineUrl": sanitize_ci_log(raw_url),
         "checks": list(payload.get("checks") or []),
         "failedJobs": list(payload.get("failedJobs") or []),
         "classification": str(payload.get("classification") or "UNKNOWN"),
@@ -173,7 +174,10 @@ def build_ci_report_artifact(
     summary = f"CI {report['classification']} on {report['commitSha'][:12]}: " + (
         "; ".join(evidence[:3]) or "no log evidence"
     )
-    text = f"<untrusted_ci_log>\n{summary}\n</untrusted_ci_log>"
+    safe_summary = summary.replace("<untrusted_ci_log>", "[tag]").replace(
+        "</untrusted_ci_log>", "[/tag]"
+    )
+    text = f"<untrusted_ci_log>\n{safe_summary}\n</untrusted_ci_log>"
     return Artifact(
         id=artifact_id,
         type="CI_REPORT",

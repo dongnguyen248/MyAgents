@@ -223,3 +223,18 @@ python scripts\gemini_smoke.py
   - `TEST_TIMEOUT` (hoặc `COMMAND_TIMEOUT`): lệnh test vượt timeout, xuất `TEST_REPORT` với `verdict: "TIMEOUT"`, output đã redact và escalate sang `TEST_ESCALATED` mà **không** đốt fix budget và **không** cho `skip_tests`.
   - `WORKFLOW_STEP_TIMEOUT`: vượt deadline của toàn bước workflow (`workflow-definitions/software-development.yaml` đặt `timeout: 7200` cho bước `test`).
   - `LLM_TIMEOUT`: model provider không phản hồi kịp trong lúc gọi LLM.
+
+## 12. Vòng phản hồi CI/CD (CI Feedback Loop)
+
+- **Thu thập log & phân loại lỗi CI**:
+  - Khi CI gate (`targetBranch` / `run-pipeline`) thất bại, `handle_ci_gate_failure` thu thập tối đa `5` job lỗi (`64 KiB`/job, tổng `256 KiB`), redact secret (`redact_text` + `scan_secrets`), bọc trong `<untrusted_ci_log>`, tạo artifact `CI_REPORT` và ghi vào `ciHistory`.
+  - Bộ phân loại (`src/asf/orchestrator/ci_failure.py`) gán nhãn bảo thủ: `CONFIG`, `INFRA`, `ENV`, `CODE` (chỉ khi lỗi nằm ở file trong `changedPaths` hoặc `tests/`), `FLAKY`, hoặc `UNKNOWN`.
+- **Điều phối tự động**:
+  - `CODE`: chuyển sang `CODE_FIX` qua trigger `CI_FIX` (ngân sách riêng `maxCiFixAttempts`, mặc định `2`). Nếu lặp lại cùng `failureSignature`, kích hoạt guard `CI_NO_PROGRESS` và escalate sang `CI_ESCALATED`.
+  - `INFRA` / `FLAKY`: tự động retrigger pipeline (tối đa `maxCiRetriggers`, mặc định `2`), hết ngân sách thì escalate sang `CI_ESCALATED`.
+  - `ENV` / `CONFIG` / `UNKNOWN`: escalate ngay sang `CI_ESCALATED` kèm `pipelineUrl`, `evidence`, `suggestedActions`.
+- **Quyền token provider & bảo vệ file CI**:
+  - GitHub token cần tối thiểu `actions:read` + `checks:read` (và `actions:write` nếu dùng Retrigger). GitLab token cần `read_api` (và `api` nếu dùng Retrigger).
+  - `configuration.ci.protectedPaths` mặc định chặn `FixAgent` sửa `.github/workflows/**`, `.gitlab-ci.yml`, `Jenkinsfile`, `**/Dockerfile*` trừ khi đặt `autoFixPipelineConfig: true`.
+- **Thao tác trên Dashboard (`CI_ESCALATED`)**:
+  - Card **CI Failed** hiển thị check lỗi, link pipeline, classification, evidence, raw log thu gọn, và các nút **Retrigger** (`POST /runs/{id}/escalation/retrigger-ci`), **Resume**, **Send to Fix** (`POST /runs/{id}/escalation/send-ci-fix`), **Cancel**.
