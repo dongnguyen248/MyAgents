@@ -188,6 +188,22 @@ def run_git(repo: Path, *args: str) -> str:
     return proc.stdout
 
 
+_GIT_REPO_CACHE: dict[Path, bool] = {}
+
+
+def is_git_repo(path: Path) -> bool:
+    """Return True if ``path`` is inside a Git work tree (cached)."""
+    cached = _GIT_REPO_CACHE.get(path)
+    if cached is None:
+        try:
+            run_git(path, "rev-parse", "--git-dir")
+            cached = True
+        except WorktreeError:
+            cached = False
+        _GIT_REPO_CACHE[path] = cached
+    return cached
+
+
 class GitWorktreeWorkspace:
     """Owns the worktree directories of every local git project."""
 
@@ -202,24 +218,10 @@ class GitWorktreeWorkspace:
         self._allow_existing_branches: set[str] = set()
         self._cleanup_completed = cleanup_completed
         self._ensure_lock = threading.Lock()
-        self._git_cache: dict[Path, bool] = {}
 
     @property
     def root(self) -> Path:
         return self._root
-
-    # -- discovery ------------------------------------------------------
-
-    def is_git_repo(self, path: Path) -> bool:
-        cached = self._git_cache.get(path)
-        if cached is None:
-            try:
-                run_git(path, "rev-parse", "--git-dir")
-                cached = True
-            except WorktreeError:
-                cached = False
-            self._git_cache[path] = cached
-        return cached
 
     def worktree_path(self, project_id: str, run_id: str) -> Path:
         _validate_project_id(project_id)
@@ -237,6 +239,33 @@ class GitWorktreeWorkspace:
 
     # -- lifecycle --------------------------------------------------------
 
+    def _ensure_unlocked(self, target: _WorktreeTarget, project_id: str, run_id: str) -> None:
+        target.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            existing = run_git(target.project_root, "branch", "--list", target.branch).strip()
+            if existing and run_id not in self._allow_existing_branches:
+                raise WorktreeError(
+                    f"Working branch {target.branch!r} already exists",
+                    operation="create_worktree",
+                    reason="Working branch already exists",
+                    ref=target.ref,
+                )
+            if not existing:
+                self._verify_ref(target.project_root, target.ref)
+            self._create_worktree(
+                _WorktreeTarget(
+                    target.project_root,
+                    target.path,
+                    target.branch,
+                    target.ref,
+                    existing=bool(existing),
+                )
+            )
+            self._allow_existing_branches.add(run_id)
+        except WorktreeError as exc:
+            _log_worktree_failure(project_id, run_id, target.ref, exc)
+            raise
+
     def ensure(
         self,
         project_root: Path,
@@ -253,25 +282,11 @@ class GitWorktreeWorkspace:
         with self._ensure_lock:
             if (path / ".git").exists():
                 return path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                existing = run_git(project_root, "branch", "--list", branch).strip()
-                if existing and run_id not in self._allow_existing_branches:
-                    raise WorktreeError(
-                        f"Working branch {branch!r} already exists",
-                        operation="create_worktree",
-                        reason="Working branch already exists",
-                        ref=ref,
-                    )
-                if not existing:
-                    self._verify_ref(project_root, ref)
-                self._create_worktree(
-                    _WorktreeTarget(project_root, path, branch, ref, existing=bool(existing))
-                )
-                self._allow_existing_branches.add(run_id)
-            except WorktreeError as exc:
-                _log_worktree_failure(project_id, run_id, ref, exc)
-                raise
+            self._ensure_unlocked(
+                _WorktreeTarget(project_root, path, branch, ref, existing=False),
+                project_id,
+                run_id,
+            )
             logger.info(
                 "Created worktree for run %s of project %s at %s (branch %s)",
                 run_id,
@@ -390,7 +405,7 @@ class GitWorktreeWorkspace:
         removed: list[str] = []
         for project_id, project_root in projects.items():
             base = self._root / project_id
-            if not base.is_dir() or not self.is_git_repo(project_root):
+            if not base.is_dir() or not is_git_repo(project_root):
                 continue
             with contextlib.suppress(WorktreeError):
                 run_git(project_root, "worktree", "prune")

@@ -50,6 +50,34 @@ def _entry_stage_name(step: WorkflowStepDef) -> str:
     return step.stage
 
 
+def _add_gated_edges(edges: list[Edge], step: WorkflowStepDef, next_target: str) -> None:
+    s_name = step.stage
+    draft = f"{s_name}_DRAFT"
+    review = f"{s_name}_REVIEW"
+    rejected = f"{s_name}_REJECTED"
+    approved = f"{s_name}_APPROVED"
+    escalated = f"{s_name}_ESCALATED"
+    edges.extend(
+        (
+            Edge(source=draft, trigger=Trigger.COMPLETE, target=review),
+            Edge(source=review, trigger=Trigger.APPROVED, target=approved),
+            Edge(source=review, trigger=Trigger.REJECTED, target=rejected),
+            Edge(source=review, trigger=Trigger.REQUEST_CHANGES, target=rejected),
+            Edge(source=rejected, trigger=Trigger.REVISE, target=draft, guard="within_limit"),
+            Edge(
+                source=rejected,
+                trigger=Trigger.REVISE,
+                target=escalated,
+                guard="limit_reached",
+            ),
+            Edge(source=draft, trigger=Trigger.ESCALATE, target=escalated),
+            Edge(source=escalated, trigger=Trigger.RESUME, target=draft),
+            Edge(source=escalated, trigger=Trigger.APPROVED, target=approved),
+            Edge(source=approved, trigger=Trigger.ADVANCE, target=next_target),
+        )
+    )
+
+
 def build_graph(definition: WorkflowDefinition) -> StageGraph:
     stages: list[StageInfo] = [StageInfo(name="NEW", kind=StageKind.INITIAL, step_id=None)]
     max_revisions: dict[str, int] = {}
@@ -78,56 +106,7 @@ def build_graph(definition: WorkflowDefinition) -> StageGraph:
     for i, step in enumerate(steps):
         next_target = _entry_stage_name(steps[i + 1]) if i + 1 < num_steps else "COMPLETED"
         if step.requires_approval:
-            s_name = step.stage
-            draft = f"{s_name}_DRAFT"
-            review = f"{s_name}_REVIEW"
-            rejected = f"{s_name}_REJECTED"
-            approved = f"{s_name}_APPROVED"
-            escalated = f"{s_name}_ESCALATED"
-
-            # S_DRAFT --COMPLETE--> S_REVIEW
-            edges.append(Edge(source=draft, trigger=Trigger.COMPLETE, target=review))
-
-            # S_REVIEW --APPROVED--> S_APPROVED
-            edges.append(Edge(source=review, trigger=Trigger.APPROVED, target=approved))
-
-            # S_REVIEW --REJECTED--> S_REJECTED
-            edges.append(Edge(source=review, trigger=Trigger.REJECTED, target=rejected))
-
-            # S_REVIEW --REQUEST_CHANGES--> S_REJECTED
-            edges.append(Edge(source=review, trigger=Trigger.REQUEST_CHANGES, target=rejected))
-
-            # S_REJECTED --REVISE--> S_DRAFT (guard within_limit)
-            edges.append(
-                Edge(
-                    source=rejected,
-                    trigger=Trigger.REVISE,
-                    target=draft,
-                    guard="within_limit",
-                )
-            )
-
-            # S_REJECTED --REVISE--> S_ESCALATED (guard limit_reached)
-            edges.append(
-                Edge(
-                    source=rejected,
-                    trigger=Trigger.REVISE,
-                    target=escalated,
-                    guard="limit_reached",
-                )
-            )
-
-            # S_DRAFT --ESCALATE--> S_ESCALATED (preflight/operator escalation)
-            edges.append(Edge(source=draft, trigger=Trigger.ESCALATE, target=escalated))
-
-            # S_ESCALATED --RESUME--> S_DRAFT
-            edges.append(Edge(source=escalated, trigger=Trigger.RESUME, target=draft))
-
-            # S_ESCALATED --APPROVED--> S_APPROVED (operator approve-anyway)
-            edges.append(Edge(source=escalated, trigger=Trigger.APPROVED, target=approved))
-
-            # S_APPROVED --ADVANCE--> entry(next step)
-            edges.append(Edge(source=approved, trigger=Trigger.ADVANCE, target=next_target))
+            _add_gated_edges(edges, step, next_target)
         else:
             # plain step: S --COMPLETE--> entry(next step)
             edges.append(Edge(source=step.stage, trigger=Trigger.COMPLETE, target=next_target))

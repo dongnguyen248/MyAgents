@@ -254,11 +254,13 @@ class DriverMixin(QueueMixin):
             info["lastErrorType"] = error_type
         if not record:
             return
+        from asf.orchestrator.run_lifecycle import record_engine_event
+
         with suppress(Exception):
-            self._engine.record_event(
+            record_engine_event(
+                self._engine,
                 run_id,
-                "DRIVE_STOPPED",
-                f"Drive stopped: {reason}",
+                ("DRIVE_STOPPED", f"Drive stopped: {reason}"),
                 metadata={
                     "reason": reason,
                     **({"errorType": error_type} if error_type else {}),

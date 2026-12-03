@@ -132,9 +132,11 @@ def _sweep_project(
     execution_of: Callable[[str], Any],
     cfg: RetentionPolicy,
 ) -> list[str]:
+    from asf.tools.worktree import is_git_repo
+
     project_id, project_root = project_entry
     base = workspace._root / project_id
-    if not base.is_dir() or not workspace.is_git_repo(project_root):
+    if not base.is_dir() or not is_git_repo(project_root):
         return []
     now = cfg.now or datetime.now(UTC)
     days = cfg.retention_days_of(project_id) if cfg.retention_days_of else 7

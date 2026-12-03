@@ -89,6 +89,7 @@ from asf.orchestrator.budget import RunBudget
 from asf.orchestrator.code_loop import CodeLoopPolicy
 from asf.orchestrator.integration_wiring import wire_production_integration
 from asf.orchestrator.ports import ExecutionStore
+from asf.orchestrator.run_lifecycle import record_engine_event
 from asf.storage.mariadb import MariaDbConfig, MariaDbExecutionStore
 from asf.storage.memory import InMemoryStore
 from asf.tools.journal import JournalStore
@@ -881,10 +882,10 @@ def build_demo(
                 "; not reverted because the user edited them after ASF "
                 f"wrote them: {', '.join(outcome.conflicts)}"
             )
-        engine.record_event(
+        record_engine_event(
+            engine,
             outcome.run_id,
-            "WORKSPACE_JOURNAL",
-            message,
+            ("WORKSPACE_JOURNAL", message),
             metadata={
                 "workspaceMode": outcome.mode,
                 "journalState": outcome.journal_state,

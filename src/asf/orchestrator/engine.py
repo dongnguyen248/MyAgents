@@ -54,7 +54,6 @@ from asf.state_machine.graph import build_graph
 from asf.state_machine.machine import InvalidTransition, RunState, allowed_triggers, apply
 from asf.state_machine.status import kind_of, run_status, task_status
 from asf.state_machine.triggers import StageKind, Trigger
-from asf.tools.worktree_retention import branch_for_run
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
@@ -105,15 +104,11 @@ class Orchestrator:
         events: EventPublisher | None = None,
         metrics: MetricsRecorder | None = None,
     ) -> None:
-        if store is not None:
-            if approvals is not None:
-                raise ValueError("Persistent executions must use the store's approval repository")
-            approvals = ApprovalService(store.approvals, id_factory=new_id)
-        if any(step.requires_approval for step in definition.steps):
-            if approvals is None or approval_policy is None:
-                raise ValueError("Approval steps require ApprovalService and ApprovalPolicy")
-            if any(len(step.produces) != 1 for step in definition.steps if step.requires_approval):
-                raise ValueError("Approval steps must produce exactly one artifact type")
+        from asf.orchestrator.run_lifecycle import validate_orchestrator_init
+
+        approvals = validate_orchestrator_init(
+            definition, approvals, approval_policy, (store, new_id)
+        )
         self._definition = definition.model_copy(deep=True)
         self._graph = ci_escalation_graph(build_graph(self._definition), self._definition)
         self._code_loop = code_loop.model_copy(deep=True) if code_loop else None
@@ -129,11 +124,28 @@ class Orchestrator:
         self._active: set[str] = set()
         self._store = store
         self._actions = dict(actions or {})
-        self._events = events
-        self._metrics = metrics
+        self._telemetry: tuple[EventPublisher | None, MetricsRecorder | None] = (events, metrics)
         resolver_t = Callable[[WorkflowExecution], IntegrationContext | None] | None
-        self._integration_resolver: resolver_t = None
-        self._teams_reporter: Callable[[WorkflowExecution], bool | None] | None = None
+        reporter_t = Callable[[WorkflowExecution], bool | None] | None
+        self._integration: tuple[resolver_t, reporter_t] = (None, None)
+
+    @property
+    def _events(self) -> EventPublisher | None:
+        return self._telemetry[0]
+
+    @property
+    def _metrics(self) -> MetricsRecorder | None:
+        return self._telemetry[1]
+
+    @property
+    def _integration_resolver(
+        self,
+    ) -> Callable[[WorkflowExecution], IntegrationContext | None] | None:
+        return self._integration[0]
+
+    @property
+    def _teams_reporter(self) -> Callable[[WorkflowExecution], bool | None] | None:
+        return self._integration[1]
 
     def configure_integration(
         self,
@@ -142,8 +154,7 @@ class Orchestrator:
         teams_reporter: Callable[[WorkflowExecution], bool | None] | None = None,
     ) -> None:
         """Configure post-test Git/CI integration and terminal Teams reporting."""
-        self._integration_resolver = resolver
-        self._teams_reporter = teams_reporter
+        self._integration = (resolver, teams_reporter)
 
     def _settings(self) -> dict[str, Any]:
         # (see _comparable_settings for the load-time comparison)
@@ -197,24 +208,6 @@ class Orchestrator:
                 self._runs[run_id] = before
                 raise
 
-    def record_event(
-        self,
-        run_id: str,
-        event_type: str,
-        message: str,
-        *,
-        metadata: Mapping[str, Any] | None = None,
-    ) -> None:
-        """Append an activity event to a run outside a dispatch.
-
-        For platform actors that act on a run without running a
-        step — the API service's drive recording why it stopped —
-        so the event lands in the same trail (and outbox) as engine
-        events instead of only in a server log.
-        """
-        with self._edit(run_id) as run:
-            self._event(run, event_type, message, metadata=metadata)
-
     def _event(
         self,
         run: WorkflowExecution,
@@ -249,45 +242,14 @@ class Orchestrator:
         inputs: Mapping[str, dict[str, Any]] | None = None,
         context: Mapping[str, Any] | None = None,
     ) -> WorkflowExecution:
-        if not task_id.strip() or not project_id.strip():
-            raise ValueError("task_id and project_id must be nonblank")
-        if inputs is not None and set(inputs) - {s.id for s in self._definition.steps}:
-            raise ValueError("Inputs contain an unknown workflow step")
-        if self._code_loop is not None and inputs is not None:
-            steps = code_steps(self._definition)
-            ref = inputs.get(steps["implement"].id, {}).get("ref")
-            for step in steps.values():
-                supplied_ref = inputs.get(step.id, {}).get("ref", ref)
-                if supplied_ref != ref:
-                    raise ValueError("All code steps must use the same base ref")
-        now = self._now()
-        run_id = self._new_id()
-        if not run_id.strip() or run_id in self._runs:
-            raise ValueError("Run ID must be nonblank and unique")
-        run = WorkflowExecution(
-            id=run_id,
-            task_id=task_id,
-            project_id=project_id,
-            state=apply(self._graph, RunState.initial(), Trigger.START),
-            inputs=deepcopy(dict(inputs or {})),
-            context=deepcopy(dict(context or {})),
-            definition=self._definition.to_contract(),
-            settings=self._settings(),
-            started_at=now,
-            updated_at=now,
-            branch_name=branch_for_run(task_id, run_id),
-            target_branch=(
-                context.get("targetBranch")
-                if isinstance(context, Mapping) and isinstance(context.get("targetBranch"), str)
-                else None
+        from asf.orchestrator.run_lifecycle import StartExecutionRequest, start_execution
+
+        return start_execution(
+            self,
+            StartExecutionRequest(
+                task_id=task_id, project_id=project_id, inputs=inputs, context=context
             ),
         )
-        self._event(run, "WORKFLOW_STARTED", "Workflow execution started")
-        if self._store:
-            with self._store.transaction():
-                self._store.create_execution(run)
-        self._runs[run_id] = run
-        return run.snapshot()
 
     def get(self, run_id: str, *, copy: bool = True) -> WorkflowExecution:
         """The run, as an independent copy by default.
@@ -1078,104 +1040,10 @@ class Orchestrator:
         return self.get(run_id)
 
     def resume_failed(self, run_id: str) -> WorkflowExecution:
-        """Fork a FAILED run into a new execution that re-runs the failed step.
+        """Fork a FAILED run into a new execution that re-runs the failed step."""
+        from asf.orchestrator.run_lifecycle import resume_failed_execution
 
-        The source run stays untouched as the immutable record of the
-        failure. The new run carries over the source's inputs, context,
-        artifacts (latest and history), results, task-item progress and
-        revision counters, rewound to the stage the source was in when it
-        failed — approved SPEC/PLAN/TASK artifacts are reused and only
-        the failed step (and what follows it) executes again.
-        """
-        if run_id in self._active:
-            raise ValueError("A running dispatch cannot be resumed")
-        source = self._load(run_id)
-        if kind_of(self._graph, source.state.stage) != StageKind.FAILED:
-            raise ValueError(
-                f"Run '{run_id}' has not failed (stage {source.state.stage}); "
-                "only a failed run can be resumed",
-            )
-        if source.in_flight is not None:
-            raise ValueError(
-                "Interrupted dispatch requires explicit recover() before resume",
-            )
-        stage = self._failed_stage(source)
-        # An operator resuming a run that died in the code loop is
-        # explicitly granting it another round: the fix budget
-        # starts over (the spent FIX_STEP counter is dropped, like
-        # _next_item does between items) while the spec/plan/task
-        # revision counters are kept — those approvals are reused,
-        # not re-earned. retry_attempts is not carried over either
-        # (the fork constructor leaves it at 0).
-        revisions = dict(source.state.revisions)
-        fix_budget_reset = revisions.pop(FIX_STEP, None) is not None
-        # The failed step's dispatch-attempt counter also starts
-        # over, so its next STEP_STARTED reads "attempt 1", not a
-        # number accumulated across every fork of this run.
-        attempts = dict(source.attempts)
-        failed_step_id = FIX_STEP if stage in _LOOP_STAGES else None
-        if failed_step_id is None:
-            for step in self._definition.steps:
-                if stage in step.generated_stages():
-                    failed_step_id = step.id
-                    break
-        if failed_step_id is not None:
-            attempts.pop(failed_step_id, None)
-        now = self._now()
-        new_run_id = self._new_id()
-        if not new_run_id.strip() or new_run_id in self._runs:
-            raise ValueError("Run ID must be nonblank and unique")
-        run = WorkflowExecution(
-            id=new_run_id,
-            task_id=source.task_id,
-            project_id=source.project_id,
-            state=RunState(stage=stage, revisions=revisions),
-            inputs=deepcopy(source.inputs),
-            context=deepcopy(source.context),
-            artifacts=deepcopy(source.artifacts),
-            results=deepcopy(source.results),
-            errors=deepcopy(source.errors),
-            feedback=deepcopy(source.feedback),
-            attempts=attempts,
-            approval_id=(
-                source.approval_id if kind_of(self._graph, stage) == StageKind.REVIEW else None
-            ),
-            definition=self._definition.to_contract(),
-            settings=self._settings(),
-            started_at=now,
-            updated_at=now,
-            branch_name=source.branch_name or branch_for_run(source.task_id, source.id),
-            base_commit_sha=source.base_commit_sha,
-            target_branch=source.target_branch,
-            pushed_commit_sha=source.pushed_commit_sha,
-            ci_verified_commit_sha=source.ci_verified_commit_sha,
-            integration_steps=dict(source.integration_steps),
-            task_order=list(source.task_order),
-            item_index=source.item_index,
-            item_results=deepcopy(source.item_results),
-            artifact_history=deepcopy(source.artifact_history),
-            observations=deepcopy(source.observations),
-            recovery_notes=[
-                *source.recovery_notes,
-                f"Resumed from failed run {source.id}: re-running the step at {stage}",
-                *(
-                    ["Fix budget reset by operator resume: FIX_STEP counter back to 0"]
-                    if fix_budget_reset
-                    else []
-                ),
-            ],
-        )
-        self._event(
-            run,
-            "WORKFLOW_RESUMED",
-            f"Resumed from failed run {source.id}",
-            metadata={"beforeArtifactIds": list(run.artifact_history.keys())},
-        )
-        if self._store:
-            with self._store.transaction():
-                self._store.create_execution(run)
-        self._runs[new_run_id] = run
-        return run.snapshot()
+        return resume_failed_execution(self, run_id)
 
     def _failed_stage(self, run: WorkflowExecution) -> str:
         """The stage a FAILED run was in when it failed.

@@ -46,6 +46,38 @@ def _sandbox_python_value(profile: Any) -> str:
     return str(cfg.get("sandboxPython") or "")
 
 
+def list_project_branches_view(service: Any, project_id: str) -> dict[str, Any]:
+    """List repository branches for ``project_id``."""
+    from collections.abc import Mapping
+    from pathlib import Path
+
+    from asf.api.service import ProjectNotFoundError
+    from asf.tools.branch_integration import list_project_branches as _list_repo_branches
+
+    if project_id not in service._projects:
+        raise ProjectNotFoundError(f"Project '{project_id}' not found")
+    profile = getattr(service, "_project_profiles", {}).get(project_id) or {}
+    repo = profile.get("repository")
+    raw_path = repo.get("path") if isinstance(repo, Mapping) else None
+    repo_path = Path(str(raw_path).strip()) if raw_path and str(raw_path).strip() else None
+    return _list_repo_branches(project_id, repo_path)
+
+
+def apply_requested_cancel(service: Any, run_id: str) -> bool:
+    """Cancel ``run_id`` if a cancel was requested while driving; return True if cancelled."""
+    with service._drive_lock:
+        requested = run_id in service._cancel_requested
+        service._cancel_requested.discard(run_id)
+    if not requested:
+        return False
+    try:
+        service._engine.cancel(run_id)
+    except Exception:  # noqa: BLE001
+        return False
+    service._notify_run_terminal(run_id)
+    return True
+
+
 def refresh_test_configuration(service: Any, run: WorkflowExecution) -> None:
     """Reload safe operational keys from the project YAML and update run context."""
     reload_fn = getattr(service, "_reload_test_configuration", None)

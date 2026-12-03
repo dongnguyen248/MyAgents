@@ -119,7 +119,7 @@ from asf.tools.sandbox_python import (  # noqa: F401
     resolve_spawn_argv,
     scan_missing_modules_chunk,
 )
-from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, run_git
+from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, is_git_repo, run_git
 
 logger = logging.getLogger(__name__)
 
@@ -634,7 +634,7 @@ class LocalWorkspace:
         plain = self._roots.get(project_id)
         if plain is None or self._worktrees is None:
             return "direct"
-        return "worktree" if self._worktrees.is_git_repo(plain) else "direct"
+        return "worktree" if is_git_repo(plain) else "direct"
 
     def set_sandbox_settings(
         self,
@@ -785,7 +785,7 @@ class LocalWorkspace:
         Read-only: git is asked with --no-optional-locks, so neither
         history nor the index is ever modified.
         """
-        if not paths or self._worktrees is None or not self._worktrees.is_git_repo(root):
+        if not paths or self._worktrees is None or not is_git_repo(root):
             return
         output = run_git(root, "--no-optional-locks", "status", "--porcelain", "--", *paths)
         dirty = sorted(line[3:].strip().strip('"') for line in output.splitlines() if line.strip())

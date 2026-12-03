@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from asf.agents._shared.security import redact_text
@@ -32,7 +31,6 @@ from asf.api.service import (
     _WORKFLOW_TYPES,
     _ZERO_AGENT_METRICS,
     MetricsProtocol,
-    ProjectNotFoundError,
     _camelize,
     _iso,
     now_activity,
@@ -56,7 +54,6 @@ from asf.orchestrator.code_loop import ESCALATED_STAGE, FIX_STAGE, FIX_STEP, REW
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.run_report import detail_run_report
-from asf.tools.branch_integration import list_project_branches as _list_repo_branches
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
@@ -899,6 +896,20 @@ class QueriesMixin(QueueMixin):
         err = context.get("splitError")
         return split, err if isinstance(err, str) else None
 
+    @staticmethod
+    def _workflow_artifacts(run: WorkflowExecution, text_fn: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": artifact.id,
+                "type": artifact.type,
+                "name": artifact.name,
+                "version": artifact.version,
+                "createdBy": artifact.created_by,
+                "content": text_fn(artifact),
+            }
+            for artifact in run.artifact_history.values()
+        ]
+
     def _workflow_view(self, run: WorkflowExecution, *, detail: bool = False) -> dict[str, Any]:
         definition = self._definition(run)
         status = self._display_status(run)
@@ -925,38 +936,16 @@ class QueriesMixin(QueueMixin):
             "splitTotal": split.get("total"),
             "splitError": split_error,
             "modelTier": run.context.get("modelTier"),
-            # Approval gates this task asked to skip at creation; the
-            # matching approval steps render as "skipped" once passed.
             "skippedApprovals": self._skip_approvals_of(run),
             "currentActivity": self._current_activity(run, steps, detail=detail),
-            # What the run is waiting for (approval / escalation /
-            # retry / stall) and the drive's own state — the fields
-            # an operator needs before deciding what to do with a
-            # run that is not moving.
             **self._admission_fields(run, status),
             "driver": self._driver_view(run.id),
-            # Local workspace of the run when the assembly provides it.
             "workspace": self._workspace_info(run),
             **run_traceability_fields(run),
             "steps": steps,
             "startedAt": _iso(run.started_at),
             "updatedAt": _iso(run.updated_at),
-            # Full artifact history (every version, in creation order) with
-            # readable content, so a failed run can be diagnosed from the
-            # dashboard — e.g. the TEST_REPORT carries each test command's
-            # exit code and output. Before this, artifact content was only
-            # exposed on the approval view, leaving failed runs opaque.
-            "artifacts": [
-                {
-                    "id": artifact.id,
-                    "type": artifact.type,
-                    "name": artifact.name,
-                    "version": artifact.version,
-                    "createdBy": artifact.created_by,
-                    "content": self._artifact_text(artifact),
-                }
-                for artifact in run.artifact_history.values()
-            ],
+            "artifacts": self._workflow_artifacts(run, self._artifact_text),
         }
 
     def list_workflows(self) -> list[dict[str, Any]]:
@@ -1031,19 +1020,6 @@ class QueriesMixin(QueueMixin):
         if run is None:
             run = run_selection.select_current_run(runs, run_selection.task_run(workflow_id))
         return self._workflow_view(run, detail=True) if run is not None else None
-
-    # ------------------------------------------------------------------
-    # projects
-    # ------------------------------------------------------------------
-
-    def list_project_branches(self, project_id: str) -> dict[str, Any]:
-        if project_id not in self._projects:
-            raise ProjectNotFoundError(f"Project '{project_id}' not found")
-        profile = getattr(self, "_project_profiles", {}).get(project_id) or {}
-        repo = profile.get("repository")
-        raw_path = repo.get("path") if isinstance(repo, Mapping) else None
-        repo_path = Path(str(raw_path).strip()) if raw_path and str(raw_path).strip() else None
-        return _list_repo_branches(project_id, repo_path)
 
     def list_projects(self) -> list[dict[str, Any]]:
         runs = self._runs()

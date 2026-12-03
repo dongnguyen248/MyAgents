@@ -784,34 +784,12 @@ class CommandsMixin:
         return self.get_workflow(run_id)
 
     def _apply_requested_cancel(self, run_id: str) -> bool:
-        """Cancel ``run_id`` if a cancel was requested for it.
+        from asf.api.service.escalation_ops import apply_requested_cancel
 
-        Called by the drive between steps, when no dispatch is in
-        flight. Returns True when the run was cancelled.
-        """
-        with self._drive_lock:
-            requested = run_id in self._cancel_requested
-            self._cancel_requested.discard(run_id)
-        if not requested:
-            return False
-        try:
-            self._engine.cancel(run_id)
-        except Exception:
-            return False
-        self._notify_run_terminal(run_id)
-        return True
+        return apply_requested_cancel(self, run_id)
 
     def retry_run(self, run_id: str) -> dict[str, Any] | None:
-        """Start a fresh run of a finished run's task, with its original inputs.
-
-        A run is an immutable execution record and FAILED is terminal, so
-        "run it again" means a new execution of the same task rather than
-        resurrecting the old one. The engine persists each run's inputs, so
-        the retry replays exactly what the original run was given — the
-        requirement included — while the project context (test commands,
-        review rules) is rebuilt from the project's current configuration.
-        Only terminal runs qualify; a live run raises ``ValueError``.
-        """
+        """Start a fresh run of a finished run's task, with its original inputs."""
         run = self._engine.get(run_id)
         if run.state.stage not in _TERMINAL_STAGES:
             raise ValueError(
