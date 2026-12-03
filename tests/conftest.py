@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import os
 import shutil
 import subprocess
 import tempfile
@@ -10,6 +11,8 @@ from functools import lru_cache
 from pathlib import Path
 
 import pytest
+
+_ALLOWED_TEST_FLAGS = frozenset({"ASF_RUN_SMOKE", "ASF_TEST_MARIADB", "ASF_UPDATE_GOLDENS"})
 
 _FAST_GIT_CONFIG = (
     ("core.fsync", "false"),
@@ -64,3 +67,17 @@ def copy_fast_git_repo(dest: Path, *, branch: str = "main", bare: bool = False) 
 def git_template_repo() -> Path:
     """Session-scoped template git repository with fast test config."""
     return _cached_git_template("main", False)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_env_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Isolate tests from operator ASF_* env vars and local data/projects directories."""
+    for key in list(os.environ):
+        if (
+            key.startswith("ASF_")
+            and key not in _ALLOWED_TEST_FLAGS
+            and not key.startswith("ASF_MARIADB_")
+        ):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ASF_PROJECTS_DIR", str(tmp_path / "_hermetic_projects"))
+    monkeypatch.setenv("ASF_DATA_DIR", str(tmp_path / "_hermetic_data"))
