@@ -175,6 +175,7 @@ export interface CiReportView {
   commitSha: string;
   pipelineUrl: string;
   classification: 'CODE' | 'INFRA' | 'FLAKY' | 'ENV' | 'CONFIG' | 'UNKNOWN' | string;
+  classificationReason?: string;
   evidence: string[];
   logsUnavailable?: boolean;
   checks?: { name?: string; status?: string; conclusion?: string }[];

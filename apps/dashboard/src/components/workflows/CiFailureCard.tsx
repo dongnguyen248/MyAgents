@@ -67,6 +67,7 @@ function CiReportBody({ report }: { report: CiReportView }) {
   return (
     <div>
       <CiReportHeader report={report} />
+      {report.classificationReason ? <p className="muted small">{report.classificationReason}</p> : null}
       {report.logsUnavailable ? <p>CI job logs unavailable from provider.</p> : null}
       {report.evidence.length > 0 ? (
         <ul>

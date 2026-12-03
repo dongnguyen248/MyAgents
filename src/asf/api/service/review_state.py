@@ -292,6 +292,7 @@ def _extract_ci_report_view(run: WorkflowExecution) -> dict[str, Any] | None:
         "commitSha": str(report.get("commitSha") or ""),
         "pipelineUrl": str(report.get("pipelineUrl") or ""),
         "classification": str(report.get("classification") or "UNKNOWN"),
+        "classificationReason": redact_text(str(report.get("classificationReason") or "")),
         "evidence": _safe_ci_evidence(report),
         "logsUnavailable": bool(report.get("logsUnavailable")),
         "checks": list(raw_checks) if isinstance(raw_checks, list) else [],

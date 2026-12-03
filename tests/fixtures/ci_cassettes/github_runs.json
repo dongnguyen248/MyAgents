@@ -1,0 +1,12 @@
+{
+  "workflow_runs": [
+    {
+      "id": 90012345,
+      "name": "CI",
+      "head_sha": "0123456789abcdef0123456789abcdef01234567",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/example-org/example-repo/actions/runs/90012345"
+    }
+  ]
+}

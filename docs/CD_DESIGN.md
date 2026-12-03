@@ -22,7 +22,8 @@
 - **Least Privilege**: Separate scoped tokens for `staging` and `prod` deployers; `FixAgent` remains blocked from modifying deployment manifests unless explicitly allowlisted.
 - **Audit Trail**: Every deploy, approval, health-check result, and rollback emits structured `ActivityEvent` records (`DEPLOY_STARTED`, `DEPLOY_HEALTH_FAILED`, `DEPLOY_ROLLED_BACK`, `DEPLOY_COMPLETED`).
 
-## 4. Open Questions for Operator Before Coding
-1. Which target platform(s) should be supported first (GitHub Deployments API, Kubernetes/Helm, Docker Compose over SSH, or Cloud Run)?
-2. Should `staging` auto-deploy by default or also require human approval?
-3. What health-check contract (HTTP 200 endpoint vs. provider deployment status) should be the primary signal for rollback?
+## 4. Quyết định cần operator (trước khi viết code CD)
+1. **Nền tảng đích**: Hỗ trợ trước GitHub Deployments API, Kubernetes/Helm, Docker Compose qua SSH, hay Cloud Run?
+2. **Cơ chế approval**: `staging` tự động deploy sau khi CI pass hay cũng bắt buộc human approval như `prod`?
+3. **Health-check**: Dùng HTTP 200 endpoint, provider deployment status, hay cả hai, và timeout bao nhiêu giây?
+4. **Rollback**: Chạy lệnh rollback do operator cấu hình hay dùng provider API rollback về `previousReleaseSha`?

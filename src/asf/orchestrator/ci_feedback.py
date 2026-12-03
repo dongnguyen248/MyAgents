@@ -271,6 +271,7 @@ def _build_ci_payload(
         "checks": checks,
         "failedJobs": jobs,
         "classification": analysis.classification,
+        "classificationReason": analysis.reason,
         "evidence": list(analysis.evidence),
         "logsUnavailable": logs_unavailable,
         "failureSignature": analysis.failure_signature,
