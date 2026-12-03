@@ -39,6 +39,11 @@ export function isCiEscalation(workflow: Workflow): boolean {
   return workflow.waiting?.stage === 'CI_ESCALATED';
 }
 
+export function isTestTimeoutStop(workflow: Workflow): boolean {
+  const reason = workflow.waiting?.escalationReason;
+  return reason === 'TEST_TIMEOUT' || reason === 'COMMAND_TIMEOUT';
+}
+
 export function isEnvFailureStop(workflow: Workflow): boolean {
   const reason = workflow.waiting?.escalationReason;
   return reason === 'ENV_FAILURE' || reason === 'PROVIDER_UNREACHABLE';
@@ -46,7 +51,9 @@ export function isEnvFailureStop(workflow: Workflow): boolean {
 
 export function isTestStop(workflow: Workflow): boolean {
   return (
-    !isEnvFailureStop(workflow) && escalationButtonsFor(workflow.waiting).includes('skip_tests')
+    !isEnvFailureStop(workflow) &&
+    !isTestTimeoutStop(workflow) &&
+    escalationButtonsFor(workflow.waiting).includes('skip_tests')
   );
 }
 
@@ -58,6 +65,17 @@ const TEST_STOP_SUMMARY =
 const ENV_FAILURE_SUMMARY =
   'The test step failed due to an environment or baseline issue (no code fix was attempted). ' +
   'Fix the environment and retest/resume, or replace the test commands.';
+
+const TEST_TIMEOUT_SUMMARY =
+  'A test command exceeded its timeout (TEST_TIMEOUT) and no code fix was attempted. ' +
+  'Increase the command timeout with [900s] via Replace test commands, or Retest/Cancel.';
+
+const TIMEOUT_REASON_SUMMARIES: Record<string, string> = {
+  WORKFLOW_STEP_TIMEOUT:
+    'The overall workflow step deadline (WORKFLOW_STEP_TIMEOUT) was reached before the agent returned.',
+  LLM_TIMEOUT:
+    'The LLM provider request timed out (LLM_TIMEOUT) before returning a response.',
+};
 
 /** The summary for a reviewer failure whose cause the backend
  * carried on the waiting block; null when there is no cause. */
@@ -92,8 +110,15 @@ function reviewEscalationSummary(waiting: WorkflowWaiting | null | undefined): s
 
 /** The panel's opening line, worded for the kind of escalation. */
 export function escalationSummaryFor(workflow: Workflow): string {
+  if (isTestTimeoutStop(workflow)) {
+    return TEST_TIMEOUT_SUMMARY;
+  }
   if (isEnvFailureStop(workflow)) {
     return ENV_FAILURE_SUMMARY;
+  }
+  const reason = workflow.waiting?.escalationReason;
+  if (reason && reason in TIMEOUT_REASON_SUMMARIES) {
+    return TIMEOUT_REASON_SUMMARIES[reason];
   }
   if (isTestStop(workflow)) {
     return TEST_STOP_SUMMARY;

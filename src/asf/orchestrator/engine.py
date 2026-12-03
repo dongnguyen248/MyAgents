@@ -613,12 +613,13 @@ class Orchestrator:
                     )
                 inputs["previousFixError"] = summary
         request_metadata = self._step_request_metadata(run, step, attempt)
-        if step.timeout is not None:
+        effective_timeout = _effective_step_timeout(step, run)
+        if effective_timeout is not None:
             # The step's configured timeout becomes a live deadline:
             # BaseAgent turns it into per-call remaining time for the
             # gateway instead of the timeout only being checked after
             # the agent returns.
-            request_metadata["stepTimeoutSeconds"] = step.timeout
+            request_metadata["stepTimeoutSeconds"] = effective_timeout
         request = AgentRequest(
             request_id=run.in_flight or self._new_id(),
             task_id=run.task_id,
@@ -1220,6 +1221,26 @@ class Orchestrator:
                 "Observation delivery failed; record remains pending",
             )
         return self.get(run_id)
+
+
+def _effective_step_timeout(step: WorkflowStepDef, run: WorkflowExecution) -> int | None:
+    if step.agent_type != "test":
+        return step.timeout
+    project = run.context.get("project")
+    if not isinstance(project, dict):
+        return step.timeout
+    step_cfg = project.get("testStepTimeoutSeconds")
+    needed = step_cfg if type(step_cfg) is int and step_cfg > 0 else _sum_command_timeouts(project)
+    if step.timeout is None:
+        return needed or None
+    return max(step.timeout, needed)
+
+
+def _sum_command_timeouts(project: dict[str, Any]) -> int:
+    cmds = project.get("testCommands")
+    if not isinstance(cmds, list):
+        return 0
+    return sum(c.get("timeoutSeconds", 300) if isinstance(c, dict) else 300 for c in cmds)
 
 
 def _execute_step_with_hooks(

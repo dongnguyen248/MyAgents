@@ -24,9 +24,24 @@ const NO_TESTS_COPY =
   'applies to an item whose tests actually run. Every skip and its reason are recorded on the ' +
   'run and stated in the merge request.';
 
+const TEST_TIMEOUT_COPY =
+  'A test command timed out (TEST_TIMEOUT) and no code fix was attempted. ' +
+  'Partial output is captured in the test report. Increase the timeout prefix ' +
+  '(for example [900s] pytest -q) via Replace test commands, or Retest / Cancel.';
+
 export function testStopViewModel(workflow: Workflow): TestStopViewModel {
   const reason = workflow.waiting?.escalationReason;
-  const envFailure = reason === 'ENV_FAILURE' || reason === 'PROVIDER_UNREACHABLE';
+  const testTimeout = reason === 'TEST_TIMEOUT' || reason === 'COMMAND_TIMEOUT';
+  const envFailure = testTimeout || reason === 'ENV_FAILURE' || reason === 'PROVIDER_UNREACHABLE';
+  if (testTimeout) {
+    return {
+      envFailure: true,
+      title: 'Test command timed out (TEST_TIMEOUT) — a decision is needed',
+      bodyCopy: TEST_TIMEOUT_COPY,
+      reasonLabel: 'Reason (required for retest/resume)',
+      reasonPlaceholder: 'What changed in the test command or environment?',
+    };
+  }
   return {
     envFailure,
     title: envFailure

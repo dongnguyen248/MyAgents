@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { escalationReasonError } from '../src/lib/approvalSettings.ts';
 import {
   escalationButtonsFor,
+  escalationSummaryFor,
   isEnvFailureStop,
   isTestStop,
 } from '../src/lib/escalationActions.ts';
@@ -269,4 +270,21 @@ test('testProgressSummary formats mm:ss timer and flags <20% remaining', () => {
     timeoutSeconds: 600,
   });
   assert.equal(low.lowBudget, true);
+});
+
+test('escalationSummaryFor and testStopViewModel distinguish TEST_TIMEOUT, WORKFLOW_STEP_TIMEOUT, and LLM_TIMEOUT', () => {
+  const testTimeoutWf = makeWorkflow({
+    escalationReason: 'TEST_TIMEOUT',
+    suggestedActions: ['resume', 'replace_test_commands', 'cancel'],
+  });
+  assert.match(escalationSummaryFor(testTimeoutWf), /TEST_TIMEOUT/);
+  const vm = testStopViewModel(testTimeoutWf);
+  assert.equal(vm.envFailure, true);
+  assert.match(vm.title, /TEST_TIMEOUT/);
+
+  const stepTimeoutWf = makeWorkflow({ escalationReason: 'WORKFLOW_STEP_TIMEOUT' });
+  assert.match(escalationSummaryFor(stepTimeoutWf), /WORKFLOW_STEP_TIMEOUT/);
+
+  const llmTimeoutWf = makeWorkflow({ escalationReason: 'LLM_TIMEOUT' });
+  assert.match(escalationSummaryFor(llmTimeoutWf), /LLM_TIMEOUT/);
 });

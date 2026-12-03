@@ -247,24 +247,32 @@ def _finalise_actions(
 
 
 def _test_stop_waiting(run: WorkflowExecution, waiting: dict[str, Any]) -> None:
-    """A test stop (NO_TESTS or ENV_FAILURE) is decided on test commands or retest,
-    not on fix budget: pass redacted baked commands for operator replacement."""
+    """A test stop (NO_TESTS, ENV_FAILURE, TEST_TIMEOUT) is decided on test commands or retest."""
     waiting["budget"] = None
-    if waiting.get("escalationReason") == "ENV_FAILURE":
+    reason = waiting.get("escalationReason")
+    if reason in ("ENV_FAILURE", "TEST_TIMEOUT", "COMMAND_TIMEOUT"):
         waiting["suggestedActions"] = ["resume", "replace_test_commands", "cancel"]
     else:
         waiting["suggestedActions"] = ["skip_tests", "replace_test_commands", "cancel"]
     waiting["testCommands"] = _baked_test_commands(run)
 
 
-def _baked_test_commands(run: WorkflowExecution) -> list[list[str]]:
+def _baked_test_commands(run: WorkflowExecution) -> list[Any]:
     project = run.context.get("project")
     if not isinstance(project, dict):
         return []
     commands = project.get("testCommands")
     if not isinstance(commands, list):
         return []
-    return [[redact_text(str(arg)) for arg in argv] for argv in commands if isinstance(argv, list)]
+    baked: list[Any] = []
+    for entry in commands:
+        if isinstance(entry, list):
+            baked.append([redact_text(str(arg)) for arg in entry])
+        elif isinstance(entry, dict) and isinstance(entry.get("argv"), list):
+            item = dict(entry)
+            item["argv"] = [redact_text(str(arg)) for arg in entry["argv"]]
+            baked.append(item)
+    return baked
 
 
 def is_human_wait(run: WorkflowExecution, step: WorkflowStepDef | None) -> bool:

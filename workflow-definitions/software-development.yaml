@@ -81,6 +81,7 @@ steps:
     type: AGENT
     stage: TESTING
     agentType: test
+    timeout: 7200
     requiresApproval: false
     configuration: {}
     consumes:
