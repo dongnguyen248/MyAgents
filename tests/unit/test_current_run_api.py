@@ -16,9 +16,14 @@ import pytest
 
 pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
 
-from asf.api.demo import build_demo
-from asf.contracts.models import PlatformError
-from asf.state_machine.machine import RunState
+from asf.api.demo import build_demo  # noqa: E402
+from asf.contracts.models import PlatformError  # noqa: E402
+from asf.state_machine.machine import RunState  # noqa: E402
+
+pytestmark = [
+    pytest.mark.requires_api,
+    pytest.mark.xdist_group("current_run_api"),
+]
 
 BASE = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
 

@@ -66,7 +66,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          pytest -n auto -q -m "not windows_smoke" --cov=asf --cov-report=term-missing | tee pytest.out
+          pytest -n auto --dist loadscope -q -m "not windows_smoke" --cov=asf --cov-report=term-missing | tee pytest.out
           if grep -qE "requires the (api|mariadb) extra" pytest.out; then
             echo "ERROR: tests skipped due to missing extras!"
             exit 1

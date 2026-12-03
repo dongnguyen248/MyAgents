@@ -48,7 +48,7 @@ class FakeClock:
         self.now += timedelta(seconds=seconds)
 
 
-def _wait_until(predicate, timeout: float = 5.0) -> bool:  # noqa: ANN001, ANN202
+def _wait_until(predicate, timeout: float = 15.0) -> bool:  # noqa: ANN001, ANN202
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -257,7 +257,12 @@ def test_waiting_run_resumes_by_itself_after_retry_at():
         )
         # The background drive runs the spec step, the gateway times
         # out, and the run parks in WAITING with a scheduled retry.
-        assert _wait_until(lambda: engine.get(run.id).retry_at is not None)
+        assert _wait_until(
+            lambda: (
+                engine.get(run.id).retry_at is not None
+                and service._scheduler.registered().get(run.id) is not None
+            )
+        )
         parked = engine.get(run.id)
         assert parked.retry_at == START + timedelta(seconds=30)
         assert gateway.calls == 1

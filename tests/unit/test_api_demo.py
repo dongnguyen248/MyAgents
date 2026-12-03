@@ -407,6 +407,7 @@ def test_resume_run_continues_from_the_failed_step(
 
 def test_resume_run_rejects_a_run_that_has_not_failed(tmp_path: Path):
     service, _engine, _store = build_demo(tmp_path, ephemeral=True)
+    service._drive_in_background = lambda _run_id: None
     run = service.start_run(
         "active-task-2",
         "vhpc",
