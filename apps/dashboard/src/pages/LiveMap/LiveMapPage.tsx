@@ -1,4 +1,5 @@
 import { Card, PageHeader } from '../../components/common/Layout';
+import { WorkflowStatusBadge } from '../../components/workflows/WorkflowStatusBadge';
 import { MapCanvas } from '../../components/livemap/MapCanvas';
 import { MapFeed } from '../../components/livemap/MapFeed';
 import { AgentList, EntryDetail } from '../../components/livemap/MapSidePanel';
@@ -46,16 +47,18 @@ function RunPicker({
 function SideStack({
   board,
   hosting,
+  runStatus,
   selection,
 }: {
   board: BoardState;
   hosting: MapHosting | null;
+  runStatus: string;
   selection: MapSelection;
 }) {
   return (
     <div className="stack">
       <Card title="Agents">
-        <AgentList agents={agentStates(board)} onPick={selection.pickAgent} />
+        <AgentList agents={agentStates(board)} runStatus={runStatus} onPick={selection.pickAgent} />
       </Card>
       <FeedCard board={board} selection={selection} />
       <Card title="Detail">
@@ -104,7 +107,12 @@ function MapLayout({ live, selection }: { live: LiveMapData; selection: MapSelec
           />
         </Card>
       </div>
-      <SideStack board={live.board} hosting={live.hosting} selection={selection} />
+      <SideStack
+        board={live.board}
+        hosting={live.hosting}
+        runStatus={live.runStatus}
+        selection={selection}
+      />
     </div>
   );
 }
@@ -130,7 +138,12 @@ export function LiveMapPage() {
       <PageHeader
         title="Live map"
         subtitle="What each agent is doing right now: pulses are metadata only - names, never content."
-        actions={<RunPicker workflows={workflows} runId={runId} onRunId={setRunId} />}
+        actions={
+          <div className="filters">
+            {live.runStatus && <WorkflowStatusBadge status={live.runStatus as Workflow['status']} />}
+            <RunPicker workflows={workflows} runId={runId} onRunId={setRunId} />
+          </div>
+        }
       />
       {showMissed ? <MissedCard /> : <MapLayout live={live} selection={selection} />}
     </>

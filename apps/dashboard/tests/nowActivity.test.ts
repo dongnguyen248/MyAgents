@@ -188,7 +188,10 @@ test('quietHint fires only for working phases past the threshold', () => {
   assert.equal(quietHint(withEvent, NOW), null);
   // A test run can go quiet too (but still shows no attempt segment).
   const testing = activity({ phase: 'RUNNING_TESTS', agentName: 'Test Agent', model: null });
-  assert.ok(quietHint(testing, NOW + 86_400_000)?.startsWith('No activity for'));
+  const testHint = quietHint(testing, NOW + 86_400_000);
+  assert.ok(testHint?.startsWith('No activity for'));
+  assert.ok(testHint?.endsWith('waiting for next test heartbeat.'));
+  assert.ok(!testHint?.includes('long model calls'));
   // Human waits, stalls and stops never earn the hint.
   for (const phase of ['WAITING_FOR_APPROVAL', 'STALLED', 'ESCALATED', 'PAUSED'] as const) {
     assert.equal(quietHint(activity({ phase }), NOW + 86_400_000), null, phase);

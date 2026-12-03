@@ -4,6 +4,7 @@ import { useTaskQueue } from '../../features/task-queue';
 import { cancelWorkflow, driveWorkflow } from '../../features/workflow-monitoring';
 import type { QueueActiveRun } from '../../types/queue';
 import type { Workflow } from '../../types/workflow';
+import { clock, elapsed } from '../../utils/format';
 import { Card } from '../common/Layout';
 
 function ActiveHolderRow({
@@ -123,26 +124,65 @@ function useAdoptAction(workflowId: string, onAdopted: () => void) {
   return { busy, error, adopt };
 }
 
+function StalledActions({
+  busy,
+  cancelBusy,
+  onAdopt,
+  onCancel,
+}: {
+  busy: boolean;
+  cancelBusy?: boolean;
+  onAdopt: () => void;
+  onCancel?: () => void;
+}) {
+  return (
+    <div className="filters">
+      <button type="button" className="btn btn-primary" disabled={busy} onClick={onAdopt}>
+        {busy ? 'Adopting…' : 'Adopt'}
+      </button>
+      {onCancel && (
+        <button type="button" className="btn" disabled={busy || cancelBusy} onClick={onCancel}>
+          {cancelBusy ? 'Cancelling…' : 'Cancel'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function stalledReasonText(waiting: NonNullable<Workflow['waiting']>): string {
+  const reasonText = waiting.reason || 'No drive is advancing this run';
+  const stopSuffix =
+    waiting.lastStopReason && !reasonText.includes(waiting.lastStopReason)
+      ? ` (${waiting.lastStopReason})`
+      : '';
+  return `${reasonText}${stopSuffix}`;
+}
+
 export function StalledAlert({
   workflow,
   onAdopted,
+  onCancel,
+  cancelBusy,
 }: {
   workflow: Workflow;
   onAdopted: () => void;
+  onCancel?: () => void;
+  cancelBusy?: boolean;
 }) {
   const { busy, error, adopt } = useAdoptAction(workflow.id, onAdopted);
-  if (workflow.waiting?.kind !== 'STALLED') {
+  const waiting = workflow.waiting;
+  if (waiting?.kind !== 'STALLED') {
     return null;
   }
+  const heartbeatAt = workflow.currentActivity?.lastEventAt ?? waiting.since;
   return (
     <div className="alert alert-danger" role="alert">
-      <strong>Stalled</strong> — {workflow.waiting.reason || 'No drive is advancing this run'}
-      {error ? <p>{error}</p> : null}
-      <div className="filters">
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={adopt}>
-          {busy ? 'Adopting…' : 'Adopt'}
-        </button>
+      <div><strong>Stalled</strong> — {stalledReasonText(waiting)}</div>
+      <div className="muted small">
+        Last heartbeat: {elapsed(heartbeatAt)} ago ({clock(heartbeatAt, true)})
       </div>
+      {error && <p>{error}</p>}
+      <StalledActions busy={busy} cancelBusy={cancelBusy} onAdopt={adopt} onCancel={onCancel} />
     </div>
   );
 }

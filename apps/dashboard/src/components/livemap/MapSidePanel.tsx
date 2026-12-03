@@ -12,31 +12,52 @@ function agentStatusText(status: AgentState['status']): string {
   return 'done';
 }
 
+function AgentRow({
+  agent,
+  onPick,
+}: {
+  agent: AgentState;
+  onPick: (agentId: string) => void;
+}) {
+  return (
+    <li>
+      <button type="button" className="lm-agent-row" onClick={() => onPick(agent.agentId)}>
+        <span className="lm-dot" style={{ background: agentColor(agent.agentId) }} />
+        <span className="lm-agent-name">{agent.agentId}</span>
+        <span className={`lm-agent-status ${agent.status}`}>{agentStatusText(agent.status)}</span>
+        <span className="lm-row-time">{formatDuration(agent.totalMs)}</span>
+      </button>
+    </li>
+  );
+}
+
 export function AgentList({
   agents,
+  runStatus,
   onPick,
 }: {
   agents: AgentState[];
+  runStatus?: string;
   onPick: (agentId: string) => void;
 }) {
   if (agents.length === 0) {
     return <p className="muted">No agent has run yet.</p>;
   }
+  const allDone = agents.every((a) => a.status === 'done');
+  const stillActive = runStatus === 'RUNNING' || runStatus === 'STALLED';
   return (
-    <ul className="lm-agents">
-      {agents.map((agent) => (
-        <li key={agent.agentId}>
-          <button type="button" className="lm-agent-row" onClick={() => onPick(agent.agentId)}>
-            <span className="lm-dot" style={{ background: agentColor(agent.agentId) }} />
-            <span className="lm-agent-name">{agent.agentId}</span>
-            <span className={`lm-agent-status ${agent.status}`}>
-              {agentStatusText(agent.status)}
-            </span>
-            <span className="lm-row-time">{formatDuration(agent.totalMs)}</span>
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      {allDone && stillActive && (
+        <p className="muted small">
+          Run status is {runStatus} — waiting for active step.
+        </p>
+      )}
+      <ul className="lm-agents">
+        {agents.map((agent) => (
+          <AgentRow key={agent.agentId} agent={agent} onPick={onPick} />
+        ))}
+      </ul>
+    </>
   );
 }
 

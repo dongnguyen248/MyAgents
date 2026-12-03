@@ -200,13 +200,18 @@ def waiting_running_or_stalled(
     if status == "RUNNING" and service._queue.position_of(run.id) is not None:
         return build_queue_waiting(service, run)
     if service._is_stalled(run, status):
+        stop_reason = (service._driver_info.get(run.id) or {}).get("lastStopReason")
         waiting["kind"] = "STALLED"
         waiting["suggestedActions"] = ["adopt", "cancel"]
-        waiting["reason"] = (
-            "Step in flight longer than the watchdog limit"
-            if run.in_flight is not None
-            else "No drive is advancing this run"
-        )
+        waiting["lastStopReason"] = stop_reason
+        if stop_reason == "lost_race":
+            waiting["reason"] = "Drive stopped: lost_race (run was modified by another writer)"
+        else:
+            waiting["reason"] = (
+                "Step in flight longer than the watchdog limit"
+                if run.in_flight is not None
+                else "No drive is advancing this run"
+            )
         return waiting
     waiting["kind"], waiting["suggestedActions"] = waiting_fallthrough(status)
     return waiting
@@ -295,6 +300,7 @@ def _run_offloaded_test(service: Any, run_id: str) -> None:
                 info["lastTickAt"] = service._clock().isoformat()
     except ConcurrentModificationError:
         _logger.warning("Test offload for %s lost claim to another writer", run_id)
+        service._note_drive_stop(run_id, "lost_race", record=True)
     except Exception:
         _logger.exception("Test offload failed unexpectedly for run %s", run_id)
     finally:

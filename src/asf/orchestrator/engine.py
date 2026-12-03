@@ -420,11 +420,7 @@ class Orchestrator:
         # stale: drop it and fail loudly instead of overwriting.
         with self._store.transaction() if self._store else nullcontext():
             stored = self._load(run_id)
-            if stored.in_flight != token:
-                raise ConcurrentModificationError(
-                    f"Run '{run_id}' changed hands while its dispatch"
-                    " executed; the dispatch result was discarded",
-                )
+            _verify_and_sync_claim(stored, claimed, token)
             apply_review_result(self, claimed, review_result)
             if claimed._pending_approval is not None:
                 # The deferred approval request, created here so it
@@ -1216,6 +1212,23 @@ def _effective_step_timeout(step: WorkflowStepDef, run: WorkflowExecution) -> in
     step_cfg = project.get("testStepTimeoutSeconds")
     needed = step_cfg if type(step_cfg) is int and step_cfg > 0 else _sum_command_timeouts(project)
     return needed or None if step.timeout is None else max(step.timeout, needed)
+
+
+def _verify_and_sync_claim(
+    stored: WorkflowExecution, claimed: WorkflowExecution, token: str
+) -> None:
+    """Verify claim ownership and sync TEST_PROGRESS heartbeats committed during dispatch."""
+    if stored.in_flight != token:
+        raise ConcurrentModificationError(
+            f"Run '{stored.id}' changed hands while its dispatch"
+            " executed; the dispatch result was discarded",
+        )
+    claimed.version = stored.version
+    seen_ids = {obs.id for obs in claimed.observations}
+    for obs in stored.observations:
+        if obs.id not in seen_ids and obs.event and obs.event.event_type == "TEST_PROGRESS":
+            claimed.observations.append(obs)
+            seen_ids.add(obs.id)
 
 
 def _sum_command_timeouts(project: dict[str, Any]) -> int:

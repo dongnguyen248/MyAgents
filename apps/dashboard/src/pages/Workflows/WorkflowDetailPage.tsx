@@ -112,7 +112,12 @@ export function WorkflowDetailPage() {
               actions={<><WorkflowStatusBadge status={workflow.status} queuePosition={workflow.queue?.position} /><RunLabel workflow={workflow} /><Link className="btn" to={`/tasks/${workflow.taskId}`}>Open task</Link></>}
             />
             <WorkflowErrorBanner workflow={workflow} />
-            <StalledAlert workflow={workflow} onAdopted={detail.reload} />
+            <StalledAlert
+              workflow={workflow}
+              onAdopted={detail.reload}
+              onCancel={cancel}
+              cancelBusy={cancelling}
+            />
             <SlotHoldersCard workflow={workflow} onChanged={detail.reload} />
             <TestProgressBanner workflow={workflow} />
             <EscalatedPanel

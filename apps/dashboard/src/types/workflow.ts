@@ -125,6 +125,7 @@ export interface WorkflowWaiting {
     | 'NONE';
   since: string;
   reason?: string | null;
+  lastStopReason?: string | null;
   retryAt?: string | null;
   budget?: { used: number; max: number } | null;
   suggestedActions: string[];
