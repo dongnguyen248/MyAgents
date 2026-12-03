@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
 from asf.configuration.secrets import SecretRef
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigModel(BaseModel):
@@ -105,6 +108,11 @@ class RetryPolicySettings(ConfigModel):
                 raise ValueError(
                     f"Unknown retryOn code(s): {', '.join(unknown)}. "
                     f"Valid codes: {', '.join(sorted(valid))}"
+                )
+            if "COMMAND_TIMEOUT" in self.retry_on:
+                logger.warning(
+                    "COMMAND_TIMEOUT in retryOn is deprecated; command timeouts are capped at "
+                    "1 retry and test timeouts escalate via TEST_TIMEOUT"
                 )
         return self
 

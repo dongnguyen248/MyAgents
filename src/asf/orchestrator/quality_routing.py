@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_VERDICTS = {
     "review": ("APPROVE", "CHANGES_REQUESTED"),
-    "test": ("PASS", "FAIL", "NO_TESTS"),
+    "test": ("PASS", "FAIL", "NO_TESTS", "TIMEOUT"),
 }
 _EXPECTED_VERDICTS = {"review": "APPROVE", "test": "PASS"}
 
@@ -74,15 +74,19 @@ def _route_verdict(
     verdict = result.output.get("verdict") if isinstance(result.output, dict) else None
     if verdict == "NO_TESTS":
         _handle_no_tests(engine, run, result)
-    elif verdict != _EXPECTED_VERDICTS[step.agent_type or ""]:
+        return
+    if verdict == "TIMEOUT":
+        _handle_test_timeout(engine, run, result)
+        return
+    if verdict != _EXPECTED_VERDICTS[step.agent_type or ""]:
         if step.agent_type == "test":
             _route_test_failure(engine, run)
         else:
             engine._request_fix(run)
-    elif step.agent_type == "test" and engine._next_item(run):
         return
-    else:
-        run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+    if step.agent_type == "test" and engine._next_item(run):
+        return
+    run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
 
 
 def _env_escalation_metadata(summary: Any) -> dict[str, Any]:
@@ -123,6 +127,28 @@ def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
         logger.warning("Run %s: %s", run.id, note)
         run.recovery_notes.append(note)
     engine._request_fix(run)
+
+
+def _handle_test_timeout(engine: Orchestrator, run: WorkflowExecution, result: AgentResult) -> None:
+    """Park the run at TEST_ESCALATED on command timeout without burning fix budget."""
+    output = result.output if isinstance(result.output, dict) else {}
+    cmd = redact_text(str(output.get("timedOutCommand") or "the configured test command"))
+    metadata: dict[str, Any] = {
+        "reason": BlockedReason.TEST_TIMEOUT.value,
+        "timedOutCommand": cmd,
+        "suggestedActions": ["replace_test_commands", "retest", "cancel"],
+    }
+    for key in ("timeoutSeconds", "durationMs", "lastRunningTest"):
+        if output.get(key) is not None:
+            value = output[key]
+            metadata[key] = redact_text(value) if isinstance(value, str) else value
+    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    engine._event(
+        run,
+        "WORKFLOW_ESCALATED",
+        f"Test command timed out: '{cmd}' — waiting for operator",
+        metadata=metadata,
+    )
 
 
 def _handle_no_tests(engine: Orchestrator, run: WorkflowExecution, result: AgentResult) -> None:

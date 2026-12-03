@@ -869,17 +869,7 @@ class Orchestrator:
     ) -> bool:
         policy = self._effective_retry_policy(step)
         run.retry_attempts += 1
-        if (
-            policy is None
-            or result.status != "FAILED"
-            or not result.errors
-            or run.retry_attempts >= policy.max_attempts
-            or any(not error.retryable for error in result.errors)
-            or (
-                policy.retry_on is not None
-                and any(error.code not in policy.retry_on for error in result.errors)
-            )
-        ):
+        if policy is None or _retry_disallowed(policy, run, result):
             return False
         # Clock-driven scheduling: tick never sleeps or calls the provider before due time.
         delay = compute_retry_delay_seconds(policy, run.retry_attempts, result.errors)
@@ -1222,3 +1212,21 @@ class Orchestrator:
                 "Observation delivery failed; record remains pending",
             )
         return self.get(run_id)
+
+
+def _retry_disallowed(policy: Any, run: WorkflowExecution, result: AgentResult) -> bool:
+    if result.status != "FAILED" or not result.errors or run.retry_attempts >= policy.max_attempts:
+        return True
+    if any(not error.retryable for error in result.errors):
+        return True
+    if _code_disallowed(policy, result.errors):
+        return True
+    return run.retry_attempts > 1 and any(
+        error.code == "COMMAND_TIMEOUT" for error in result.errors
+    )
+
+
+def _code_disallowed(policy: Any, errors: list[Any]) -> bool:
+    if policy.retry_on is None:
+        return False
+    return any(error.code not in policy.retry_on for error in errors)

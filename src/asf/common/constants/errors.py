@@ -14,6 +14,7 @@ class BlockedReason(StrEnum):
     POLICY_DENIED = "POLICY_DENIED"
     DEFINITION_DRIFT = "DEFINITION_DRIFT"
     ENV_FAILURE = "ENV_FAILURE"
+    TEST_TIMEOUT = "TEST_TIMEOUT"
 
 
 # Request or artifact validation failed (code, error)

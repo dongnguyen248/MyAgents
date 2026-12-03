@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ntpath
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -366,6 +367,7 @@ def _validate_results(commands: tuple[CommandSpec, ...], result: Any) -> None:
 
 
 def _validate_result_item(spec: CommandSpec, item: Any) -> None:
+    _ = spec
     if (
         not isinstance(item, CommandResult)
         or type(item.exit_code) is not int
@@ -376,8 +378,15 @@ def _validate_result_item(spec: CommandSpec, item: Any) -> None:
         or type(item.timed_out) is not bool
     ):
         raise AgentExecutionError("SANDBOX_ERROR", "Sandbox returned invalid command results")
-    if item.timed_out or item.duration_ms > spec.timeout_seconds * 1000:
-        raise AgentExecutionError("COMMAND_TIMEOUT", "Test command timed out")
+
+
+_LAST_TEST_RE = re.compile(r"([^\s:]+::[^\s]+)")
+
+
+def _last_running_test(stdout: str, stderr: str) -> str | None:
+    combined = f"{stdout}\n{stderr}"
+    matches = _LAST_TEST_RE.findall(combined)
+    return _redact(matches[-1]) if matches else None
 
 
 def _build_report(commands: tuple[CommandSpec, ...], result: SandboxResult) -> dict[str, Any]:
@@ -385,7 +394,7 @@ def _build_report(commands: tuple[CommandSpec, ...], result: SandboxResult) -> d
         _command_outcome(spec, item) for spec, item in zip(commands, result.commands, strict=True)
     ]
     verdict, summary = _report_summary(result, outcomes)
-    return {
+    report: dict[str, Any] = {
         "commands": [
             _command_report(spec, item)
             for spec, item in zip(commands, result.commands, strict=True)
@@ -401,6 +410,31 @@ def _build_report(commands: tuple[CommandSpec, ...], result: SandboxResult) -> d
         "verdict": verdict,
         "summary": summary,
     }
+    if verdict == "TIMEOUT":
+        _attach_timeout_details(report, commands, result, outcomes)
+    return report
+
+
+def _attach_timeout_details(
+    report: dict[str, Any],
+    commands: tuple[CommandSpec, ...],
+    result: SandboxResult,
+    outcomes: list[str],
+) -> None:
+    timed_out_idx = outcomes.index("TIMEOUT")
+    timed_spec = commands[timed_out_idx]
+    timed_item = result.commands[timed_out_idx]
+    report["timedOutCommand"] = " ".join(_redact(arg) for arg in timed_spec.argv)
+    report["timeoutSeconds"] = timed_spec.timeout_seconds
+    report["durationMs"] = timed_item.duration_ms
+    report["skippedCommands"] = [
+        " ".join(_redact(arg) for arg in spec.argv)
+        for spec, item in zip(commands, result.commands, strict=True)
+        if item.skipped
+    ]
+    last_test = _last_running_test(timed_item.stdout, timed_item.stderr)
+    if last_test is not None:
+        report["lastRunningTest"] = last_test
 
 
 def _is_pytest_command(argv: tuple[str, ...]) -> bool:
@@ -423,14 +457,11 @@ def _is_pytest_command(argv: tuple[str, ...]) -> bool:
 
 
 def _command_outcome(spec: CommandSpec, item: CommandResult) -> str:
-    """One executed command's outcome: PASS, NO_TESTS or FAIL.
-
-    NO_TESTS is pytest exit code 5 — the command ran fine and
-    collected nothing, so there is no failure for a Fix agent to
-    repair. The command's real exit code stays in the report.
-    """
+    """One executed command's outcome: PASS, NO_TESTS, TIMEOUT, SKIPPED or FAIL."""
     if item.skipped:
         return "SKIPPED"
+    if item.timed_out or item.duration_ms > spec.timeout_seconds * 1000:
+        return "TIMEOUT"
     if item.exit_code == 0:
         return "PASS"
     if item.exit_code == PYTEST_NO_TESTS_EXIT_CODE and _is_pytest_command(spec.argv):
@@ -444,7 +475,9 @@ def _report_summary(result: SandboxResult, outcomes: list[str]) -> tuple[str, st
     ]
     skipped_count = len(result.commands) - len(executed)
     passed = executed.count("PASS")
-    if "FAIL" in executed:
+    if "TIMEOUT" in executed:
+        verdict = "TIMEOUT"
+    elif "FAIL" in executed:
         verdict = "FAIL"
     elif "NO_TESTS" in executed:
         verdict = "NO_TESTS"
@@ -467,10 +500,14 @@ def _command_report(spec: CommandSpec, item: CommandResult) -> dict[str, Any]:
             "durationMs": 0,
             "skipped": True,
         }
-    return {
+    entry: dict[str, Any] = {
         "argv": argv,
         "exitCode": item.exit_code,
         "stdout": _output(item.stdout, spec.output_limit_bytes),
         "stderr": _output(item.stderr, spec.output_limit_bytes),
         "durationMs": item.duration_ms,
     }
+    if item.timed_out or item.duration_ms > spec.timeout_seconds * 1000:
+        entry["timedOut"] = True
+        entry["timeoutSeconds"] = spec.timeout_seconds
+    return entry

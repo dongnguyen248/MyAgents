@@ -451,12 +451,13 @@ def test_timeout_error_carries_command_name_and_phase() -> None:
 
 
 @pytest.mark.parametrize("duration,timed_out", [(300001, False), (1, True)])
-def test_result_timeout_is_infrastructure_failure(duration: int, timed_out: bool) -> None:
-    sandbox = FakeSandbox(SandboxResult((CommandResult(0, "", "", duration, timed_out),)))
+def test_result_timeout_produces_timeout_report(duration: int, timed_out: bool) -> None:
+    sandbox = FakeSandbox(SandboxResult((CommandResult(0, "partial", "", duration, timed_out),)))
     result = RunnerAgent(runtime(), sandbox).execute(request())
-    assert result.status == "FAILED"
-    assert result.errors[0].code == "COMMAND_TIMEOUT"
-    assert result.artifacts == []
+    assert result.status == "SUCCESS"
+    assert result.output["verdict"] == "TIMEOUT"
+    assert result.artifacts[0].type == "TEST_REPORT"
+    assert result.artifacts[0].content["report"]["commands"][0]["timedOut"] is True
 
 
 def test_timeout_exact_boundary_is_allowed() -> None:

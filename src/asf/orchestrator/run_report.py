@@ -93,7 +93,7 @@ def _test_verdict(run: WorkflowExecution) -> str:
     if not isinstance(report, dict):
         return "MALFORMED"
     verdict = report.get("verdict")
-    if verdict in ("PASS", "FAIL", "NO_TESTS"):
+    if verdict in ("PASS", "FAIL", "NO_TESTS", "TIMEOUT"):
         return str(verdict)
     return "MALFORMED"
 
@@ -103,7 +103,12 @@ def _verification_summary(run: WorkflowExecution) -> list[dict[str, str]]:
         return [{"check": "tests", "outcome": "Not run (no TEST_REPORT artifact recorded)"}]
     content = run.artifacts["TEST_REPORT"].content
     report = content.get("report") if isinstance(content, dict) else None
-    if not isinstance(report, dict) or report.get("verdict") not in ("PASS", "FAIL", "NO_TESTS"):
+    if not isinstance(report, dict) or report.get("verdict") not in (
+        "PASS",
+        "FAIL",
+        "NO_TESTS",
+        "TIMEOUT",
+    ):
         return [{"check": "tests", "outcome": "MALFORMED (invalid TEST_REPORT structure)"}]
     commands = report.get("commands")
     if not isinstance(commands, list) or not commands:
@@ -116,19 +121,25 @@ def _format_command_entry(item: Any, fallback_verdict: str) -> dict[str, str]:
         return {"check": "command", "outcome": f"MALFORMED ({fallback_verdict})"}
     argv = item.get("argv")
     cmd = " ".join(str(a) for a in argv) if isinstance(argv, list) and argv else "command"
+    return {"check": _safe_str(cmd), "outcome": _command_outcome_label(item, fallback_verdict)}
+
+
+def _command_outcome_label(item: dict[str, Any], fallback_verdict: str) -> str:
     if item.get("skipped") is True:
-        return {"check": _safe_str(cmd), "outcome": "SKIPPED"}
+        return "SKIPPED"
+    if item.get("timedOut") is True:
+        return "TIMEOUT"
     exit_code = item.get("exitCode")
     if exit_code == 0:
-        return {"check": _safe_str(cmd), "outcome": "PASS (exit 0)"}
+        return "PASS (exit 0)"
     if isinstance(exit_code, int):
         label = (
             "NO_TESTS"
             if fallback_verdict == "NO_TESTS" and exit_code == _PYTEST_NO_TESTS_EXIT_CODE
             else "FAIL"
         )
-        return {"check": _safe_str(cmd), "outcome": f"{label} (exit {exit_code})"}
-    return {"check": _safe_str(cmd), "outcome": "MALFORMED (missing exitCode)"}
+        return f"{label} (exit {exit_code})"
+    return "MALFORMED (missing exitCode)"
 
 
 def _why_section(run: WorkflowExecution) -> str:
@@ -151,6 +162,8 @@ def _completed_risk_note(verdict: str) -> str:
         return "Recorded test verification FAILED; do not treat this run as verified."
     if verdict == "NO_TESTS":
         return "Test command ran but collected no tests (NO_TESTS)."
+    if verdict == "TIMEOUT":
+        return "Test command timed out before completing (TIMEOUT)."
     if verdict == "MALFORMED":
         return "TEST_REPORT artifact is malformed; test verification is unconfirmed."
     return "No TEST_REPORT artifact recorded for this run."
