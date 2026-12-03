@@ -62,6 +62,7 @@ def record_engine_event(
 
 
 def _validate_start_inputs(engine: Orchestrator, req: StartExecutionRequest) -> None:
+    engine._now()
     if not req.task_id.strip() or not req.project_id.strip():
         raise ValueError("task_id and project_id must be nonblank")
     if req.inputs is not None and set(req.inputs) - {s.id for s in engine._definition.steps}:

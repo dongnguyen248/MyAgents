@@ -4,9 +4,11 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
-from asf.api.service.commands import CommandsMixin
+import pytest
+
 from asf.tools.changeset import ChangeSet, FileChange
 from asf.tools.local import LocalSandbox, SandboxSettings
 from asf.tools.ports import CommandSpec, SandboxRunOptions
@@ -69,6 +71,9 @@ def test_local_sandbox_cancel_event_kills_process_tree_under_10s(tmp_path: Path)
 
 
 def test_tick_run_does_not_block_when_background_drive_is_active() -> None:
+    pytest.importorskip("fastapi")
+    from asf.api.service.commands import CommandsMixin
+
     class _FakeService(CommandsMixin):
         def __init__(self) -> None:
             self._drive_lock = threading.Lock()
@@ -78,6 +83,10 @@ def test_tick_run_does_not_block_when_background_drive_is_active() -> None:
 
         def _invalidate_runs_cache(self) -> None:
             self._invalidated = True
+
+        def get(self, run_id: str) -> Any:
+            _ = run_id
+            return SimpleNamespace(state=SimpleNamespace(stage="TESTING"))
 
         def tick(self, run_id: str) -> None:
             raise AssertionError(f"must not call synchronous tick while driving {run_id}")

@@ -746,10 +746,9 @@ class CommandsMixin:
     def tick_run(self, run_id: str) -> dict[str, Any] | None:
         self._invalidate_runs_cache()
         with self._drive_lock:
-            if run_id in self._drive_active:
-                return self.get_workflow(run_id)
-        # A manual tick must not race the run's background drive: claim the
-        # run atomically under _drive_condition before calling engine.tick.
+            driving = run_id in self._drive_active
+        if driving and self._engine.get(run_id).state.stage == "TESTING":
+            return self.get_workflow(run_id)
         run_claimed_manual(self, run_id, lambda: self._engine.tick(run_id))
         # Observation delivery is at-least-once; a retry happens later.
         with suppress(RuntimeError):

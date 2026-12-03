@@ -140,9 +140,17 @@ class Orchestrator:
     def _events(self) -> EventPublisher | None:
         return self._telemetry[0]
 
+    @_events.setter
+    def _events(self, value: EventPublisher | None) -> None:
+        self._telemetry = (value, self._telemetry[1])
+
     @property
     def _metrics(self) -> MetricsRecorder | None:
         return self._telemetry[1]
+
+    @_metrics.setter
+    def _metrics(self, value: MetricsRecorder | None) -> None:
+        self._telemetry = (self._telemetry[0], value)
 
     @property
     def _integration_resolver(
@@ -1231,9 +1239,7 @@ def _effective_step_timeout(step: WorkflowStepDef, run: WorkflowExecution) -> in
         return step.timeout
     step_cfg = project.get("testStepTimeoutSeconds")
     needed = step_cfg if type(step_cfg) is int and step_cfg > 0 else _sum_command_timeouts(project)
-    if step.timeout is None:
-        return needed or None
-    return max(step.timeout, needed)
+    return needed or None if step.timeout is None else max(step.timeout, needed)
 
 
 def _sum_command_timeouts(project: dict[str, Any]) -> int:
@@ -1255,20 +1261,16 @@ def _execute_step_with_hooks(
     cancel_event = get_cancel_signal(run_id)
 
     def _on_progress(payload: dict[str, Any]) -> None:
-        idx = payload.get("commandIndex", 1)
-        total = payload.get("commandTotal", 1)
-        elapsed = int(payload.get("elapsedSeconds", 0))
-        timeout = int(payload.get("timeoutSeconds", 0))
+        idx, total = payload.get("commandIndex", 1), payload.get("commandTotal", 1)
+        el, to = int(payload.get("elapsedSeconds", 0)), int(payload.get("timeoutSeconds", 0))
         msg = (
-            f"Running tests · {elapsed // 60}:{elapsed % 60:02d} / "
-            f"{timeout // 60}:{timeout % 60:02d} · command {idx}/{total}"
+            f"Running tests · {el // 60}:{el % 60:02d} / "
+            f"{to // 60}:{to % 60:02d} · command {idx}/{total}"
         )
         with contextlib.suppress(Exception), engine._edit(run_id) as live:
             engine._event(live, "TEST_PROGRESS", msg, metadata=payload)
 
-    token = ACTIVE_TEST_HOOKS.set(
-        ProgressContext(callback=_on_progress, cancel_event=cancel_event)
-    )
+    token = ACTIVE_TEST_HOOKS.set(ProgressContext(callback=_on_progress, cancel_event=cancel_event))
     try:
         return execute(request)  # type: ignore[no-any-return]
     finally:

@@ -404,14 +404,15 @@ class LocalSandbox:
     def _run_commands(
         self,
         commands: Sequence[CommandSpec],
-        options: SandboxRunOptions,
+        options: SandboxRunOptions | None = None,
         relabels: tuple[AppliedRelabel, ...] = (),
     ) -> SandboxResult:
+        opts = options or SandboxRunOptions()
         # One fresh home per call: tools that cache into $HOME
         # cannot leak state (or read the real home) across runs.
         with tempfile.TemporaryDirectory(prefix="asf-sandbox-") as home:
             env = self._build_env(home)
-            outcomes = self._execute_all(commands, env, options)
+            outcomes = self._execute_all(commands, env, opts)
         return SandboxResult(commands=tuple(outcomes), relabels=relabels)
 
     def _build_env(self, home: str) -> dict[str, str]:

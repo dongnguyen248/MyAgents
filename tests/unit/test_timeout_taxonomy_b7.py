@@ -4,7 +4,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from asf.api.service.review_state import _test_stop_waiting
+import pytest
+
 from asf.common.constants.limits import MAX_TEST_STEP_TIMEOUT_SECONDS
 from asf.orchestrator.engine import _effective_step_timeout
 from asf.orchestrator.execution import WorkflowExecution
@@ -43,6 +44,9 @@ def test_effective_step_timeout_uses_project_test_step_timeout() -> None:
 
 
 def test_test_stop_waiting_disables_skip_for_test_timeout_and_preserves_objects() -> None:
+    pytest.importorskip("fastapi")
+    from asf.api.service.review_state import _test_stop_waiting
+
     run = WorkflowExecution(
         id="run-2",
         task_id="T1",

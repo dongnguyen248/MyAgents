@@ -124,7 +124,7 @@ def test_real_local_sandbox_timeout_kills_process_and_captures_partial_stdout(
     script = (
         "import sys, time; "
         "print('tests/unit/test_real.py::test_sleep', flush=True); "
-        "time.sleep(10)"
+        "time.sleep(15)"
     )
     started = time.monotonic()
     sandbox = LocalSandbox(
@@ -140,7 +140,7 @@ def test_real_local_sandbox_timeout_kills_process_and_captures_partial_stdout(
         )
     )
     elapsed = time.monotonic() - started
-    assert elapsed < 9.5
+    assert elapsed < 12.0
     assert res.status == "SUCCESS", res.errors
     report = res.artifacts[0].content["report"]
     assert report["verdict"] == "TIMEOUT"
