@@ -774,8 +774,10 @@ class CommandsMixin:
                 f"Run '{run_id}' is already {run.state.stage.lower()}; "
                 "only an active run can be cancelled",
             )
+        from asf.api.service.slot_control import is_run_driving
+
         with self._drive_lock:
-            driving = run_id in self._drive_active
+            driving = is_run_driving(self, run_id)
             if driving:
                 self._cancel_requested.add(run_id)
             else:

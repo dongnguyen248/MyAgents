@@ -29,13 +29,20 @@ export interface QueueActiveRun {
   taskId: string;
   projectId: string;
   title?: string;
+  stage?: string | null;
   agentType?: string | null;
+  activity?: 'model' | 'testing' | 'driving' | string;
+  heldSeconds?: number;
+  longHeld?: boolean;
 }
 
 export interface QueueSnapshot {
   /** How many runs may drive at once (execution.maxConcurrentRuns). */
   capacity: number;
   active: QueueActiveRun[];
+  testActive?: QueueActiveRun[];
   queued: QueueEntry[];
   queuedCount: number;
+  slotWarnSeconds?: number;
+  warnings?: string[];
 }

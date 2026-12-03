@@ -60,6 +60,8 @@ export interface FactoryApi {
   listProjectBranches(projectId: string): Promise<ProjectBranches>;
   /** The admission queue: runs driving now and runs waiting for a slot. */
   getQueue(): Promise<QueueSnapshot>;
+  /** Promote a queued run to the front of the admission queue. */
+  prioritizeRun(runId: string): Promise<QueueSnapshot>;
 
   listWorkflows(): Promise<Workflow[]>;
   getWorkflow(id: string): Promise<Workflow | undefined>;

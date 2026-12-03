@@ -22,6 +22,7 @@ export type OperatorActionId =
   | 'recover-replay'
   | 'recover-fail'
   | 'restart-driver'
+  | 'prioritize'
   | 'pause'
   | 'continue'
   | 'cancel'
@@ -66,20 +67,32 @@ function escalationActions(workflow: Workflow): OperatorAction[] {
   ];
 }
 
+const STATIC_STATUS_ACTIONS: Partial<Record<Workflow['status'], OperatorAction[]>> = {
+  COMPLETED: [],
+  CANCELLED: [],
+  BLOCKED: [],
+  PAUSED: [{ id: 'continue', label: 'Continue' }, CANCEL],
+  FAILED: [
+    { id: 'resume-failed', label: 'Resume from failure' },
+    { id: 'run-again', label: 'Run again' },
+  ],
+};
+
+function queuedActions(workflow: Workflow): OperatorAction[] {
+  const pos = workflow.queue?.position ?? 1;
+  return pos > 1 ? [{ id: 'prioritize', label: 'Prioritize' }, CANCEL] : [CANCEL];
+}
+
 export function operatorActionsFor(workflow: Workflow): OperatorAction[] {
-  const { status } = workflow;
-  if (status === 'COMPLETED' || status === 'CANCELLED' || status === 'BLOCKED') {return [];}
-  if (status === 'ESCALATED') {
+  const staticActions = STATIC_STATUS_ACTIONS[workflow.status];
+  if (staticActions) {
+    return staticActions;
+  }
+  if (workflow.status === 'ESCALATED') {
     return escalationActions(workflow);
   }
-  if (status === 'PAUSED') {
-    return [{ id: 'continue', label: 'Continue' }, CANCEL];
-  }
-  if (status === 'FAILED') {
-    return [
-      { id: 'resume-failed', label: 'Resume from failure' },
-      { id: 'run-again', label: 'Run again' },
-    ];
+  if (workflow.status === 'QUEUED' || workflow.waiting?.kind === 'QUEUED') {
+    return queuedActions(workflow);
   }
   if (workflow.waiting?.kind === 'STALLED') {
     return [
@@ -91,7 +104,7 @@ export function operatorActionsFor(workflow: Workflow): OperatorAction[] {
         needsReason: true,
         confirm: 'Mark the interrupted step as failed? The run ends as Failed and can be resumed from there.',
       },
-      { id: 'restart-driver', label: 'Restart driver' },
+      { id: 'restart-driver', label: 'Adopt (restart driver)' },
       CANCEL,
     ];
   }

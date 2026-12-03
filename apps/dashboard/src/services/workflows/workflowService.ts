@@ -49,6 +49,7 @@ export const recoverWorkflow = (id: string, reason: string, retryInterrupted: bo
 
 /** (Re)start a run's background driver. */
 export const driveWorkflow = (id: string) => api.driveRun(id);
+export const prioritizeRun = (id: string) => api.prioritizeRun(id);
 
 /** Fail an escalated or stalled run under operator control. */
 export const failWorkflow = (id: string, reason: string) => api.failRun(id, reason);

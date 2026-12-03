@@ -19,6 +19,7 @@ export const replaceTestCommands = svc.replaceTestCommands;
 export const useRunReviews = (id: string) => useAsync(() => svc.getRunReviews(id), [id]);
 export const recoverWorkflow = svc.recoverWorkflow;
 export const driveWorkflow = svc.driveWorkflow;
+export const prioritizeRun = svc.prioritizeRun;
 export const failWorkflow = svc.failWorkflow;
 export const pauseWorkflow = svc.pauseWorkflow;
 export const continueWorkflow = svc.continueWorkflow;

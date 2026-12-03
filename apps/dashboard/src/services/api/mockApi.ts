@@ -477,6 +477,7 @@ export const mockApi: FactoryApi = {
   },
 
   getQueue: () => delay(runQueue.snapshot()),
+  prioritizeRun: () => delay(runQueue.snapshot()),
 
   listWorkflows: () => delay(workflowStore.map((w) => runQueue.decorate(withLiveActivity(w)))),
   getWorkflow: (id) => {

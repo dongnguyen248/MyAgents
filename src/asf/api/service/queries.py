@@ -49,7 +49,7 @@ from asf.api.service.review_state import (
     test_progress_field,
     test_selection_field,
 )
-from asf.api.service.status_fallback import engine_status, waiting_fallthrough
+from asf.api.service.status_fallback import engine_status
 from asf.approval.errors import ApprovalError
 from asf.contracts.models import ActivityEvent
 from asf.orchestrator.ci_push_state import run_traceability_fields
@@ -75,6 +75,7 @@ class QueriesMixin(QueueMixin):
     _runs: Callable[[], list[WorkflowExecution]]
     _stall_seconds: float
     _drive_active: set[str]
+    _queue: Any
     _driver_info: dict[str, dict[str, Any]]
     _skip_approvals_of: Callable[[WorkflowExecution], list[str]]
     _stage_kind: Callable[[WorkflowExecution, str], str | None]
@@ -443,15 +444,16 @@ class QueriesMixin(QueueMixin):
         return now if now is not None else run.updated_at
 
     def _is_stalled(self, run: WorkflowExecution, status: str) -> bool:
-        """A RUNNING run nobody is moving: a step in flight past the
-        watchdog limit, or no step in flight, no drive alive and no
-        change for a minute (an orphan the adoption loop has not
-        picked up yet, or one it gave up on)."""
+        """A RUNNING run nobody is moving (never QUEUED or active in test pool)."""
+        from asf.api.service.slot_control import is_test_or_queued
+
         if status != "RUNNING":
             return False
         age = (self._service_now(run) - run.updated_at).total_seconds()
         if run.in_flight is not None:
             return age > self._stall_seconds
+        if is_test_or_queued(self, run.id):
+            return False
         return run.id not in self._drive_active and age > 60
 
     def _waiting(self, run: WorkflowExecution, status: str) -> dict[str, Any]:
@@ -515,19 +517,9 @@ class QueriesMixin(QueueMixin):
             waiting["reason"] = "Step failed; waiting to retry"
             waiting["suggestedActions"] = ["cancel"]
             return waiting
-        if self._is_stalled(run, status):
-            waiting["kind"] = "STALLED"
-            waiting["suggestedActions"] = ["adopt", "cancel"]
-            waiting["reason"] = (
-                "Step in flight longer than the watchdog limit"
-                if run.in_flight is not None
-                else "No drive is advancing this run"
-            )
-            return waiting
-        # RUNNING and none of the waits above: a step is in flight
-        # or the run is between ticks of an active drive.
-        waiting["kind"], waiting["suggestedActions"] = waiting_fallthrough(status)
-        return waiting
+        from asf.api.service.slot_control import waiting_running_or_stalled
+
+        return waiting_running_or_stalled(self, run, status, waiting)
 
     def _driver_view(self, run_id: str) -> dict[str, Any]:
         info = self._driver_info.get(run_id, {})

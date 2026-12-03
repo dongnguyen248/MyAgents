@@ -111,6 +111,8 @@ export function createHttpApi(baseUrl: string): FactoryApi {
     listProjectBranches: (projectId) =>
       get(`/projects/${encodeURIComponent(projectId)}/branches`),
     getQueue: () => get<QueueSnapshot>('/queue'),
+    prioritizeRun: (runId) =>
+      send<QueueSnapshot>(`/runs/${runId}/queue/prioritize`, 'POST', {}),
 
     listWorkflows: () => get('/workflows'),
     getWorkflow: (id) => getOpt(`/workflows/${id}`),

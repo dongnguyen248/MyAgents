@@ -62,6 +62,19 @@ def _register_project_branches_route(app: FastAPI, service: FactoryService) -> N
         except ProjectNotFoundError:
             return JSONResponse(status_code=404, content={"detail": "Project not found"})
 
+    @app.get("/diagnostics/slots")
+    async def get_slot_diagnostics() -> Any:
+        return service.list_queue()
+
+    @app.post("/runs/{run_id}/queue/prioritize")
+    async def prioritize_run(run_id: str) -> Any:
+        try:
+            return service.prioritize_queued_run(run_id)
+        except KeyError:
+            return JSONResponse(status_code=404, content={"detail": "Run not found"})
+        except ValueError as error:
+            return JSONResponse(status_code=409, content={"detail": str(error)})
+
 
 def _register_ci_routes(app: FastAPI, service: FactoryService) -> None:
     @app.post("/runs/{run_id}/escalation/retrigger-ci")
