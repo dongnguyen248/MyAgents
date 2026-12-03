@@ -4,6 +4,8 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from asf.common.constants.errors import (
     ERR_CI_FAILED,
     ERR_INTEGRATION_UNAVAILABLE,
@@ -17,6 +19,9 @@ from asf.orchestrator.ci_push_state import IntegrationContext, run_traceability_
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.registry import AgentRegistry
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
+from tests.conftest import copy_fast_git_repo
+
+pytestmark = [pytest.mark.slow, pytest.mark.git]
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -31,13 +36,8 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _init_repo(tmp_path: Path) -> tuple[Path, Path, Path]:
-    origin = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "develop")
-    _git(repo, "config", "user.email", "dev@example.com")
-    _git(repo, "config", "user.name", "Dev")
+    origin = copy_fast_git_repo(tmp_path / "origin.git", bare=True)
+    repo = copy_fast_git_repo(tmp_path / "repo", branch="develop")
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
     _git(repo, "add", "base.txt")
     _git(repo, "commit", "-m", "init")

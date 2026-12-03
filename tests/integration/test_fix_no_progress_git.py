@@ -8,6 +8,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from asf.agents.base import AgentRuntime
@@ -29,6 +30,7 @@ from asf.tools.local import LocalWorkspace, WorkspaceRepository, WorkspaceSandbo
 from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
 from asf.tools.worktree import GitWorktreeWorkspace
 from asf.workflow.definition import WorkflowDefinition
+from tests.conftest import copy_fast_git_repo
 from tests.integration.test_chain import (
     make_plan_artifact,
     make_spec_artifact,
@@ -41,6 +43,8 @@ from tests.integration.test_orchestrator_rework import (
     drive,
     review,
 )
+
+pytestmark = [pytest.mark.slow, pytest.mark.git]
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -55,11 +59,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _init_git_repo(tmp_path: Path) -> Path:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "dev@example.com")
-    _git(repo, "config", "user.name", "Dev")
+    repo = copy_fast_git_repo(tmp_path / "repo", branch="main")
     (repo / "README.md").write_text("init\n", encoding="utf-8")
     (repo / "test_calculator.py").write_text(
         "import calculator\n\ndef test_add():\n    assert calculator.add(1, 2) == 4\n",

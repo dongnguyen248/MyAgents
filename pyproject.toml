@@ -31,6 +31,7 @@ api = [
 dev = [
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
+    "pytest-xdist==3.8.0",
     "ruff==0.17.4",
     "mypy==2.4.1",
     "types-PyYAML==6.0.12.20261103",
@@ -149,6 +150,8 @@ markers = [
     "requires_api: requires the 'api' extra (fastapi, httpx)",
     "requires_mariadb: requires the 'mariadb' extra (pymysql)",
     "windows_smoke: real Windows worktree + LocalSandbox verification",
+    "slow: long-running integration tests",
+    "git: tests that spawn real git subprocesses",
 ]
 filterwarnings = [
     "error::pytest.PytestCollectionWarning",

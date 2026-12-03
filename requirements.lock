@@ -26,6 +26,8 @@ click==8.5.0
     # via uvicorn
 coverage==7.17.2
     # via pytest-cov
+execnet==2.1.2
+    # via pytest-xdist
 fastapi==0.162.0
     # via ai-software-agents (pyproject.toml)
 fqdn==1.6.0
@@ -89,7 +91,10 @@ pytest==9.2.0
     # via
     #   ai-software-agents (pyproject.toml)
     #   pytest-cov
+    #   pytest-xdist
 pytest-cov==7.1.0
+    # via ai-software-agents (pyproject.toml)
+pytest-xdist==3.8.0
     # via ai-software-agents (pyproject.toml)
 python-dateutil==4.0.0
     # via arrow
