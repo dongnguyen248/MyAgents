@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import shutil
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from asf.agents._shared.security import redact_text
@@ -20,6 +23,11 @@ from asf.tools.sandbox_python import resolve_sandbox_python
 
 _CHECKED_MODULES = ("fastapi", "httpx", "pymysql", "pytest")
 _SAFE_CONFIG_KEYS = ("sandboxPython", "testCommands", "stackRoots")
+_PROBE_TIMEOUT_SECONDS = 10
+_PROBE_OUTPUT_LIMIT_BYTES = 8192
+_DIAGNOSTICS_TTL_SECONDS = 2.0
+_PROBE_LOCK = threading.Lock()
+_PROBE_CACHE: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _PROBE_SCRIPT = (
     "import importlib.util, json, sys; "
     "mods = ['fastapi', 'httpx', 'pymysql', 'pytest']; "
@@ -46,7 +54,13 @@ def _probe_interpreter(interpreter: str, repo_path: str) -> tuple[str, dict[str,
     empty = ChangeSet.model_construct(changes=[])
     try:
         res = sandbox.run(
-            [CommandSpec(argv=("python", "-c", _PROBE_SCRIPT), timeout_seconds=10)],
+            [
+                CommandSpec(
+                    argv=("python", "-c", _PROBE_SCRIPT),
+                    timeout_seconds=_PROBE_TIMEOUT_SECONDS,
+                    output_limit_bytes=_PROBE_OUTPUT_LIMIT_BYTES,
+                )
+            ],
             empty,
             "HEAD",
             fail_fast=False,
@@ -119,13 +133,44 @@ def collect_sandbox_diagnostics(service: Any, project_id: str) -> dict[str, Any]
     }
 
 
+def _check_operator_auth(request: Request, service: Any) -> JSONResponse | None:
+    expected = getattr(service, "_operator_token", None) or os.environ.get("ASF_OPERATOR_TOKEN")
+    if not expected:
+        return None
+    auth_header = request.headers.get("authorization") or ""
+    token = (
+        auth_header[7:].strip()
+        if auth_header.lower().startswith("bearer ")
+        else (request.headers.get("x-operator-token") or "").strip()
+    )
+    if not token:
+        return JSONResponse(status_code=401, content={"detail": "Missing operator token"})
+    if not hmac.compare_digest(token, str(expected)):
+        return JSONResponse(status_code=403, content={"detail": "Invalid operator token"})
+    return None
+
+
+def _cached_diagnostics(service: Any, project_id: str) -> dict[str, Any]:
+    key = (id(service), project_id)
+    now = time.monotonic()
+    with _PROBE_LOCK:
+        cached = _PROBE_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < _DIAGNOSTICS_TTL_SECONDS:
+            return cached[1]
+        result = collect_sandbox_diagnostics(service, project_id)
+        _PROBE_CACHE[key] = (now, result)
+        return result
+
+
 def register_sandbox_diagnostics_route(app: FastAPI, service: Any) -> None:
     """Register GET /projects/{project_id}/sandbox/diagnostics."""
 
     @app.get("/projects/{project_id}/sandbox/diagnostics")
-    async def sandbox_diagnostics(project_id: str) -> Any:
+    async def sandbox_diagnostics(project_id: str, request: Request) -> Any:
+        if (auth_err := _check_operator_auth(request, service)) is not None:
+            return auth_err
         try:
-            return collect_sandbox_diagnostics(service, project_id)
+            return _cached_diagnostics(service, project_id)
         except KeyError:
             return JSONResponse(status_code=404, content={"detail": "Project not found"})
         except ValueError as err:

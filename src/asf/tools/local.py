@@ -77,6 +77,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -383,6 +384,8 @@ class LocalSandbox:
                 home=home,
             )
             prepend_python_path(env, self._settings.python_executable)
+            if sys.platform == "win32":
+                env.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
             src_dir = self._root / "src"
             if src_dir.is_dir():
                 resolved_src = str(src_dir.resolve())
@@ -420,6 +423,14 @@ class LocalSandbox:
                 failed = True
         return outcomes
 
+    def _resolve_argv(
+        self, argv: list[str], env: Mapping[str, str], spec: CommandSpec
+    ) -> list[str]:
+        try:
+            return resolve_spawn_argv(argv, env, self._settings.python_executable, cwd=self._root)
+        except ValueError as error:
+            raise SandboxError(str(error), command=spec) from None
+
     def _run_one(self, spec: CommandSpec, env: Mapping[str, str]) -> CommandResult:
         argv = list(spec.argv)
         if not argv:
@@ -430,7 +441,7 @@ class LocalSandbox:
             raise missing_working_directory(self._root, spec)
         try:
             process = subprocess.Popen(
-                resolve_spawn_argv(argv, env, self._settings.python_executable),
+                self._resolve_argv(argv, env, spec),
                 cwd=self._root,
                 env=dict(env),
                 shell=False,

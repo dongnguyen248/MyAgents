@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from asf.agents._shared.security import redact_text
 from asf.orchestrator.code_loop import ESCALATED_STAGE, TEST_ESCALATED_STAGE
 from asf.orchestrator.env_failure import classify_test_env_failure_details
 from asf.orchestrator.execution import WorkflowExecution
@@ -62,15 +63,17 @@ def refresh_test_configuration(service: Any, run: WorkflowExecution) -> None:
         project_ctx["testCommands"] = new_commands
         edited.context["project"] = project_ctx
         if before_py != after_py:
+            safe_before = redact_text(before_py)
+            safe_after = redact_text(after_py)
             msg = (
-                f"config refreshed: sandboxPython from {before_py or 'unset'} "
-                f"to {after_py or 'unset'}"
+                f"config refreshed: sandboxPython from {safe_before or 'unset'} "
+                f"to {safe_after or 'unset'}"
             )
             service._engine._event(
                 edited,
                 "CONFIG_REFRESHED",
                 msg,
-                metadata={"before": before_py, "after": after_py},
+                metadata={"before": safe_before, "after": safe_after},
             )
 
 

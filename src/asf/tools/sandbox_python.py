@@ -157,18 +157,48 @@ def _has_path_sep(value: str) -> bool:
     return any(sep in value for sep in (os.path.sep, "/", "\\"))
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except OSError:
+        return False
+
+
+def _filtered_path(path_val: str, cwd: Path | None) -> str:
+    if cwd is None:
+        return path_val
+    parts: list[str] = []
+    for entry in path_val.split(os.pathsep):
+        cleaned = entry.strip()
+        if not cleaned or cleaned in (".", "./", ".\\"):
+            continue
+        if _is_within(Path(cleaned), cwd):
+            continue
+        parts.append(entry)
+    return os.pathsep.join(parts)
+
+
+def _which_outside_cwd(cmd: str, env: Mapping[str, str], cwd: Path | None) -> str | None:
+    path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
+    safe_path = _filtered_path(env.get(path_key, ""), cwd)
+    resolved = shutil.which(cmd, path=safe_path) if safe_path else None
+    if resolved and cwd is not None and _is_within(Path(resolved), cwd):
+        raise ValueError(f"Refusing to execute {cmd!r} from working directory {resolved}")
+    return resolved
+
+
 def resolve_spawn_argv(
     argv: list[str],
     env: Mapping[str, str],
     python_executable: str | None,
+    *,
+    cwd: Path | None = None,
 ) -> list[str]:
-    """Resolve bare commands against ``env['PATH']`` (needed on Windows CreateProcessW)."""
+    """Resolve bare commands against ``env['PATH']`` without ever picking from ``cwd``."""
     cmd = argv[0]
     if _has_path_sep(cmd):
         return argv
     if is_bare_python(cmd) and python_executable and _has_path_sep(python_executable):
         return [python_executable, *argv[1:]]
-    path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
-    path_val = env.get(path_key, "")
-    resolved = shutil.which(cmd, path=path_val) if path_val else None
+    resolved = _which_outside_cwd(cmd, env, cwd)
     return [resolved, *argv[1:]] if resolved else argv
