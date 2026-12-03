@@ -202,3 +202,22 @@ python scripts\gemini_smoke.py
   1. Đặt `configuration.sandboxPython: "backend"` (khuyên dùng) hoặc đường dẫn tuyệt đối tới `.venv\Scripts\python.exe` trong `projects/<project-id>.yaml`.
   2. Bấm **Retest** trên dashboard (hoặc `POST /runs/<run-id>/escalation/retest`): backend tự reload `sandboxPython` / `testCommands` / `stackRoots`, xoá cache preflight của project và ghi sự kiện `CONFIG_REFRESHED` rồi `SANDBOX_PREFLIGHT_OK` khi đạt.
 - **Chuẩn hoá line endings (CRLF → LF)**: Repo đã có `.gitattributes` và `.editorconfig` đặt `eol=lf` (ngoại trừ `*.ps1`/`*.bat`/`*.cmd`). Để chuẩn hoá các file cũ trong một commit riêng: chạy `git add --renormalize . && git commit -m "chore: normalize line endings"`.
+
+## 11. Test chạy lâu / timeout
+
+- **Cấu hình timeout theo lệnh và theo bước**:
+  - `configuration.testCommands` hỗ trợ cả danh sách `argv` cũ lẫn object `{ argv, timeoutSeconds, stage }` (`timeoutSeconds` từ `5` đến `3600`, mặc định `300`; `stage`: `gate` | `full` | `ci-only`, mặc định `gate`).
+  - `configuration.testStepTimeoutSeconds` (tối đa `7200`) giới hạn tổng thời gian cộng dồn cho toàn bộ bước `test`.
+  - Trên dashboard UI (**Replace test commands**), có thể gõ tiền tố `[900s] pytest -q` để đặt `timeoutSeconds: 900` cho lệnh.
+- **Phân tầng `gate` / `full` / `ci-only` & `selection`**:
+  - `gate` chạy ở mọi lần thử (và sau khi Fix sẽ chạy lại các node ID lỗi trước với `fail_fast=True`); `full` chạy một lần sau khi `gate` pass và review `APPROVE`; `ci-only` bỏ qua ở local sandbox.
+  - Khi chạy `gate`, `TestAgent` tự thu hẹp phạm vi (`selection: "scoped"`) theo file test thay đổi, AST import và `configuration.testSelection`; nếu chạm file cấu hình toàn cục (`pyproject.toml`, `conftest.py`, …) hoặc không khớp target nào sẽ fallback về full `gate` (không bao giờ chạy 0 test).
+- **`pytest-timeout` (chống treo từng test)**:
+  - `pyproject.toml` cấu hình mặc định `timeout = 120`, `timeout_method = "thread"` (và khuyến nghị `--timeout=60` cho `gate`). Một test treo sẽ fail kèm traceback (`verdict = "FAIL"`) để Fix agent sửa, không làm kẹt cả suite.
+- **Theo dõi tiến độ & huỷ nhanh**:
+  - Khi lệnh đang chạy, `LocalSandbox` phát sự kiện `TEST_PROGRESS` mỗi `15s` (`commandIndex/commandTotal`, `elapsedSeconds/timeoutSeconds`, `tail` đã redact). Dashboard hiển thị bộ đếm `Running tests · mm:ss / mm:ss` và cảnh báo `<20% remaining`.
+  - Khi bấm **Cancel**, backend kích hoạt tín hiệu huỷ để kill cây tiến trình test trong `< 10s`.
+- **Phân loại timeout khi escalate**:
+  - `TEST_TIMEOUT` (hoặc `COMMAND_TIMEOUT`): lệnh test vượt timeout, xuất `TEST_REPORT` với `verdict: "TIMEOUT"`, output đã redact và escalate sang `TEST_ESCALATED` mà **không** đốt fix budget và **không** cho `skip_tests`.
+  - `WORKFLOW_STEP_TIMEOUT`: vượt deadline của toàn bước workflow (`workflow-definitions/software-development.yaml` đặt `timeout: 7200` cho bước `test`).
+  - `LLM_TIMEOUT`: model provider không phản hồi kịp trong lúc gọi LLM.

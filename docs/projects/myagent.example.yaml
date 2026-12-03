@@ -33,10 +33,19 @@ configuration:
       - BLOCKER
       - MAJOR
   testCommands:
-    - - python
-      - -m
-      - pytest
-      - -q
+    - argv: ["python", "-m", "pytest", "-q", "tests/unit", "--timeout=60"]
+      timeoutSeconds: 300
+      stage: gate
+    - argv: ["python", "-m", "pytest", "-q", "-n", "auto", "--dist", "loadscope"]
+      timeoutSeconds: 900
+      stage: full
+    - argv: ["npm", "--prefix", "apps/dashboard", "test"]
+      timeoutSeconds: 300
+      stage: ci-only
+  testStepTimeoutSeconds: 1800
+  testSelection:
+    "src/asf/api/**": ["tests/unit/test_api_service.py"]
+    "apps/dashboard/**": ["tests/unit/test_test_stop_waiting.py"]
   sandboxPython: .venv/Scripts/python.exe
   stackRoots:
     python:
