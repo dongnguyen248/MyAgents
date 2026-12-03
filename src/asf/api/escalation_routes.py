@@ -14,7 +14,10 @@ _MAX_REASON_CHARS = 500
 
 
 def register_retest_route(app: FastAPI, service: FactoryService) -> None:
-    """Register POST /runs/{run_id}/escalation/retest."""
+    """Register POST /runs/{run_id}/escalation/retest and sandbox diagnostics."""
+    from asf.api.sandbox_diagnostics import register_sandbox_diagnostics_route
+
+    register_sandbox_diagnostics_route(app, service)
 
     @app.post("/runs/{run_id}/escalation/retest")
     async def retest_escalation(run_id: str, request: Request) -> Any:

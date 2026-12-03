@@ -150,3 +150,24 @@ def prepend_python_path(env: dict[str, str], python_executable: str | None) -> d
     prefix = os.pathsep.join(dirs)
     env[path_key] = f"{prefix}{os.pathsep}{existing}" if existing else prefix
     return env
+
+
+def _has_path_sep(value: str) -> bool:
+    return any(sep in value for sep in (os.path.sep, "/", "\\"))
+
+
+def resolve_spawn_argv(
+    argv: list[str],
+    env: Mapping[str, str],
+    python_executable: str | None,
+) -> list[str]:
+    """Resolve bare commands against ``env['PATH']`` (needed on Windows CreateProcessW)."""
+    cmd = argv[0]
+    if _has_path_sep(cmd):
+        return argv
+    if is_bare_python(cmd) and python_executable and _has_path_sep(python_executable):
+        return [python_executable, *argv[1:]]
+    path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
+    path_val = env.get(path_key, "")
+    resolved = shutil.which(cmd, path=path_val) if path_val else None
+    return [resolved, *argv[1:]] if resolved else argv

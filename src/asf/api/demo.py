@@ -622,7 +622,7 @@ def _reload_project_test_configuration(
     current = service._project_profiles[project_id]
     loaded = load_projects(projects_dir)[project_id]
     configuration = dict(current.get("configuration") or {})
-    for key in ("sandboxPython", "testCommands"):
+    for key in ("sandboxPython", "testCommands", "stackRoots"):
         if key in loaded.configuration:
             configuration[key] = loaded.configuration[key]
         else:
@@ -635,6 +635,9 @@ def _reload_project_test_configuration(
         checked_test_commands(raw_commands)
     service._project_profiles[project_id] = updated
     workspace.set_sandbox_settings(project_id, settings)
+    preflight = getattr(service, "_preflight", None)
+    if preflight is not None and hasattr(preflight, "invalidate"):
+        preflight.invalidate(project_id)
     return service._default_test_commands(project_id)
 
 

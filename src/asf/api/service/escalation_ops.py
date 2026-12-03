@@ -36,6 +36,44 @@ def _latest_escalation_reason(run: WorkflowExecution) -> str:
     return ""
 
 
+def _sandbox_python_value(profile: Any) -> str:
+    if not isinstance(profile, dict):
+        return ""
+    cfg = profile.get("configuration")
+    if not isinstance(cfg, dict):
+        return ""
+    return str(cfg.get("sandboxPython") or "")
+
+
+def refresh_test_configuration(service: Any, run: WorkflowExecution) -> None:
+    """Reload safe operational keys from the project YAML and update run context."""
+    reload_fn = getattr(service, "_reload_test_configuration", None)
+    if not callable(reload_fn):
+        return
+    profiles = getattr(service, "_project_profiles", {})
+    before_py = _sandbox_python_value(profiles.get(run.project_id))
+    new_commands = reload_fn(run.project_id)
+    after_py = _sandbox_python_value(profiles.get(run.project_id))
+    preflight = getattr(service, "_preflight", None)
+    if preflight is not None and hasattr(preflight, "invalidate"):
+        preflight.invalidate(run.project_id)
+    with service._engine._edit(run.id) as edited:
+        project_ctx = dict(edited.context.get("project") or {})
+        project_ctx["testCommands"] = new_commands
+        edited.context["project"] = project_ctx
+        if before_py != after_py:
+            msg = (
+                f"config refreshed: sandboxPython from {before_py or 'unset'} "
+                f"to {after_py or 'unset'}"
+            )
+            service._engine._event(
+                edited,
+                "CONFIG_REFRESHED",
+                msg,
+                metadata={"before": before_py, "after": after_py},
+            )
+
+
 __all__ = [
     "EscalationResume",
     "approve_escalated_run",
@@ -132,6 +170,7 @@ def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, A
         and _latest_escalation_reason(run) in _PREFLIGHT_ENV_REASONS
     ):
         raise ValueError("Fix the environment, then use Retest")
+    refresh_test_configuration(service, run)
     agent_id = escalated_agent_id(service, run)
     view = service._operator_call(
         "escalation resume",
@@ -186,6 +225,7 @@ def retest_escalated_run(
 ) -> dict[str, Any] | None:
     """Re-run tests for a TEST_ESCALATED or ENV_FAILURE-escalated run without entering Fix."""
     run = service._operator_target(run_id)
+    refresh_test_configuration(service, run)
     if run.state.stage == ESCALATED_STAGE:
         return _retest_code_fix_env(service, run, reason=reason, operator=operator)
     is_preflight_env = (

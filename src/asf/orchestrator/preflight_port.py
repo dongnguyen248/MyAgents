@@ -36,6 +36,7 @@ class PreflightRequest:
     project_profile: Mapping[str, Any]
     test_commands: Sequence[Sequence[str]]
     model_base_url: str | None = None
+    bypass_cache: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,14 @@ class SandboxProviderPreflight:
             tuple[float, PreflightResult],
         ] = {}
 
+    def invalidate(self, project_id: str | None = None) -> None:
+        """Clear cached preflight entries for one project or all projects."""
+        if project_id is None:
+            self._cache.clear()
+            return
+        for key in [k for k in self._cache if k[0] == project_id]:
+            self._cache.pop(key, None)
+
     def check(self, request: PreflightRequest) -> PreflightResult:
         base_url = _resolve_base_url(request, self._model_settings)
         cache_key = (
@@ -176,9 +185,10 @@ class SandboxProviderPreflight:
             tuple(tuple(command) for command in request.test_commands),
         )
         now = self._clock()
-        cached = self._cache.get(cache_key) if cache_key[2] else None
-        if cached is not None and cached[0] > now:
-            return cached[1]
+        if not request.bypass_cache and cache_key[2]:
+            cached = self._cache.get(cache_key)
+            if cached is not None and cached[0] > now:
+                return cached[1]
         result = self._run_checks(request, base_url)
         if result.ok and cache_key[2]:
             self._cache[cache_key] = (now + self._ttl_seconds, result)
@@ -192,13 +202,16 @@ class SandboxProviderPreflight:
                 message="No testCommands configured or inferred from project technologies.",
                 suggested_actions=("Set configuration.testCommands in the project profile.",),
             )
+        py_result = PreflightResult(ok=True)
         if _uses_pytest(request.test_commands):
             py_result = self._check_python(request)
             if not py_result.ok:
                 return py_result
         if base_url:
-            return _check_provider(base_url)
-        return PreflightResult(ok=True)
+            prov = _check_provider(base_url)
+            if not prov.ok:
+                return prov
+        return py_result
 
     def _run_python_probe(self, project_id: str) -> Any:
         # ChangeSet requires >= 1 change for agent outputs; preflight runs read-only.
@@ -221,9 +234,10 @@ class SandboxProviderPreflight:
     def _check_python(self, request: PreflightRequest) -> PreflightResult:
         res = self._run_python_probe(request.project_id)
         interpreter = res.commands[0].stdout.strip() if res.commands else "unknown"
+        source = _interpreter_source(request.project_profile)
         collect = res.commands[1] if len(res.commands) > 1 else None
         if collect is None or collect.exit_code == 0:
-            return PreflightResult(ok=True, interpreter=interpreter)
+            return PreflightResult(ok=True, interpreter=interpreter, interpreter_source=source)
         missing = tuple(
             dict.fromkeys(
                 (
@@ -233,9 +247,8 @@ class SandboxProviderPreflight:
             )
         )
         if not missing:
-            return PreflightResult(ok=True, interpreter=interpreter)
+            return PreflightResult(ok=True, interpreter=interpreter, interpreter_source=source)
         mods = ", ".join(missing)
-        source = _interpreter_source(request.project_profile)
         msg = f"Missing Python modules in sandbox interpreter ({interpreter}, {source}): {mods}."
         if collect.missing_modules_truncated:
             msg += " Missing module list truncated."
@@ -295,7 +308,27 @@ def run_driver_preflight(service: Any, run_id: str) -> bool:
         )
     )
     if res.ok:
+        _record_preflight_ok(service._engine, run_id, res)
         return True
     record_preflight_escalation(service._engine, run_id, res)
     service._flush_observations_quietly(run_id)
     return False
+
+
+def _record_preflight_ok(engine: Any, run_id: str, res: PreflightResult) -> None:
+    if not res.interpreter:
+        return
+    with engine._edit(run_id) as edited:
+        already = any(
+            obs.event is not None and obs.event.event_type == "SANDBOX_PREFLIGHT_OK"
+            for obs in edited.observations
+        )
+        if already:
+            return
+        source = res.interpreter_source or "PATH"
+        engine._event(
+            edited,
+            "SANDBOX_PREFLIGHT_OK",
+            f"Sandbox preflight ok: {res.interpreter} ({source})",
+            metadata={"interpreter": res.interpreter, "interpreterSource": source},
+        )

@@ -53,6 +53,7 @@ class EnvFailureSummary:
     first_error_line: str
     hint: str
     interpreter: str = ""
+    interpreter_source: str = ""
 
 
 def _strip_warnings_summary(output: str) -> str:
@@ -78,20 +79,36 @@ def _first_matching_line(output: str) -> str:
     return ""
 
 
-def summarize_env_failure(output: str, *, interpreter: str = "") -> EnvFailureSummary:
+def _missing_hint(
+    missing: tuple[str, ...],
+    target_count: int,
+    interpreter: str,
+    interpreter_source: str,
+) -> str:
+    mods_text = ", ".join(missing)
+    src_note = f" ({interpreter_source})" if interpreter_source else ""
+    interp_note = f" Interpreter: {interpreter}{src_note}." if interpreter else ""
+    return (
+        f"Missing Python modules in the test interpreter: {mods_text} "
+        f"({target_count} target(s)).{interp_note} "
+        "Install project extras into that environment or set configuration.sandboxPython."
+    )
+
+
+def summarize_env_failure(
+    output: str,
+    *,
+    interpreter: str = "",
+    interpreter_source: str = "",
+    missing_modules: tuple[str, ...] = (),
+) -> EnvFailureSummary:
     """Summarize an environment test failure without warning-summary noise."""
     cleaned = _strip_warnings_summary(output)
-    missing = _unique_missing_modules(cleaned)
+    missing = tuple(dict.fromkeys((*_unique_missing_modules(cleaned), *missing_modules)))
     targets = _PYTEST_FAIL_PATH_RE.findall(cleaned)
     first_err = _first_matching_line(cleaned)
     if missing:
-        mods_text = ", ".join(missing)
-        interp_note = f" Interpreter: {interpreter}." if interpreter else ""
-        hint = (
-            f"Missing Python modules in the test interpreter: {mods_text} "
-            f"({len(targets)} target(s)).{interp_note} "
-            "Install project extras into that environment or set configuration.sandboxPython."
-        )
+        hint = _missing_hint(missing, len(targets), interpreter, interpreter_source)
         kind = "missing_module"
     else:
         hint = first_err or "Test command failed due to environment or baseline setup."
@@ -103,6 +120,7 @@ def summarize_env_failure(output: str, *, interpreter: str = "") -> EnvFailureSu
         first_error_line=first_err,
         hint=redact_text(hint),
         interpreter=interpreter,
+        interpreter_source=interpreter_source,
     )
 
 
@@ -175,10 +193,15 @@ def _traceback_hits_changed(output: str, changed: list[str]) -> bool:
     return False
 
 
+def _stored_missing(cmd: dict[str, Any]) -> tuple[str, ...]:
+    raw = cmd.get("missingModules") or ()
+    return tuple(str(m) for m in raw if isinstance(m, str))
+
+
 def _missing_external_module(cmd: dict[str, Any], output: str, changed: list[str]) -> bool:
     if cmd.get("exitCode") != _PYTEST_COLLECTION_ERROR_EXIT:
         return False
-    missing = _unique_missing_modules(output)
+    missing = tuple(dict.fromkeys((*_unique_missing_modules(output), *_stored_missing(cmd))))
     if not missing:
         return False
     changed_parts = {part.lower() for p in changed for part in Path(p).with_suffix("").parts}
@@ -196,6 +219,20 @@ def _is_env_pattern_match(cmd: dict[str, Any], output: str) -> bool:
     return any(pat.search(output) for pat in _ENV_FAILURE_PATTERNS)
 
 
+def _format_env_failure_message(cmd: dict[str, Any], output: str) -> tuple[str, EnvFailureSummary]:
+    argv = " ".join(str(a) for a in cmd.get("argv", []))
+    summary = summarize_env_failure(
+        output,
+        interpreter=str(cmd.get("interpreter") or ""),
+        interpreter_source=str(cmd.get("interpreterSource") or ""),
+        missing_modules=_stored_missing(cmd),
+    )
+    if summary.missing_modules:
+        return f"Environment/baseline test failure in '{argv}': {summary.hint}", summary
+    cleaned_tail = redact_text(_strip_warnings_summary(output))[-_ENV_TAIL_CHARS:]
+    return f"Environment/baseline test failure in '{argv}': {summary.hint}\n{cleaned_tail}", summary
+
+
 def classify_test_env_failure_details(
     report_artifact: Artifact | None,
     code_artifact: Artifact | None,
@@ -205,17 +242,13 @@ def classify_test_env_failure_details(
     stack_roots = _stack_roots_of(code_artifact)
     for cmd in _failing_commands(_report_commands(report_artifact)):
         output = _combined_output(cmd)
-        is_env = (
+        if not (
             _is_env_pattern_match(cmd, output)
             or _missing_external_module(cmd, output, changed)
             or _is_cross_stack_unrelated(output, changed, stack_roots)
-        )
-        if not is_env:
+        ):
             continue
-        argv = " ".join(str(a) for a in cmd.get("argv", []))
-        summary = summarize_env_failure(output)
-        cleaned_tail = redact_text(_strip_warnings_summary(output))[-_ENV_TAIL_CHARS:]
-        message = f"Environment/baseline test failure in '{argv}': {summary.hint}\n{cleaned_tail}"
+        message, summary = _format_env_failure_message(cmd, output)
         return True, message[:_DIAGNOSTIC_TAIL_CHARS], summary
     return False, "", None
 

@@ -117,6 +117,7 @@ from asf.tools.sandbox_python import (  # noqa: F401
     build_command_result,
     prepend_python_path,
     resolve_sandbox_python,
+    resolve_spawn_argv,
     scan_missing_modules_chunk,
 )
 from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, run_git
@@ -549,7 +550,7 @@ class LocalSandbox:
             raise missing_working_directory(self._root, spec)
         try:
             process = subprocess.Popen(
-                argv,
+                resolve_spawn_argv(argv, env, self._settings.python_executable),
                 cwd=self._root,
                 env=dict(env),
                 shell=False,
