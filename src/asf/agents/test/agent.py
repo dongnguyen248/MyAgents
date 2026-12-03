@@ -3,6 +3,7 @@ from __future__ import annotations
 import ntpath
 import re
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from asf.agents._shared import security
@@ -20,6 +21,7 @@ from asf.agents.base import (
     BaseAgent,
     Issue,
 )
+from asf.agents.test.selection import SelectionResult, select_impacted_commands
 from asf.agents.test.stages import (
     extract_failed_nodes,
     is_pytest_argv,
@@ -305,15 +307,17 @@ class TestAgent(BaseAgent):
         all_commands = _commands(request)
         test_stage = str(request.input.get("testStage") or "gate")
         commands = select_stage_commands(all_commands, test_stage)
-        commands = prepend_failed_nodes(
-            commands, request.input.get("previousFailedNodes"), test_stage, MAX_COMMANDS
-        )
-        step_timeout = _step_timeout_seconds(request)
         code = artifact_of(request, "CODE")
         changes = code_changeset(code)
-        result = self._execute(commands, changes, code, step_timeout_seconds=step_timeout)
+        selection = _select_for_stage(commands, changes, request, self._sandbox)
+        commands = prepend_failed_nodes(
+            selection.commands, request.input.get("previousFailedNodes"), test_stage, MAX_COMMANDS
+        )
+        result = self._execute(
+            commands, changes, code, step_timeout_seconds=_step_timeout_seconds(request)
+        )
         _validate_results(commands, result)
-        report = _build_report(commands, result, stage=test_stage)
+        report = _build_report(commands, result, stage=test_stage, selection=selection)
         artifact = self._report_artifact(request, code, report)
         return report, [artifact]
 
@@ -404,36 +408,63 @@ def _last_running_test(stdout: str, stderr: str) -> str | None:
     return _redact(matches[-1]) if matches else None
 
 
+def _select_for_stage(
+    commands: tuple[CommandSpec, ...],
+    changes: ChangeSet,
+    request: AgentRequest,
+    sandbox: SandboxPort,
+) -> SelectionResult:
+    test_stage = str(request.input.get("testStage") or "gate")
+    if test_stage != "gate":
+        return SelectionResult(commands, "full", (f"stage:{test_stage}",))
+    project = request.context.get("project")
+    cfg = project if isinstance(project, dict) else {}
+    root = getattr(sandbox, "_root", None)
+    if root is None and isinstance(cfg.get("repositoryPath"), str):
+        candidate = Path(cfg["repositoryPath"])
+        root = candidate if candidate.is_dir() else None
+    return select_impacted_commands(commands, changes, root, cfg)
+
+
 def _build_report(
     commands: tuple[CommandSpec, ...],
     result: SandboxResult,
     *,
     stage: str = "gate",
+    selection: SelectionResult | None = None,
 ) -> dict[str, Any]:
     outcomes = [
         _command_outcome(spec, item) for spec, item in zip(commands, result.commands, strict=True)
     ]
     verdict, summary = _report_summary(result, outcomes)
+    relabels = [
+        {"path": r.path, "fromOperation": r.from_operation, "toOperation": r.to_operation}
+        for r in result.relabels
+    ]
     report: dict[str, Any] = {
         "commands": [
             _command_report(spec, item)
             for spec, item in zip(commands, result.commands, strict=True)
         ],
-        "relabels": [
-            {
-                "path": relabel.path,
-                "fromOperation": relabel.from_operation,
-                "toOperation": relabel.to_operation,
-            }
-            for relabel in result.relabels
-        ],
+        "relabels": relabels,
         "verdict": verdict,
         "summary": summary,
     }
-    if stage != "gate":
-        report["stage"] = stage
+    _attach_report_metadata(report, stage, selection)
     _attach_report_extras(report, commands, result, outcomes)
     return report
+
+
+def _attach_report_metadata(
+    report: dict[str, Any],
+    stage: str,
+    selection: SelectionResult | None,
+) -> None:
+    if stage != "gate":
+        report["stage"] = stage
+    if selection is not None and selection.mode == "scoped":
+        report["selection"] = "scoped"
+        report["selectionReasons"] = list(selection.reasons)
 
 
 def _attach_report_extras(
