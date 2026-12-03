@@ -72,19 +72,15 @@ choice, so it does not draw the non-git warning.
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
 import logging
 import os
 import re
-import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -98,6 +94,7 @@ from asf.tools.journal import (
     JournalStore,
     RunJournal,
 )
+from asf.tools.local_process import _CappedReader, _rlimit_preexec, _terminate_tree
 from asf.tools.ports import (
     AppliedRelabel,
     CommandResult,
@@ -306,126 +303,6 @@ class SandboxSettings:
     resource_limits: SandboxResourceLimits | None = None
     python_executable: str | None = None
     python_source: str = ""
-
-
-class _CappedReader(threading.Thread):
-    """Drains one pipe, keeping only the first ``limit`` bytes.
-
-    The stream is always read to EOF — stopping early would leave the
-    writer blocked on a full pipe — but bytes beyond the cap are
-    counted and discarded, never buffered.
-    """
-
-    def __init__(self, stream: object, limit: int) -> None:
-        super().__init__(daemon=True)
-        self._stream = stream
-        self._limit = limit
-        self.buffer = bytearray()
-        self.truncated = False
-        self.missing_modules: list[str] = []
-        self.missing_truncated = False
-        self._tail = ""
-
-    def run(self) -> None:
-        try:
-            while True:
-                chunk = os.read(self._stream.fileno(), 65_536)  # type: ignore[attr-defined]
-                if not chunk:
-                    break
-                self._tail, mod_trunc = scan_missing_modules_chunk(
-                    chunk, self._tail, self.missing_modules
-                )
-                self.missing_truncated = self.missing_truncated or mod_trunc
-                room = self._limit - len(self.buffer)
-                if room > 0:
-                    self.buffer += chunk[:room]
-                if len(chunk) > max(room, 0):
-                    self.truncated = True
-        except OSError:
-            pass
-        finally:
-            with suppress(Exception):
-                self._stream.close()  # type: ignore[attr-defined]
-
-
-def _terminate_tree(process: subprocess.Popen) -> None:
-    """Stops a timed-out command and every process it spawned.
-
-    POSIX: the command runs in its own session, so the whole process
-    group gets SIGTERM, a grace period, then SIGKILL. Windows: the
-    command runs in a new process group and ``taskkill /T`` walks the
-    tree (plain first, forced after the same grace period).
-    """
-    if sys.platform == "win32":
-        _taskkill(process.pid, force=False)
-        try:
-            process.wait(timeout=_TERMINATE_GRACE_SECONDS)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-        _taskkill(process.pid, force=True)
-        try:
-            process.wait(timeout=_TERMINATE_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-        return
-    try:
-        pgid: int | None = os.getpgid(process.pid)
-    except (ProcessLookupError, PermissionError):
-        pgid = None
-    if pgid is not None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgid, signal.SIGTERM)
-    try:
-        process.wait(timeout=_TERMINATE_GRACE_SECONDS)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    if pgid is not None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgid, signal.SIGKILL)
-    try:
-        process.wait(timeout=_TERMINATE_GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-
-
-def _taskkill(pid: int, *, force: bool) -> None:
-    args = ["taskkill", "/PID", str(pid), "/T"]
-    if force:
-        args.append("/F")
-    # Already gone, or taskkill itself unavailable: wait() decides.
-    with suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(args, capture_output=True, timeout=10, check=False)
-
-
-def _rlimit_preexec(limits: SandboxResourceLimits):  # noqa: ANN202
-    """Builds a preexec_fn applying the configured POSIX rlimits."""
-
-    def apply() -> None:
-        if sys.platform == "win32":
-            return
-        import resource
-
-        if limits.cpu_seconds is not None:
-            resource.setrlimit(
-                resource.RLIMIT_CPU,
-                (limits.cpu_seconds, limits.cpu_seconds),
-            )
-        if limits.memory_bytes is not None:
-            resource.setrlimit(
-                resource.RLIMIT_AS,
-                (limits.memory_bytes, limits.memory_bytes),
-            )
-        if limits.max_processes is not None:
-            resource.setrlimit(
-                resource.RLIMIT_NPROC,
-                (limits.max_processes, limits.max_processes),
-            )
-
-    return apply
 
 
 def _validate_argv0(argv0: str, root: Path, spec: CommandSpec) -> None:

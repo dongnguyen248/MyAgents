@@ -117,6 +117,7 @@ max-statements = 25
 # Spawning the project's own configured commands with shell=False
 # and a validated argv is the sandbox's purpose.
 "src/asf/tools/local.py" = ["S603"]
+"src/asf/tools/local_process.py" = ["S603"]
 "src/asf/tools/worktree.py" = ["S603", "S607"]
 # Git-over-HTTPS push/dry-run spawns git and GIT_ASKPASS with shell=False and a validated argv.
 "src/asf/integrations/hosting/git_push.py" = ["S603", "S607"]

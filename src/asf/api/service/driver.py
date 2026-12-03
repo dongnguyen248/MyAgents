@@ -266,6 +266,16 @@ class DriverMixin(QueueMixin):
             )
         self._flush_observations_quietly(run_id)
 
+    def _should_stop_drive(self, run: Any, status: str) -> str | None:
+        retry_due = (
+            status == "WAITING_RETRY"
+            and run.retry_at is not None
+            and self._scheduler_clock() >= run.retry_at
+        )
+        if status not in ("RUNNING", "AI_REVIEWING") and not retry_due:
+            return _drive_stop_reason(status)
+        return None
+
     def _drive(self, run_id: str) -> None:
         """Advance a run automatically until it needs a human or stops.
 
@@ -296,17 +306,8 @@ class DriverMixin(QueueMixin):
                 break
             run = self._engine.get(run_id)
             status = self._workflow_status(run)
-            # A retry-waiting run whose deadline has arrived is
-            # drivable again — that wake-up is the retry scheduler's
-            # whole job. Before the deadline, ticking is pointless
-            # (the engine would no-op) and the drive stops.
-            retry_due = (
-                status == "WAITING_RETRY"
-                and run.retry_at is not None
-                and self._scheduler_clock() >= run.retry_at
-            )
-            if status not in ("RUNNING", "AI_REVIEWING") and not retry_due:
-                stop_reason = _drive_stop_reason(status)
+            if (early_stop := self._should_stop_drive(run, status)) is not None:
+                stop_reason = early_stop
                 break
             before = (run.state.stage, len(run.results))
             try:
