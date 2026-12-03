@@ -266,35 +266,6 @@ class DriverMixin(QueueMixin):
             )
         self._flush_observations_quietly(run_id)
 
-    def _run_sandbox_provider_preflight(self, run_id: str) -> bool:
-        """Run sandbox/provider preflight before the first model-calling dispatch."""
-        preflight = getattr(self, "_preflight", None)
-        if preflight is None:
-            return True
-        run = self._engine.get(run_id)
-        if run.results or run.in_flight is not None:
-            return True
-        if self._workflow_status(run) not in ("RUNNING", "AI_REVIEWING"):
-            return True
-        from asf.orchestrator.preflight_port import PreflightRequest, record_preflight_escalation
-
-        profile = getattr(self, "_project_profiles", {}).get(run.project_id) or {}
-        test_fn = getattr(self, "_default_test_commands", None)
-        test_cmds = test_fn(run.project_id) if callable(test_fn) else ()
-        res = preflight.check(
-            PreflightRequest(
-                run_id=run.id,
-                project_id=run.project_id,
-                project_profile=profile,
-                test_commands=test_cmds,
-            )
-        )
-        if res.ok:
-            return True
-        record_preflight_escalation(self._engine, run_id, res)
-        self._flush_observations_quietly(run_id)
-        return False
-
     def _drive(self, run_id: str) -> None:
         """Advance a run automatically until it needs a human or stops.
 
@@ -312,7 +283,9 @@ class DriverMixin(QueueMixin):
         DRIVE_STOPPED event (see _note_drive_stop) — a drive never
         just silently stops anymore.
         """
-        if not self._run_sandbox_provider_preflight(run_id):
+        from asf.orchestrator.preflight_port import run_driver_preflight
+
+        if not run_driver_preflight(self, run_id):
             return
         ticks = 0
         stop_reason: str | None = None

@@ -271,3 +271,31 @@ def record_preflight_escalation(engine: Any, run_id: str, res: PreflightResult) 
                 "suggestedActions": list(res.suggested_actions),
             },
         )
+
+
+def run_driver_preflight(service: Any, run_id: str) -> bool:
+    """Run sandbox/provider preflight before the first model-calling dispatch."""
+    preflight = getattr(service, "_preflight", None)
+    if preflight is None:
+        return True
+    run = service._engine.get(run_id)
+    if run.results or run.in_flight is not None:
+        return True
+    if service._workflow_status(run) not in ("RUNNING", "AI_REVIEWING"):
+        return True
+    profile = getattr(service, "_project_profiles", {}).get(run.project_id) or {}
+    test_fn = getattr(service, "_default_test_commands", None)
+    test_cmds = test_fn(run.project_id) if callable(test_fn) else ()
+    res = preflight.check(
+        PreflightRequest(
+            run_id=run.id,
+            project_id=run.project_id,
+            project_profile=profile,
+            test_commands=test_cmds,
+        )
+    )
+    if res.ok:
+        return True
+    record_preflight_escalation(service._engine, run_id, res)
+    service._flush_observations_quietly(run_id)
+    return False

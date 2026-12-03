@@ -699,6 +699,24 @@ def _register_workspace_agents(registry: AgentRegistry, deps: _RegistryDeps) -> 
     _register_bound(registry, deps, fix, "fix")
 
 
+def _attach_demo_preflight(
+    service: DemoFactoryService,
+    sandbox: SandboxPort,
+    workspace: LocalWorkspace,
+    model_settings: ModelSettings,
+) -> None:
+    from asf.orchestrator.preflight_port import SandboxProviderPreflight
+
+    service._reload_test_configuration = partial(
+        _reload_project_test_configuration, service, workspace, service._projects_dir
+    )
+    service._preflight = SandboxProviderPreflight(
+        sandbox=sandbox,
+        workspace=workspace,
+        model_settings=model_settings,
+    )
+
+
 def build_demo(
     data_dir: Path,
     *,
@@ -903,18 +921,8 @@ def build_demo(
     service._agent_rule_settings = AgentRuleSettings(data_dir / "agent-rules.json")
     # Named LLM endpoints from the LLM page, beside the model settings.
     service._llm_profiles = LlmProfiles.at(data_dir)
-    from asf.orchestrator.preflight_port import SandboxProviderPreflight
-
     service._max_review_rounds = _max_review_rounds_of(platform)
-
-    service._reload_test_configuration = partial(
-        _reload_project_test_configuration, service, workspace, projects_dir
-    )
-    service._preflight = SandboxProviderPreflight(
-        sandbox=sandbox,
-        workspace=workspace,
-        model_settings=model_settings,
-    )
+    _attach_demo_preflight(service, sandbox, workspace, model_settings)
     service_ref["service"] = service
     wire_production_integration(engine, profile_of, hosting_tokens.get, workspace)
 

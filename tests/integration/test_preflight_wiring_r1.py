@@ -17,7 +17,7 @@ from asf.agents.spec.factory import build_spec_agent
 from asf.api.demo import DemoFactoryService
 from asf.api.service.escalation_ops import retest_escalated_run
 from asf.approval.models import ApprovalPolicy
-from asf.configuration.loader import load_platform_config, load_projects
+from asf.configuration.loader import load_platform_config
 from asf.contracts.models import ModelRequest, ModelResponse
 from asf.models.ports import ModelGateway
 from asf.orchestrator import AgentRegistry, Orchestrator

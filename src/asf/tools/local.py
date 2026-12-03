@@ -114,8 +114,8 @@ from asf.tools.ports import (
     spawn_failure,
 )
 from asf.tools.sandbox_python import (  # noqa: F401
+    build_command_result,
     prepend_python_path,
-    python_command_info,
     resolve_sandbox_python,
     scan_missing_modules_chunk,
 )
@@ -590,27 +590,16 @@ class LocalSandbox:
         for reader in readers:
             reader.join(timeout=5)
         duration_ms = int((time.monotonic() - started) * 1000)
-        interp, interp_src = python_command_info(
+        return build_command_result(
             spec.argv[0],
-            self._settings.python_executable,
-            self._settings.python_source,
-            os.environ,
-        )
-        mods = tuple(dict.fromkeys((*readers[0].missing_modules, *readers[1].missing_modules)))
-        return CommandResult(
-            exit_code=process.returncode if process.returncode is not None else -1,
-            stdout=bytes(readers[0].buffer).decode("utf-8", errors="replace"),
-            stderr=bytes(readers[1].buffer).decode("utf-8", errors="replace"),
-            duration_ms=duration_ms,
-            timed_out=timed_out,
-            stdout_truncated=readers[0].truncated,
-            stderr_truncated=readers[1].truncated,
-            interpreter=interp,
-            interpreter_source=interp_src,
-            missing_modules=mods,
-            missing_modules_truncated=(
-                readers[0].missing_truncated or readers[1].missing_truncated
-            ),
+            process.returncode,
+            readers,
+            {
+                "duration_ms": duration_ms,
+                "timed_out": timed_out,
+                "python_executable": self._settings.python_executable,
+                "python_source": self._settings.python_source,
+            },
         )
 
     def _spawn_kwargs(self) -> dict:

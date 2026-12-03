@@ -7,8 +7,9 @@ import posixpath
 import re
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 _MODE_INHERIT = "inherit"
 _MODE_BACKEND = "backend"
@@ -49,6 +50,34 @@ def scan_missing_modules_chunk(
                 break
             seen.append(mod)
     return text[-_TAIL_OVERLAP:], truncated
+
+
+def build_command_result(
+    spec_argv0: str,
+    returncode: int | None,
+    readers: Sequence[Any],
+    meta: Mapping[str, Any],
+) -> Any:
+    """Assemble a CommandResult from drained pipe readers and Python metadata."""
+    from asf.tools.ports import CommandResult
+
+    interp, interp_src = python_command_info(
+        spec_argv0, meta.get("python_executable"), meta.get("python_source", ""), os.environ
+    )
+    mods = tuple(dict.fromkeys((*readers[0].missing_modules, *readers[1].missing_modules)))
+    return CommandResult(
+        exit_code=returncode if returncode is not None else -1,
+        stdout=bytes(readers[0].buffer).decode("utf-8", errors="replace"),
+        stderr=bytes(readers[1].buffer).decode("utf-8", errors="replace"),
+        duration_ms=int(meta["duration_ms"]),
+        timed_out=bool(meta["timed_out"]),
+        stdout_truncated=readers[0].truncated,
+        stderr_truncated=readers[1].truncated,
+        interpreter=interp,
+        interpreter_source=interp_src,
+        missing_modules=mods,
+        missing_modules_truncated=(readers[0].missing_truncated or readers[1].missing_truncated),
+    )
 
 
 def python_command_info(
