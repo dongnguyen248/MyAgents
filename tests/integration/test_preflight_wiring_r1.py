@@ -132,11 +132,15 @@ def _build_service(
     spec_agent = build_spec_agent(runtime, platform, _ROOT / "templates")
     registry.register(spec_agent)
 
-    projects = load_projects(_ROOT / "projects")
-    proj = dict(projects["myagent"].to_contract())
-    proj["technologies"] = technologies or ["python"]
-    proj["configuration"] = {"testCommands": test_commands or [["python", "-m", "pytest", "-q"]]}
-    proj["repository"] = {"path": str(tmp_path)}
+    proj: dict[str, Any] = {
+        "id": "myagent",
+        "name": "MyAgent",
+        "workflow": "software-development",
+        "status": "ACTIVE",
+        "technologies": technologies or ["python"],
+        "configuration": {"testCommands": test_commands or [["python", "-m", "pytest", "-q"]]},
+        "repository": {"path": str(tmp_path)},
+    }
 
     engine = Orchestrator(
         definition,

@@ -127,7 +127,10 @@ def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, A
         )
         if is_env:
             raise ValueError("Fix the environment, then use Retest")
-    if _latest_escalation_reason(run) in _PREFLIGHT_ENV_REASONS:
+    if (
+        run.state.stage != TEST_ESCALATED_STAGE
+        and _latest_escalation_reason(run) in _PREFLIGHT_ENV_REASONS
+    ):
         raise ValueError("Fix the environment, then use Retest")
     agent_id = escalated_agent_id(service, run)
     view = service._operator_call(

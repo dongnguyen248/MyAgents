@@ -44,6 +44,10 @@ class CommandResult:
     # True when the command never ran: an earlier command failed
     # and the sandbox was in fail-fast mode. exit_code is -1 then.
     skipped: bool = False
+    interpreter: str = ""
+    interpreter_source: str = ""
+    missing_modules: tuple[str, ...] = ()
+    missing_modules_truncated: bool = False
 
 
 @dataclass(frozen=True)

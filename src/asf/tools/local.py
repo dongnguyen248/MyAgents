@@ -113,7 +113,12 @@ from asf.tools.ports import (
     missing_working_directory,
     spawn_failure,
 )
-from asf.tools.sandbox_python import prepend_python_path, resolve_sandbox_python  # noqa: F401
+from asf.tools.sandbox_python import (  # noqa: F401
+    prepend_python_path,
+    python_command_info,
+    resolve_sandbox_python,
+    scan_missing_modules_chunk,
+)
 from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, run_git
 
 logger = logging.getLogger(__name__)
@@ -298,6 +303,7 @@ class SandboxSettings:
     env_extra: Mapping[str, str] = field(default_factory=dict)
     resource_limits: SandboxResourceLimits | None = None
     python_executable: str | None = None
+    python_source: str = ""
 
 
 class _CappedReader(threading.Thread):
@@ -314,6 +320,9 @@ class _CappedReader(threading.Thread):
         self._limit = limit
         self.buffer = bytearray()
         self.truncated = False
+        self.missing_modules: list[str] = []
+        self.missing_truncated = False
+        self._tail = ""
 
     def run(self) -> None:
         try:
@@ -321,6 +330,10 @@ class _CappedReader(threading.Thread):
                 chunk = os.read(self._stream.fileno(), 65_536)  # type: ignore[attr-defined]
                 if not chunk:
                     break
+                self._tail, mod_trunc = scan_missing_modules_chunk(
+                    chunk, self._tail, self.missing_modules
+                )
+                self.missing_truncated = self.missing_truncated or mod_trunc
                 room = self._limit - len(self.buffer)
                 if room > 0:
                     self.buffer += chunk[:room]
@@ -577,6 +590,13 @@ class LocalSandbox:
         for reader in readers:
             reader.join(timeout=5)
         duration_ms = int((time.monotonic() - started) * 1000)
+        interp, interp_src = python_command_info(
+            spec.argv[0],
+            self._settings.python_executable,
+            self._settings.python_source,
+            os.environ,
+        )
+        mods = tuple(dict.fromkeys((*readers[0].missing_modules, *readers[1].missing_modules)))
         return CommandResult(
             exit_code=process.returncode if process.returncode is not None else -1,
             stdout=bytes(readers[0].buffer).decode("utf-8", errors="replace"),
@@ -585,6 +605,12 @@ class LocalSandbox:
             timed_out=timed_out,
             stdout_truncated=readers[0].truncated,
             stderr_truncated=readers[1].truncated,
+            interpreter=interp,
+            interpreter_source=interp_src,
+            missing_modules=mods,
+            missing_modules_truncated=(
+                readers[0].missing_truncated or readers[1].missing_truncated
+            ),
         )
 
     def _spawn_kwargs(self) -> dict:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 import shutil
 import sys
 from collections.abc import Mapping
@@ -11,6 +12,9 @@ from pathlib import Path
 
 _MODE_INHERIT = "inherit"
 _MODE_BACKEND = "backend"
+_MISSING_MODULE_RE = re.compile(r"No module named ['\"]([^'\"]+)['\"]")
+_MAX_MISSING_MODULES = 32
+_TAIL_OVERLAP = 128
 
 
 def is_bare_python(executable: str) -> bool:
@@ -27,6 +31,38 @@ def command_executable(executable: str, configured: str | None, env: Mapping[str
         path = next((value for key, value in env.items() if key.upper() == "PATH"), "")
         return shutil.which(executable, path=path) or executable
     return executable
+
+
+def scan_missing_modules_chunk(
+    chunk: bytes,
+    tail: str,
+    seen: list[str],
+) -> tuple[str, bool]:
+    """Incrementally collect top-level missing module names across capped pipe chunks."""
+    text = tail + chunk.decode("utf-8", errors="replace")
+    truncated = False
+    for match in _MISSING_MODULE_RE.finditer(text):
+        mod = match.group(1).split(".")[0]
+        if mod and mod not in seen:
+            if len(seen) >= _MAX_MISSING_MODULES:
+                truncated = True
+                break
+            seen.append(mod)
+    return text[-_TAIL_OVERLAP:], truncated
+
+
+def python_command_info(
+    argv0: str,
+    configured: str | None,
+    source: str,
+    env: Mapping[str, str],
+) -> tuple[str, str]:
+    """Return resolved interpreter path and source label when argv0 is a Python command."""
+    if not is_bare_python(argv0):
+        return "", ""
+    exe = command_executable(argv0, configured, env)
+    resolved_source = source if configured else "PATH"
+    return exe, resolved_source
 
 
 def _validate_interpreter_path(raw: str, project_id: str) -> str:
