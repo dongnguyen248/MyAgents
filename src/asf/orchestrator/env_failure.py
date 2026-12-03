@@ -10,8 +10,6 @@ from typing import Any
 from asf.agents._shared.security import redact_text
 from asf.contracts.models import Artifact
 
-_DIAGNOSTIC_TAIL_CHARS = 1500
-_ENV_TAIL_CHARS = 900
 _PYTEST_COLLECTION_ERROR_EXIT = 2
 _SHELL_OR_COLLECTION_EXITS = frozenset({2, 126, 127})
 
@@ -32,7 +30,7 @@ _ENV_FAILURE_PATTERNS = (
 
 _PYTEST_FAIL_PATH_RE = re.compile(r"^(?:FAILED|ERROR)\s+([^\s:]+)", re.MULTILINE)
 _PYTEST_ASSERTION_RE = re.compile(r"\bAssertionError\b")
-_PY_MODULE_NOT_FOUND_RE = re.compile(r"ModuleNotFoundError:\s+No module named\s+'([^']+)'")
+_PY_MODULE_NOT_FOUND_RE = re.compile(r"No module named\s+['\"]?([A-Za-z0-9_.]+)")
 _TRACEBACK_PATH_RE = re.compile(
     r'(?:File\s+"([^"]+)"|^([^\s:]+):\d+:\s+in\s+)',
     re.MULTILINE,
@@ -53,6 +51,7 @@ class EnvFailureSummary:
     first_error_line: str
     hint: str
     interpreter: str = ""
+    interpreter_source: str = ""
 
 
 def _strip_warnings_summary(output: str) -> str:
@@ -78,20 +77,35 @@ def _first_matching_line(output: str) -> str:
     return ""
 
 
-def summarize_env_failure(output: str, *, interpreter: str = "") -> EnvFailureSummary:
+def _missing_hint(
+    missing: tuple[str, ...], target_count: int, interpreter: str, source: str
+) -> str:
+    interp_note = ""
+    if interpreter:
+        interp_note = f" Interpreter: {interpreter} ({source or 'unknown'})."
+    else:
+        interp_note = " Interpreter: unavailable (not recorded)."
+    return (
+        f"Missing Python modules in the test interpreter: {', '.join(missing)} "
+        f"({target_count} target(s)).{interp_note} "
+        "Install project extras into that environment or set configuration.sandboxPython."
+    )
+
+
+def summarize_env_failure(
+    output: str,
+    *,
+    interpreter: str = "",
+    interpreter_source: str = "",
+    missing_modules: tuple[str, ...] = (),
+) -> EnvFailureSummary:
     """Summarize an environment test failure without warning-summary noise."""
     cleaned = _strip_warnings_summary(output)
-    missing = _unique_missing_modules(cleaned)
+    missing = tuple(dict.fromkeys((*_unique_missing_modules(cleaned), *missing_modules)))
     targets = _PYTEST_FAIL_PATH_RE.findall(cleaned)
     first_err = _first_matching_line(cleaned)
     if missing:
-        mods_text = ", ".join(missing)
-        interp_note = f" Interpreter: {interpreter}." if interpreter else ""
-        hint = (
-            f"Missing Python modules in the test interpreter: {mods_text} "
-            f"({len(targets)} target(s)).{interp_note} "
-            "Install project extras into that environment or set configuration.sandboxPython."
-        )
+        hint = _missing_hint(missing, len(targets), interpreter, interpreter_source)
         kind = "missing_module"
     else:
         hint = first_err or "Test command failed due to environment or baseline setup."
@@ -103,6 +117,7 @@ def summarize_env_failure(output: str, *, interpreter: str = "") -> EnvFailureSu
         first_error_line=first_err,
         hint=redact_text(hint),
         interpreter=interpreter,
+        interpreter_source=interpreter_source,
     )
 
 
@@ -175,10 +190,17 @@ def _traceback_hits_changed(output: str, changed: list[str]) -> bool:
     return False
 
 
+def _stored_missing_modules(cmd: dict[str, Any]) -> tuple[str, ...]:
+    stored = cmd.get("missingModules")
+    if not isinstance(stored, list):
+        return ()
+    return tuple(item for item in stored if isinstance(item, str))
+
+
 def _missing_external_module(cmd: dict[str, Any], output: str, changed: list[str]) -> bool:
     if cmd.get("exitCode") != _PYTEST_COLLECTION_ERROR_EXIT:
         return False
-    missing = _unique_missing_modules(output)
+    missing = _unique_missing_modules(output) + _stored_missing_modules(cmd)
     if not missing:
         return False
     changed_parts = {part.lower() for p in changed for part in Path(p).with_suffix("").parts}
@@ -213,10 +235,16 @@ def classify_test_env_failure_details(
         if not is_env:
             continue
         argv = " ".join(str(a) for a in cmd.get("argv", []))
-        summary = summarize_env_failure(output)
-        cleaned_tail = redact_text(_strip_warnings_summary(output))[-_ENV_TAIL_CHARS:]
-        message = f"Environment/baseline test failure in '{argv}': {summary.hint}\n{cleaned_tail}"
-        return True, message[:_DIAGNOSTIC_TAIL_CHARS], summary
+        summary = summarize_env_failure(
+            output,
+            interpreter=str(cmd.get("interpreter") or ""),
+            interpreter_source=str(cmd.get("interpreterSource") or ""),
+            missing_modules=_stored_missing_modules(cmd),
+        )
+        message = f"Environment/baseline test failure in '{argv}': {summary.hint}"
+        if cmd.get("missingModulesTruncated") is True:
+            message += " Missing module list truncated."
+        return True, redact_text(message), summary
     return False, "", None
 
 

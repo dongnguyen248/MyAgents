@@ -18,6 +18,13 @@ from asf.agents.base import (
     BaseAgent,
     Issue,
 )
+from asf.agents.test.selection import is_pytest_command as _is_pytest_command
+from asf.agents.test.selection import select_targeted_commands
+from asf.common.constants.testing import (
+    FALLBACK_TEST_SCOPE,
+    PYTEST_NO_TESTS_EXIT_CODE,
+    TARGETED_TEST_SCOPE,
+)
 from asf.contracts.models import AgentMetadata, AgentRequest, Artifact
 from asf.tools.changeset import ChangeSet
 from asf.tools.ports import (
@@ -33,9 +40,6 @@ from asf.tools.ports import (
 MAX_COMMANDS = 20
 MAX_ARG_CHARS = 4096
 MAX_ARGS = 256
-
-#: pytest's exit code for "the run happened, nothing was collected".
-PYTEST_NO_TESTS_EXIT_CODE = 5
 
 
 def checked_test_commands(raw: object) -> tuple[CommandSpec, ...]:
@@ -206,12 +210,23 @@ class TestAgent(BaseAgent):
         return issues
 
     def _run(self, request: AgentRequest) -> tuple[Any, list[Artifact]]:
-        commands = _commands(request)
+        configured = _commands(request)
         code = artifact_of(request, "CODE")
         changes = code_changeset(code)
+        selected = None
+        if getattr(self._sandbox, "supports_pytest_fallback", False) is True:
+            selected = select_targeted_commands(configured, changes)
+        commands = selected or configured
         result = self._execute(commands, changes, code)
         _validate_results(commands, result)
+        fallback = selected is not None and result.commands[0].pytest_fallback_used
+        if fallback:
+            commands = configured
         report = _build_report(commands, result)
+        if fallback:
+            report["summary"] += f" ({FALLBACK_TEST_SCOPE})"
+        elif selected is not None:
+            report["summary"] += f" ({TARGETED_TEST_SCOPE})"
         artifact = self._report_artifact(request, code, report)
         return report, [artifact]
 
@@ -304,25 +319,6 @@ def _build_report(commands: tuple[CommandSpec, ...], result: SandboxResult) -> d
     }
 
 
-def _is_pytest_command(argv: tuple[str, ...]) -> bool:
-    """True for the argv shapes that run pytest itself.
-
-    Only pytest has a dedicated "nothing was collected" exit code
-    (5); recognising its invocations — the bare ``pytest`` entry
-    point or ``python -m pytest`` under python/python3/py, with
-    either path separator and an optional ``.exe`` suffix — is what
-    keeps every other tool's exit 5 an ordinary failure.
-    """
-    if not argv:
-        return False
-    exe = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if exe.endswith(".exe"):
-        exe = exe[: -len(".exe")]
-    if exe == "pytest":
-        return True
-    return exe in ("python", "python3", "py") and list(argv[1:3]) == ["-m", "pytest"]
-
-
 def _command_outcome(spec: CommandSpec, item: CommandResult) -> str:
     """One executed command's outcome: PASS, NO_TESTS or FAIL.
 
@@ -368,10 +364,18 @@ def _command_report(spec: CommandSpec, item: CommandResult) -> dict[str, Any]:
             "durationMs": 0,
             "skipped": True,
         }
-    return {
+    report = {
         "argv": argv,
         "exitCode": item.exit_code,
         "stdout": _output(item.stdout, spec.output_limit_bytes),
         "stderr": _output(item.stderr, spec.output_limit_bytes),
         "durationMs": item.duration_ms,
     }
+    if item.interpreter:
+        report["interpreter"] = _redact(item.interpreter)
+        report["interpreterSource"] = item.interpreter_source
+    if item.missing_modules:
+        report["missingModules"] = list(item.missing_modules)
+    if item.missing_modules_truncated:
+        report["missingModulesTruncated"] = True
+    return report

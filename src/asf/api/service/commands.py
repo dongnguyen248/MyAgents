@@ -40,7 +40,11 @@ from asf.api.service.approval_context import (
     record_decision,
     stamp_autonomous_policy_version,
 )
-from asf.api.service.escalation_ops import EscalationResume, resume_escalated_run
+from asf.api.service.escalation_ops import (
+    EscalationResume,
+    resume_escalated_run,
+    resume_failed_with_test_configuration,
+)
 from asf.api.service.queue import run_claimed_manual
 from asf.approval.errors import ApprovalError
 from asf.configuration.project import (
@@ -850,7 +854,7 @@ class CommandsMixin:
         the failure. A run that has not failed raises ``ValueError``.
         """
         self._invalidate_runs_cache()
-        run = self._engine.resume_failed(run_id)
+        run = resume_failed_with_test_configuration(self, run_id)
         self.track(run.id)
         if run_preflight_for_run(self, run.id, run.project_id):
             self._drive_in_background(run.id)

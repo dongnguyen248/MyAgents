@@ -87,6 +87,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from asf.tools.capped_reader import CappedReader
 from asf.tools.changeset import ChangeSet
 from asf.tools.changeset_apply import apply_changeset, resolve_within
 from asf.tools.journal import (
@@ -113,7 +114,8 @@ from asf.tools.ports import (
     missing_working_directory,
     spawn_failure,
 )
-from asf.tools.sandbox_python import prepend_python_path, resolve_sandbox_python  # noqa: F401
+from asf.tools.sandbox_execution import execute_sandbox_command
+from asf.tools.sandbox_python import command_executable, prepend_python_path, resolve_sandbox_python  # noqa: F401
 from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, run_git
 
 logger = logging.getLogger(__name__)
@@ -298,39 +300,7 @@ class SandboxSettings:
     env_extra: Mapping[str, str] = field(default_factory=dict)
     resource_limits: SandboxResourceLimits | None = None
     python_executable: str | None = None
-
-
-class _CappedReader(threading.Thread):
-    """Drains one pipe, keeping only the first ``limit`` bytes.
-
-    The stream is always read to EOF — stopping early would leave the
-    writer blocked on a full pipe — but bytes beyond the cap are
-    counted and discarded, never buffered.
-    """
-
-    def __init__(self, stream: object, limit: int) -> None:
-        super().__init__(daemon=True)
-        self._stream = stream
-        self._limit = limit
-        self.buffer = bytearray()
-        self.truncated = False
-
-    def run(self) -> None:
-        try:
-            while True:
-                chunk = os.read(self._stream.fileno(), 65_536)  # type: ignore[attr-defined]
-                if not chunk:
-                    break
-                room = self._limit - len(self.buffer)
-                if room > 0:
-                    self.buffer += chunk[:room]
-                if len(chunk) > max(room, 0):
-                    self.truncated = True
-        except OSError:
-            pass
-        finally:
-            with suppress(Exception):
-                self._stream.close()  # type: ignore[attr-defined]
+    python_source: str = "PATH"
 
 
 def _terminate_tree(process: subprocess.Popen) -> None:
@@ -448,6 +418,8 @@ class LocalSandbox:
     ``timed_out=True`` (its tree already killed) instead of raising.
     """
 
+    supports_pytest_fallback = True
+
     def __init__(
         self,
         root: str | Path,
@@ -520,17 +492,24 @@ class LocalSandbox:
                     )
                 )
                 continue
-            outcome = self._run_one(spec, env)
+            outcome = execute_sandbox_command(
+                spec, env, self._run_one, self._settings.python_source
+            )
             outcomes.append(outcome)
             if outcome.exit_code != 0:
                 failed = True
         return outcomes
 
-    def _run_one(self, spec: CommandSpec, env: Mapping[str, str]) -> CommandResult:
+    def _command_argv(self, spec: CommandSpec, env: Mapping[str, str]) -> list[str]:
         argv = list(spec.argv)
         if not argv:
             raise SandboxError("Command argv must not be empty", command=spec)
         _validate_argv0(argv[0], self._root, spec)
+        argv[0] = command_executable(argv[0], self._settings.python_executable, env)
+        return argv
+
+    def _run_one(self, spec: CommandSpec, env: Mapping[str, str]) -> CommandResult:
+        argv = self._command_argv(spec, env)
         started = time.monotonic()
         if not self._root.is_dir():
             raise missing_working_directory(self._root, spec)
@@ -551,8 +530,8 @@ class LocalSandbox:
             elapsed = int((time.monotonic() - started) * 1000)
             raise capture_failure(spec, self._root, elapsed)
         readers = [
-            _CappedReader(process.stdout, spec.output_limit_bytes),
-            _CappedReader(process.stderr, spec.output_limit_bytes),
+            CappedReader(process.stdout, spec.output_limit_bytes),
+            CappedReader(process.stderr, spec.output_limit_bytes),
         ]
         for reader in readers:
             reader.start()
@@ -561,7 +540,7 @@ class LocalSandbox:
     def _collect_result(
         self,
         process: subprocess.Popen,
-        readers: list[_CappedReader],
+        readers: list[CappedReader],
         spec: CommandSpec,
         started: float,
     ) -> CommandResult:
@@ -585,6 +564,8 @@ class LocalSandbox:
             timed_out=timed_out,
             stdout_truncated=readers[0].truncated,
             stderr_truncated=readers[1].truncated,
+            missing_modules=tuple(sorted(readers[0].missing_modules | readers[1].missing_modules)),
+            missing_modules_truncated=any(reader.missing_modules_truncated for reader in readers),
         )
 
     def _spawn_kwargs(self) -> dict:
@@ -1066,6 +1047,10 @@ class WorkspaceSandbox:
     def __init__(self, workspace: LocalWorkspace, fallback: SandboxPort) -> None:
         self._workspace = workspace
         self._fallback = fallback
+
+    @property
+    def supports_pytest_fallback(self) -> bool:
+        return getattr(self._fallback, "supports_pytest_fallback", False) is True
 
     def run(
         self,

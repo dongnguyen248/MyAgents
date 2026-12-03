@@ -90,6 +90,7 @@ def _env_escalation_metadata(summary: Any) -> dict[str, Any]:
     if summary is not None:
         metadata["missingModules"] = list(summary.missing_modules)
         metadata["interpreter"] = summary.interpreter
+        metadata["interpreterSource"] = summary.interpreter_source
         metadata["suggestedActions"] = ["retest", "replace_test_commands", "cancel"]
     return metadata
 

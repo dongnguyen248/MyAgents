@@ -212,6 +212,10 @@ class MapSandbox:
         self._inner = inner
         self._reporter = _Reporter(bound_run, bound_project)
 
+    @property
+    def supports_pytest_fallback(self) -> bool:
+        return getattr(self._inner, "supports_pytest_fallback", False) is True
+
     def run(
         self,
         commands: Sequence[CommandSpec],

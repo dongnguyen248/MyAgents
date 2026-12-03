@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from asf.orchestrator.execution import WorkflowExecution
 
 _PYTHON_EXEC_NAMES = frozenset({"python", "python3", "py", "pytest"})
-_MISSING_MOD_RE = re.compile(r"No module named ['\"]([^'\"]+)['\"]")
+_MISSING_MOD_RE = re.compile(r"No module named\s+['\"]?([A-Za-z0-9_.]+)")
 
 
 def _uses_pytest(test_commands: Sequence[Sequence[str]]) -> bool:

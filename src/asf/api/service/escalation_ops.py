@@ -36,6 +36,35 @@ def _latest_escalation_reason(run: WorkflowExecution) -> str:
     return ""
 
 
+def load_test_configuration(service: Any, project_id: str) -> list[list[str]] | None:
+    refresh = getattr(service, "_reload_test_configuration", None)
+    if refresh is None:
+        return None
+    return refresh(project_id)
+
+
+def apply_test_configuration(service: Any, run: WorkflowExecution, commands: Any) -> None:
+    if commands is None:
+        return
+    with service._engine._edit(run.id) as edited:
+        project = dict(edited.context.get("project") or {})
+        project["testCommands"] = commands
+        edited.context["project"] = project
+
+
+def refresh_test_configuration(service: Any, run: WorkflowExecution) -> None:
+    commands = load_test_configuration(service, run.project_id)
+    apply_test_configuration(service, run, commands)
+
+
+def resume_failed_with_test_configuration(service: Any, run_id: str) -> WorkflowExecution:
+    original = service._engine.get(run_id)
+    commands = load_test_configuration(service, original.project_id)
+    run: WorkflowExecution = service._engine.resume_failed(run_id)
+    apply_test_configuration(service, run, commands)
+    return run
+
+
 __all__ = [
     "EscalationResume",
     "approve_escalated_run",
@@ -127,8 +156,12 @@ def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, A
         )
         if is_env:
             raise ValueError("Fix the environment, then use Retest")
-    if _latest_escalation_reason(run) in _PREFLIGHT_ENV_REASONS:
+    if (
+        run.state.stage != TEST_ESCALATED_STAGE
+        and _latest_escalation_reason(run) in _PREFLIGHT_ENV_REASONS
+    ):
         raise ValueError("Fix the environment, then use Retest")
+    refresh_test_configuration(service, run)
     agent_id = escalated_agent_id(service, run)
     view = service._operator_call(
         "escalation resume",
@@ -157,6 +190,8 @@ def _retest_code_fix_env(
     )
     if not is_env:
         raise ValueError(f"Run '{run.id}' at {ESCALATED_STAGE} is not an ENV_FAILURE; use Resume")
+
+    refresh_test_configuration(service, run)
 
     def _retest() -> WorkflowExecution:
         with service._engine._edit(run.id) as edited:
@@ -190,6 +225,7 @@ def retest_escalated_run(
         and _latest_escalation_reason(run) in _PREFLIGHT_ENV_REASONS
     )
     if run.state.stage == TEST_ESCALATED_STAGE or is_preflight_env:
+        refresh_test_configuration(service, run)
         view: dict[str, Any] | None = service._operator_call(
             "escalation retest",
             lambda: service._engine.resume(run_id, reason=reason, operator=operator),
