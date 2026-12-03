@@ -94,9 +94,7 @@ def _match_rule_table(lines: Sequence[str]) -> CiFailureAnalysis | None:
     return None
 
 
-def _classify_code_or_fallback(
-    lines: Sequence[str], ctx: CiContextFacts
-) -> CiFailureAnalysis:
+def _classify_code_or_fallback(lines: Sequence[str], ctx: CiContextFacts) -> CiFailureAnalysis:
     code_evidence = _code_error_lines(lines, ctx.changed_paths)
     if code_evidence:
         return CiFailureAnalysis("CODE", code_evidence, _signature("CODE", code_evidence))

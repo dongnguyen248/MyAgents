@@ -150,22 +150,24 @@ def _test_command_diagnostics(cfg: Any) -> tuple[list[dict[str, Any]], list[str]
     entries: list[dict[str, Any]] = []
     warnings: list[str] = []
     for raw_item, spec in zip(raw, specs, strict=True):
-        entries.append({
+        entry = {
             "argv": [redact_text(a) for a in spec.argv],
             "effectiveTimeoutSeconds": spec.timeout_seconds,
             "stage": spec.stage,
-        })
-        if (
-            isinstance(raw_item, list)
-            and is_pytest_argv(spec.argv)
-            and _looks_like_full_pytest(spec.argv)
-        ):
-            cmd_str = redact_text(" ".join(spec.argv))
-            warnings.append(
-                f"Command '{cmd_str}' may exceed default 300s timeout; "
-                "configure stage/timeoutSeconds."
-            )
+        }
+        entries.append(entry)
+        if isinstance(raw_item, list) and is_pytest_argv(spec.argv):
+            _append_timeout_warning(warnings, spec.argv)
     return entries, warnings
+
+
+def _append_timeout_warning(warnings: list[str], argv: tuple[str, ...]) -> None:
+    if not _looks_like_full_pytest(argv):
+        return
+    cmd_str = redact_text(" ".join(argv))
+    warnings.append(
+        f"Command '{cmd_str}' may exceed default 300s timeout; configure stage/timeoutSeconds."
+    )
 
 
 def _looks_like_full_pytest(argv: tuple[str, ...]) -> bool:

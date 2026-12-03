@@ -58,9 +58,7 @@ class _CappedReader(threading.Thread):
                 self._stream.close()  # type: ignore[attr-defined]
 
     def _handle_chunk(self, chunk: bytes) -> None:
-        self._tail, mod_trunc = scan_missing_modules_chunk(
-            chunk, self._tail, self.missing_modules
-        )
+        self._tail, mod_trunc = scan_missing_modules_chunk(chunk, self._tail, self.missing_modules)
         self.missing_truncated = self.missing_truncated or mod_trunc
         room = self._limit - len(self.buffer)
         if room > 0:

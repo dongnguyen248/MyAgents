@@ -80,9 +80,7 @@ def _changed_paths(run: WorkflowExecution) -> tuple[str, ...]:
     changes = cs.get("changes") if isinstance(cs, Mapping) else None
     if not isinstance(changes, list):
         return ()
-    return tuple(
-        str(c.get("path")) for c in changes if isinstance(c, Mapping) and c.get("path")
-    )
+    return tuple(str(c.get("path")) for c in changes if isinstance(c, Mapping) and c.get("path"))
 
 
 def _report_metadata(run: WorkflowExecution) -> dict[str, Any]:
@@ -192,8 +190,7 @@ def _route_transient_failure(
         delay = _RETRIGGER_BASE_SECONDS * (retriggers + 1)
         run.retry_at = engine._now() + timedelta(seconds=delay)
         msg = (
-            f"CI {analysis.classification} — retriggered "
-            f"({retriggers + 1}/{ci_ctx.max_retriggers})"
+            f"CI {analysis.classification} — retriggered ({retriggers + 1}/{ci_ctx.max_retriggers})"
         )
         engine._event(
             run,
@@ -259,9 +256,7 @@ def _collect_and_classify(
     sha = str(getattr(gate, "commit_sha", None) or run.last_pushed_commit_sha or "")
     branch = run.branch_name or ""
     jobs, logs_unavail = (
-        collect_failed_job_evidence(provider, branch=branch, commit_sha=sha)
-        if sha
-        else ([], True)
+        collect_failed_job_evidence(provider, branch=branch, commit_sha=sha) if sha else ([], True)
     )
     seen = _seen_signatures(run)
     facts = CiContextFacts(

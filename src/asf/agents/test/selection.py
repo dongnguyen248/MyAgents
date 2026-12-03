@@ -192,9 +192,7 @@ def _match_test_file(
         _add_unique(reasons, f"ast-import:{rel}")
 
 
-def _expand_transitive_modules(
-    root_module: str, repo_root: Path, max_depth: int
-) -> set[str]:
+def _expand_transitive_modules(root_module: str, repo_root: Path, max_depth: int) -> set[str]:
     impacted: set[str] = {root_module}
     src_dir = repo_root / "src"
     if not src_dir.is_dir() or max_depth <= 1:

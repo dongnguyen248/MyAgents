@@ -56,9 +56,7 @@ def test_test_stop_waiting_disables_skip_for_test_timeout_and_preserves_objects(
         updated_at=datetime(2026, 1, 1, tzinfo=UTC),
         context={
             "project": {
-                "testCommands": [
-                    {"argv": ["pytest", "-q"], "timeoutSeconds": 900, "stage": "gate"}
-                ]
+                "testCommands": [{"argv": ["pytest", "-q"], "timeoutSeconds": 900, "stage": "gate"}]
             }
         },
     )

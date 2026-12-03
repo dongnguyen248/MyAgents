@@ -122,9 +122,7 @@ def test_real_local_sandbox_timeout_kills_process_and_captures_partial_stdout(
         models={}, clock=lambda: datetime(2026, 1, 1, tzinfo=UTC), new_id=lambda: "id-1"
     )
     script = (
-        "import sys, time; "
-        "print('tests/unit/test_real.py::test_sleep', flush=True); "
-        "time.sleep(15)"
+        "import sys, time; print('tests/unit/test_real.py::test_sleep', flush=True); time.sleep(15)"
     )
     started = time.monotonic()
     sandbox = LocalSandbox(

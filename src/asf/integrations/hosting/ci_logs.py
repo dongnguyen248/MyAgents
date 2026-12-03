@@ -13,9 +13,7 @@ CI_LOG_TAIL_BYTES: Final[int] = 65_536
 MAX_CI_LOG_TOTAL_BYTES: Final[int] = 262_144
 _ERROR_WINDOW_BEFORE_LINES: Final[int] = 10
 _ERROR_WINDOW_AFTER_LINES: Final[int] = 30
-_ERROR_LINE_RE = re.compile(
-    r"(?:^|\b)(?:ERROR|FAILED|Traceback|Exception|FATAL|AssertionError)\b"
-)
+_ERROR_LINE_RE = re.compile(r"(?:^|\b)(?:ERROR|FAILED|Traceback|Exception|FATAL|AssertionError)\b")
 _MARKER = "\n... [truncated middle of CI log] ...\n"
 
 

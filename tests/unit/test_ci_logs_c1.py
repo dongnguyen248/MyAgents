@@ -115,8 +115,7 @@ def test_extract_log_excerpt_redacts_secrets_and_preserves_long_paths() -> None:
     raw = (
         f"Cloning https://user:supersecretpass@example.com/repo.git\n"
         f"token={gh_tok} gl={gl_tok} aws={aws_tok}\n"
-        f"FAILED {long_path}:42\n"
-        + ("padding line\n" * 6000)
+        f"FAILED {long_path}:42\n" + ("padding line\n" * 6000)
     )
     excerpt = extract_log_excerpt(raw, max_bytes=CI_LOG_TAIL_BYTES)
     assert len(excerpt.encode("utf-8")) <= CI_LOG_TAIL_BYTES
