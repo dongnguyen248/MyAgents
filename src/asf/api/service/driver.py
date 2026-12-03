@@ -26,6 +26,7 @@ from asf.api.service import (
 from asf.api.service.queue import QueueMixin, run_claimed_manual
 from asf.api.service.review_state import is_human_wait
 from asf.api.service.slot_control import (
+    finalize_drive,
     has_active_test,
     is_test_or_queued,
     maybe_handoff_test_step,
@@ -279,11 +280,12 @@ class DriverMixin(QueueMixin):
         self._flush_observations_quietly(run_id)
 
     def _should_stop_drive(self, run: Any, status: str) -> str | None:
-        if status not in ("RUNNING", "AI_REVIEWING") and not (
+        retry_due = (
             status == "WAITING_RETRY"
             and run.retry_at is not None
             and self._scheduler_clock() >= run.retry_at
-        ):
+        )
+        if status not in ("RUNNING", "AI_REVIEWING") and not retry_due:
             return _drive_stop_reason(status)
         return "test_offloaded" if maybe_handoff_test_step(self, run.id, run) else None
 
@@ -362,19 +364,7 @@ class DriverMixin(QueueMixin):
         # A drive that never got to tick because the run was already
         # parked/terminal adds no information to the run's history;
         # error, lost-race and cancel stops are always recorded.
-        if stop_reason == "test_offloaded":
-            return
-        if stop_reason is not None:
-            record = ticks > 0 or stop_reason in ("error", "lost_race", "cancelled")
-            self._note_drive_stop(run_id, stop_reason, error_type=stop_error, record=record)
-        # ValueError: another thread is dispatching this run right
-        # now (a manual tick racing the drive) and the engine will
-        # not flush mid-dispatch. At-least-once delivery; retried on
-        # a later flush.
-        with suppress(RuntimeError, ValueError):
-            self._engine.flush_observations(run_id)
-        self._sync_retry_schedule(run_id)
-        self._notify_run_terminal(run_id)
+        finalize_drive(self, run_id, stop_reason, (stop_error, ticks))
 
     def _notify_run_terminal(self, run_id: str) -> None:
         """Fires the assembly's terminal hook when the run is finished.

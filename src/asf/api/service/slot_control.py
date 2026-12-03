@@ -242,7 +242,26 @@ def maybe_handoff_test_step(service: Any, run_id: str, run: Any) -> bool:
     return True
 
 
-def _finish_offloaded_test(service: Any, run_id: str, *, cancelled: bool) -> bool:
+def finalize_drive(
+    service: Any,
+    run_id: str,
+    stop_reason: str | None,
+    extra: tuple[str | None, int],
+) -> None:
+    """Record drive stop and flush observations unless offloaded to test pool."""
+    if stop_reason == "test_offloaded":
+        return
+    stop_error, ticks = extra
+    if stop_reason is not None:
+        record = ticks > 0 or stop_reason in ("error", "lost_race", "cancelled")
+        service._note_drive_stop(run_id, stop_reason, error_type=stop_error, record=record)
+    with suppress(RuntimeError, ValueError):
+        service._engine.flush_observations(run_id)
+    service._sync_retry_schedule(run_id)
+    service._notify_run_terminal(run_id)
+
+
+def _finish_offloaded_test(service: Any, run_id: str, *, cancelled: bool) -> None:
     slots = _slots(service)
     should_resume = False
     service._invalidate_runs_cache()
@@ -255,11 +274,12 @@ def _finish_offloaded_test(service: Any, run_id: str, *, cancelled: bool) -> boo
             "RUNNING",
             "AI_REVIEWING",
         )
+    if should_resume:
+        service._drive_in_background(run_id)
     with service._drive_condition:
         slots.test_active.discard(run_id)
         slots.test_started_at.pop(run_id, None)
         service._drive_condition.notify_all()
-    return should_resume
 
 
 def _run_offloaded_test(service: Any, run_id: str) -> None:
@@ -278,6 +298,4 @@ def _run_offloaded_test(service: Any, run_id: str) -> None:
     except Exception:
         _logger.exception("Test offload failed unexpectedly for run %s", run_id)
     finally:
-        should_resume = _finish_offloaded_test(service, run_id, cancelled=False)
-    if should_resume:
-        service._drive_in_background(run_id)
+        _finish_offloaded_test(service, run_id, cancelled=False)
