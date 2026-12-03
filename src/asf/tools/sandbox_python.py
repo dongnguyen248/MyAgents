@@ -95,16 +95,17 @@ def python_command_info(
 
 
 def _validate_interpreter_path(raw: str, project_id: str) -> str:
-    if raw.startswith(("\\\\", "//")):
+    cleaned = raw.strip()
+    if cleaned.startswith(("\\\\", "//")):
         raise ValueError(
             f"Project {project_id}: configuration.sandboxPython {raw!r} must not be a UNC path",
         )
-    candidate = Path(raw)
+    candidate = Path(cleaned)
     if candidate.is_symlink():
         raise ValueError(
             f"Project {project_id}: configuration.sandboxPython {raw!r} must not be a symlink",
         )
-    if not candidate.is_absolute() or not candidate.is_file():
+    if not candidate.is_absolute() or candidate.is_dir() or not candidate.is_file():
         raise ValueError(
             f"Project {project_id}: configuration.sandboxPython {raw!r} "
             "must be an existing absolute interpreter path",
@@ -113,7 +114,7 @@ def _validate_interpreter_path(raw: str, project_id: str) -> str:
         raise ValueError(
             f"Project {project_id}: configuration.sandboxPython {raw!r} must be executable",
         )
-    return str(candidate)
+    return os.path.normpath(str(candidate))
 
 
 def resolve_sandbox_python(raw: object, *, project_id: str) -> str | None:

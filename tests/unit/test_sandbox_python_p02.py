@@ -62,6 +62,21 @@ def test_resolve_sandbox_python_validates_modes_and_paths(tmp_path: Path) -> Non
     assert resolve_sandbox_python("inherit", project_id="p1") is None
     assert resolve_sandbox_python("backend", project_id="p1") == sys.executable
 
+    fake_py = tmp_path / "python.exe"
+    fake_py.write_text("", encoding="utf-8")
+    fake_py.chmod(0o755)
+    normalized = resolve_sandbox_python(str(fake_py).replace("\\", "/"), project_id="p1")
+    assert normalized == str(fake_py)
+
+    with pytest.raises(ValueError, match="absolute"):
+        resolve_sandbox_python("relative/python.exe", project_id="p1")
+    with pytest.raises(ValueError, match="absolute"):
+        resolve_sandbox_python(str(tmp_path), project_id="p1")
+
+    assert resolve_sandbox_python(None, project_id="p1") is None
+    assert resolve_sandbox_python("inherit", project_id="p1") is None
+    assert resolve_sandbox_python("backend", project_id="p1") == sys.executable
+
     fake_exe = tmp_path / "python"
     fake_exe.write_text("", encoding="utf-8")
     fake_exe.chmod(0o755)

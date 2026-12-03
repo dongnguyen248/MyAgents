@@ -155,6 +155,8 @@ markers = [
 ]
 filterwarnings = [
     "error::pytest.PytestCollectionWarning",
+    # FastAPI emits StarletteDeprecationWarning (a UserWarning subclass) when importing TestClient with httpx<1; keep narrow to fastapi.testclient.
+    'ignore:Using `httpx` with `starlette\.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning:fastapi\.testclient',
 ]
 
 [tool.coverage.run]

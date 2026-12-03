@@ -187,3 +187,17 @@ python scripts\gemini_smoke.py
 - `FIX_NO_PROGRESS`: Kích hoạt khi bước fix lặp lại chính xác một changeset `CODE` trước đó hoặc chu kỳ `A -> B -> A` trong cùng task item, cùng base commit/ref và cùng ngữ cảnh test sau mốc `WORKFLOW_RESUMED` gần nhất. Khi resume từ trạng thái escalate này, operator cần cung cấp guidance khác rỗng để tiếp tục.
 - `ENV_FAILURE`: Khi test fail do lỗi môi trường/baseline (thiếu dependency ngoài, lỗi kết nối dịch vụ, lỗi không liên quan stack đang sửa), workflow chuyển sang `TEST_ESCALATED` với lý do `ENV_FAILURE` thay vì tự động tiêu tốn fix budget hoặc cho phép `skip_tests`. Operator có thể kiểm tra môi trường rồi bấm **Retest / Resume** hoặc **Replace test commands** (`skip_tests` chỉ được phép khi có bằng chứng `NO_TESTS` hợp lệ). Nếu sandbox dùng sai Python interpreter, cấu hình `configuration.sandboxPython: "backend"` (hoặc đường dẫn tuyệt đối tới `python`) trong project profile và chạy `start.ps1` (tự động prepend `.venv\Scripts` vào `PATH`).
 - `fixDiagnostics`: `outputTail` và `codeDiffs` được redact secret trước khi cắt ngắn và gắn dấu `[truncated earlier output]` / `[truncated diff]` khi vượt ngưỡng.
+
+## 10. Sandbox dùng sai Python (Troubleshooting)
+
+- **Triệu chứng**: Run dừng ở `*_ESCALATED` với lý do `ENV_FAILURE`, báo thiếu `fastapi` / `httpx` / `pymysql` / `pytest` dù đã cài vào `.venv`, hoặc phần `Interpreter` hiển thị system/Conda Python (ví dụ `D:\anaconda3\python.exe`).
+- **Nguyên nhân**:
+  1. `configuration.sandboxPython` đang là `inherit` (hoặc chưa khai báo), nên `LocalSandbox` lấy `python` đầu tiên trong `PATH`.
+  2. Trên Windows, `CreateProcessW` tìm tên lệnh trần (`python`) theo `PATH` của process cha nếu không resolve theo `env["PATH"]`.
+- **Cách kiểm tra nhanh**:
+  - Trên dashboard UI: bấm **Run diagnostics** trong card `EnvDiagnostics` để xem `interpreter`, `interpreterSource`, `pythonVersion`, trạng thái từng module và cảnh báo.
+  - Qua CLI: chạy `.\.venv\Scripts\python.exe scripts\doctor.py --project <project-id>`.
+  - Qua API: `GET /projects/<project-id>/sandbox/diagnostics`.
+- **Cách khắc phục**:
+  1. Đặt `configuration.sandboxPython: "backend"` (khuyên dùng) hoặc đường dẫn tuyệt đối tới `.venv\Scripts\python.exe` trong `projects/<project-id>.yaml`.
+  2. Bấm **Retest** trên dashboard (hoặc `POST /runs/<run-id>/escalation/retest`): backend tự reload `sandboxPython` / `testCommands` / `stackRoots`, xoá cache preflight của project và ghi sự kiện `CONFIG_REFRESHED` rồi `SANDBOX_PREFLIGHT_OK` khi đạt.
