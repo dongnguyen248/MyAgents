@@ -153,3 +153,7 @@ markers = [
 filterwarnings = [
     "error::pytest.PytestCollectionWarning",
 ]
+
+[tool.coverage.run]
+# Operator smoke-check CLI spawns real git worktrees/subprocesses and is covered by windows_smoke.
+omit = ["scripts/verify_sandbox_env.py"]
