@@ -91,8 +91,11 @@ pytest==9.2.0
     # via
     #   ai-software-agents (pyproject.toml)
     #   pytest-cov
+    #   pytest-timeout
     #   pytest-xdist
 pytest-cov==7.1.0
+    # via ai-software-agents (pyproject.toml)
+pytest-timeout==2.4.0
     # via ai-software-agents (pyproject.toml)
 pytest-xdist==3.8.0
     # via ai-software-agents (pyproject.toml)
