@@ -30,8 +30,11 @@ export const skipTests = (id: string, reason: string, scope?: 'item' | 'run') =>
   api.skipTests(id, reason, scope);
 
 /** Replace a no-tests run's test commands (run-scoped) and retest. */
-export const replaceTestCommands = (id: string, commands: string[][], reason?: string) =>
-  api.replaceTestCommands(id, commands, reason);
+export const replaceTestCommands = (
+  id: string,
+  commands: import('../../types/project').TestCommandEntry[],
+  reason?: string,
+) => api.replaceTestCommands(id, commands, reason);
 
 /** The run's AI review rounds per gated stage (Phase 12). */
 export const getRunReviews = (id: string) => api.getRunReviews(id);

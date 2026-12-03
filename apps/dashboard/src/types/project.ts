@@ -1,6 +1,16 @@
 import type { ProjectMetrics } from './metrics';
 import type { CiStatus } from './task';
 
+export type TestCommandStage = 'gate' | 'full' | 'ci-only';
+
+export type TestCommandEntry =
+  | string[]
+  | {
+      argv: string[];
+      timeoutSeconds?: number;
+      stage?: TestCommandStage;
+    };
+
 export interface Project {
   id: string;
   name: string;
@@ -17,8 +27,8 @@ export interface Project {
   hostingTokenConfigured?: boolean;
   /** Last-4 hint of the dashboard-stored token; null when it comes from the backend env. */
   hostingTokenHint?: string | null;
-  /** Configured test commands as argv lists (profile `configuration.testCommands`). */
-  testCommands: string[][];
+  /** Configured test commands as argv lists or command objects (profile `configuration.testCommands`). */
+  testCommands: TestCommandEntry[];
   technologies: string[];
   description: string;
   workflow: string;
@@ -67,7 +77,7 @@ export interface ProjectProfileInput {
       onExhausted?: string;
       policyVersion?: number;
     };
-    testCommands?: string[][];
+    testCommands?: TestCommandEntry[];
   };
   /** Write-only: a new hosting token to store on the backend for this project. */
   hostingToken?: string;

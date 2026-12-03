@@ -1,3 +1,4 @@
+import type { TestCommandEntry } from './project';
 import type { QueueEntry } from './queue';
 import type { WorkflowType } from './task';
 
@@ -128,7 +129,7 @@ export interface WorkflowWaiting {
   budget?: { used: number; max: number } | null;
   suggestedActions: string[];
   /** For a no-tests stop: the run's baked test commands (redacted argv lists). */
-  testCommands?: string[][];
+  testCommands?: TestCommandEntry[];
   /** For AI_REVIEW: the gated stage under review (e.g. 'SPEC'). */
   stage?: string;
   /** For AI_REVIEW: the current review round (1-based). */

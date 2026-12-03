@@ -1,3 +1,4 @@
+import type { TestCommandEntry } from '../types/project';
 import type { Workflow } from '../types/workflow';
 
 export type TestStopAction = 'skip-item' | 'skip-run' | 'replace' | 'retest';
@@ -56,10 +57,10 @@ export interface TestStopGateway {
   skipTests: (id: string, reason: string, scope: 'item' | 'run') => Promise<unknown>;
   resumeEscalation: (id: string, reason: string) => Promise<unknown>;
   retestEscalation?: (id: string, reason: string) => Promise<unknown>;
-  replaceTestCommands: (id: string, commands: string[][], reason?: string) => Promise<unknown>;
+  replaceTestCommands: (id: string, commands: TestCommandEntry[], reason?: string) => Promise<unknown>;
   validateReason: (reason: string) => string | undefined;
-  parseCommands: (raw: string) => string[][];
-  validateCommands: (commands: string[][]) => string | undefined;
+  parseCommands: (raw: string) => TestCommandEntry[];
+  validateCommands: (commands: TestCommandEntry[]) => string | undefined;
 }
 
 export interface TestStopActParams {

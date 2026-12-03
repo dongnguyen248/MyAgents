@@ -53,8 +53,11 @@ MAX_FILE_SIZE_BYTES: Final[int] = 256_000
 # Max captured command stdout/stderr size (bytes, output)
 MAX_COMMAND_OUTPUT_BYTES: Final[int] = 64_000
 
-# Max sandbox command execution timeout (seconds, execution)
-MAX_COMMAND_TIMEOUT_SECONDS: Final[int] = 120
+# Sandbox command execution timeout bounds (seconds, execution)
+DEFAULT_COMMAND_TIMEOUT_SECONDS: Final[int] = 300
+MIN_COMMAND_TIMEOUT_SECONDS: Final[int] = 5
+MAX_COMMAND_TIMEOUT_SECONDS: Final[int] = 3600
+MAX_TEST_STEP_TIMEOUT_SECONDS: Final[int] = 7200
 
 # Max file changes allowed in one ChangeSet (count, output)
 MAX_CHANGES_PER_CHANGESET: Final[int] = 50

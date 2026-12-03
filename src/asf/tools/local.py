@@ -95,7 +95,13 @@ from asf.tools.journal import (
     JournalStore,
     RunJournal,
 )
-from asf.tools.local_process import _CappedReader, _rlimit_preexec, _terminate_tree
+from asf.tools.local_process import (
+    _CappedReader,
+    _rlimit_preexec,
+    effective_step_timeout,
+    skipped_command_result,
+    wait_process_with_timeout,
+)
 from asf.tools.ports import (
     AppliedRelabel,
     CommandResult,
@@ -108,6 +114,7 @@ from asf.tools.ports import (
     SandboxFailure,
     SandboxPort,
     SandboxResult,
+    SandboxRunOptions,
     capture_failure,
     missing_working_directory,
     spawn_failure,
@@ -364,62 +371,76 @@ class LocalSandbox:
         *,
         fail_fast: bool = True,
     ) -> SandboxResult:
+        return self.run_with_options(
+            commands,
+            changes,
+            ref,
+            SandboxRunOptions(fail_fast=fail_fast),
+        )
+
+    def run_with_options(
+        self,
+        commands: Sequence[CommandSpec],
+        changes: ChangeSet,
+        ref: str,
+        options: SandboxRunOptions,
+    ) -> SandboxResult:
         relabels = apply_changeset(self._root, changes, allow_relabel=self._allow_relabel)
-        return self._run_commands(commands, fail_fast=fail_fast, relabels=relabels)
+        return self._run_commands(commands, options, relabels)
 
     def _run_commands(
         self,
         commands: Sequence[CommandSpec],
-        *,
-        fail_fast: bool = True,
+        options: SandboxRunOptions,
         relabels: tuple[AppliedRelabel, ...] = (),
     ) -> SandboxResult:
         # One fresh home per call: tools that cache into $HOME
         # cannot leak state (or read the real home) across runs.
         with tempfile.TemporaryDirectory(prefix="asf-sandbox-") as home:
-            env = build_sandbox_env(
-                self._base_env if self._base_env is not None else os.environ,
-                self._settings.env_allowlist,
-                self._settings.env_extra,
-                home=home,
-            )
-            prepend_python_path(env, self._settings.python_executable)
-            if sys.platform == "win32":
-                env.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
-            src_dir = self._root / "src"
-            if src_dir.is_dir():
-                resolved_src = str(src_dir.resolve())
-                existing_pp = env.get("PYTHONPATH", "")
-                env["PYTHONPATH"] = (
-                    f"{resolved_src}{os.pathsep}{existing_pp}" if existing_pp else resolved_src
-                )
-            outcomes = self._execute_all(commands, env, fail_fast=fail_fast)
+            env = self._build_env(home)
+            outcomes = self._execute_all(commands, env, options)
         return SandboxResult(commands=tuple(outcomes), relabels=relabels)
+
+    def _build_env(self, home: str) -> dict[str, str]:
+        env = build_sandbox_env(
+            self._base_env if self._base_env is not None else os.environ,
+            self._settings.env_allowlist,
+            self._settings.env_extra,
+            home=home,
+        )
+        prepend_python_path(env, self._settings.python_executable)
+        if sys.platform == "win32":
+            env.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+        src_dir = self._root / "src"
+        if src_dir.is_dir():
+            resolved_src = str(src_dir.resolve())
+            existing_pp = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = (
+                f"{resolved_src}{os.pathsep}{existing_pp}" if existing_pp else resolved_src
+            )
+        return env
 
     def _execute_all(
         self,
         commands: Sequence[CommandSpec],
         env: Mapping[str, str],
-        *,
-        fail_fast: bool,
+        options: SandboxRunOptions,
     ) -> list[CommandResult]:
         outcomes: list[CommandResult] = []
         failed = False
+        deadline = (
+            None
+            if options.step_timeout_seconds is None
+            else time.monotonic() + options.step_timeout_seconds
+        )
         for spec in commands:
-            if failed and fail_fast:
-                outcomes.append(
-                    CommandResult(
-                        exit_code=-1,
-                        stdout="",
-                        stderr="",
-                        duration_ms=0,
-                        skipped=True,
-                    )
-                )
+            timeout_sec = effective_step_timeout(spec, deadline)
+            if (failed and options.fail_fast) or timeout_sec is None:
+                outcomes.append(skipped_command_result())
                 continue
-            outcome = self._run_one(spec, env)
+            outcome = self._run_one(spec, env, timeout_sec)
             outcomes.append(outcome)
-            if outcome.exit_code != 0:
+            if outcome.exit_code != 0 or outcome.timed_out:
                 failed = True
         return outcomes
 
@@ -431,7 +452,12 @@ class LocalSandbox:
         except ValueError as error:
             raise SandboxError(str(error), command=spec) from None
 
-    def _run_one(self, spec: CommandSpec, env: Mapping[str, str]) -> CommandResult:
+    def _run_one(
+        self,
+        spec: CommandSpec,
+        env: Mapping[str, str],
+        timeout_seconds: float,
+    ) -> CommandResult:
         argv = list(spec.argv)
         if not argv:
             raise SandboxError("Command argv must not be empty", command=spec)
@@ -439,6 +465,29 @@ class LocalSandbox:
         started = time.monotonic()
         if not self._root.is_dir():
             raise missing_working_directory(self._root, spec)
+        process = self._spawn_process(argv, env, spec, started)
+        readers = [
+            _CappedReader(process.stdout, spec.output_limit_bytes),
+            _CappedReader(process.stderr, spec.output_limit_bytes),
+        ]
+        for reader in readers:
+            reader.start()
+        timed_out = wait_process_with_timeout(process, readers, timeout_seconds)
+        meta = {
+            "duration_ms": int((time.monotonic() - started) * 1000),
+            "timed_out": timed_out,
+            "python_executable": self._settings.python_executable,
+            "python_source": self._settings.python_source,
+        }
+        return build_command_result(spec.argv[0], process.returncode, readers, meta)
+
+    def _spawn_process(
+        self,
+        argv: list[str],
+        env: Mapping[str, str],
+        spec: CommandSpec,
+        started: float,
+    ) -> subprocess.Popen[bytes]:
         try:
             process = subprocess.Popen(
                 self._resolve_argv(argv, env, spec),
@@ -453,46 +502,8 @@ class LocalSandbox:
             elapsed = int((time.monotonic() - started) * 1000)
             raise spawn_failure(error, spec, self._root, elapsed) from None
         if process.stdout is None or process.stderr is None:
-            elapsed = int((time.monotonic() - started) * 1000)
-            raise capture_failure(spec, self._root, elapsed)
-        readers = [
-            _CappedReader(process.stdout, spec.output_limit_bytes),
-            _CappedReader(process.stderr, spec.output_limit_bytes),
-        ]
-        for reader in readers:
-            reader.start()
-        return self._collect_result(process, readers, spec, started)
-
-    def _collect_result(
-        self,
-        process: subprocess.Popen,
-        readers: list[_CappedReader],
-        spec: CommandSpec,
-        started: float,
-    ) -> CommandResult:
-        timed_out = False
-        try:
-            process.wait(timeout=spec.timeout_seconds)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            _terminate_tree(process)
-        # Readers end at EOF; a detached grandchild can hold a pipe
-        # open past the main process's exit, so joins are bounded and
-        # the result is built from whatever was captured by then.
-        for reader in readers:
-            reader.join(timeout=5)
-        duration_ms = int((time.monotonic() - started) * 1000)
-        return build_command_result(
-            spec.argv[0],
-            process.returncode,
-            readers,
-            {
-                "duration_ms": duration_ms,
-                "timed_out": timed_out,
-                "python_executable": self._settings.python_executable,
-                "python_source": self._settings.python_source,
-            },
-        )
+            raise capture_failure(spec, self._root, int((time.monotonic() - started) * 1000))
+        return process
 
     def _spawn_kwargs(self) -> dict:
         if os.name == "nt":
@@ -982,17 +993,33 @@ class WorkspaceSandbox:
         *,
         fail_fast: bool = True,
     ) -> SandboxResult:
+        return self.run_with_options(
+            commands,
+            changes,
+            ref,
+            SandboxRunOptions(fail_fast=fail_fast),
+        )
+
+    def run_with_options(
+        self,
+        commands: Sequence[CommandSpec],
+        changes: ChangeSet,
+        ref: str,
+        options: SandboxRunOptions,
+    ) -> SandboxResult:
         root = self._selected_root(ref)
         if root is None:
-            return self._fallback.run(commands, changes, ref, fail_fast=fail_fast)
+            if hasattr(self._fallback, "run_with_options"):
+                return self._fallback.run_with_options(commands, changes, ref, options)
+            return self._fallback.run(commands, changes, ref, fail_fast=options.fail_fast)
         journal = self._workspace.direct_journal()
         if journal is not None:
-            return self._run_direct(journal, commands, changes, fail_fast=fail_fast)
+            return self._run_direct(journal, commands, changes, options)
         return LocalSandbox(
             root,
             settings=self._workspace.current_sandbox_settings(),
             allow_relabel=True,
-        ).run(commands, changes, ref, fail_fast=fail_fast)
+        ).run_with_options(commands, changes, ref, options)
 
     def _selected_root(self, ref: str) -> Path | None:
         root: Path | None = None
@@ -1014,22 +1041,14 @@ class WorkspaceSandbox:
         journal: RunJournal,
         commands: Sequence[CommandSpec],
         changes: ChangeSet,
-        *,
-        fail_fast: bool,
+        options: SandboxRunOptions,
     ) -> SandboxResult:
         root = journal.root
-        # A journal with entries means a previous change set of this
-        # run is in the folder: revert to the last green state before
-        # applying the replacement, like the worktree reset. Files
-        # the user edited since are left alone (the journal reports
-        # them as conflicts) — the apply below then decides whether
-        # it can still proceed.
         if journal.entries:
             report = journal.revert(root)
             if report.conflicts:
                 logger.warning(
-                    "Run %s: undo journal revert skipped file(s) the user "
-                    "edited after ASF wrote them: %s",
+                    "Run %s: undo journal revert skipped file(s) the user edited: %s",
                     journal.run_id,
                     ", ".join(report.conflicts),
                 )
@@ -1038,10 +1057,7 @@ class WorkspaceSandbox:
         ]
         self._workspace.refuse_dirty_direct_targets(root, new_paths)
         journal.record_originals(root, [change.path for change in changes.changes])
-        sandbox = LocalSandbox(
-            root,
-            settings=self._workspace.current_sandbox_settings(),
-        )
+        sandbox = LocalSandbox(root, settings=self._workspace.current_sandbox_settings())
         relabels = apply_changeset(root, changes, allow_relabel=False)
         journal.note_written(changes)
-        return sandbox._run_commands(commands, fail_fast=fail_fast, relabels=relabels)
+        return sandbox._run_commands(commands, options, relabels)

@@ -111,6 +111,15 @@ def teams_webhook_env_of(configuration: Mapping[str, Any]) -> str | None:
     return raw
 
 
+def _validate_project_test_config(configuration: dict[str, Any]) -> None:
+    from asf.agents.test.agent import checked_test_commands, checked_test_step_timeout
+
+    raw_commands = configuration.get("testCommands")
+    if raw_commands is not None and raw_commands != []:
+        checked_test_commands(raw_commands)
+    checked_test_step_timeout(configuration.get("testStepTimeoutSeconds"))
+
+
 class ProjectProfile(ConfigModel):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
@@ -142,6 +151,7 @@ class ProjectProfile(ConfigModel):
         required_ci_checks_of(self.repository)
         ci_timeout_seconds_of(self.repository)
         teams_webhook_env_of(self.configuration)
+        _validate_project_test_config(self.configuration)
         return self
 
     def to_contract(self) -> dict[str, Any]:

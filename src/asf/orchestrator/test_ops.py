@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from asf.agents._shared.security import redact_text
-from asf.agents.test.agent import checked_test_commands
+from asf.agents.test.agent import checked_test_commands, serialize_test_commands
 from asf.orchestrator.code_loop import TEST_ESCALATED_STAGE
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
@@ -269,7 +269,7 @@ def replace_test_commands(
     with engine._edit(request.run_id) as run:
         _require_test_escalation(run, "retested with new commands")
         project = dict(run.context.get("project") or {})
-        project["testCommands"] = [list(spec.argv) for spec in specs]
+        project["testCommands"] = serialize_test_commands(specs)
         run.context["project"] = project
         record_decision(engine, run, _replace_decision(specs, operator, request.reason))
         cleared = run.context.pop(RUN_SCOPED_SKIP_KEY, None) is not None

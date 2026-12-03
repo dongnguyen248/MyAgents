@@ -84,7 +84,7 @@ export interface FactoryApi {
   /** Skip a no-tests run's test step (reason required); scope 'run' also covers later items that collect no tests. */
   skipTests(runId: string, reason: string, scope?: 'item' | 'run'): Promise<Workflow>;
   /** Replace a no-tests run's test commands (run-scoped override) and retest. */
-  replaceTestCommands(runId: string, commands: string[][], reason?: string): Promise<Workflow>;
+  replaceTestCommands(runId: string, commands: import('../../types/project').TestCommandEntry[], reason?: string): Promise<Workflow>;
   /** Recover a run whose step was interrupted; replay it or fail the run. */
   recoverRun(runId: string, reason: string, retryInterrupted: boolean): Promise<Workflow>;
   /** (Re)start the run's background driver; idempotent. */

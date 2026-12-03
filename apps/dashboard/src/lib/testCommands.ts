@@ -11,28 +11,67 @@
  * in this input.
  */
 
+import type { TestCommandEntry } from '../types/project';
+
 export const MAX_TEST_COMMANDS = 20;
 const MAX_ARGS_PER_COMMAND = 256;
 const MAX_ARG_CHARS = 4096;
+const MIN_TIMEOUT_SECONDS = 5;
+const MAX_TIMEOUT_SECONDS = 3600;
+const TIMEOUT_PREFIX_RE = /^\[(\d+)s\]\s+(.+)$/;
 
-export function parseTestCommands(text: string): string[][] {
+export function commandArgv(entry: TestCommandEntry): string[] {
+  return Array.isArray(entry) ? entry : entry.argv;
+}
+
+export function formatTestCommands(commands?: TestCommandEntry[]): string {
+  return (commands ?? [])
+    .map((entry) => {
+      if (Array.isArray(entry)) {
+        return entry.join(' ');
+      }
+      const line = entry.argv.join(' ');
+      return entry.timeoutSeconds !== undefined ? `[${entry.timeoutSeconds}s] ${line}` : line;
+    })
+    .join('\n');
+}
+
+export function parseTestCommands(text: string): TestCommandEntry[] {
   return text
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
-    .map((line) => line.split(/\s+/));
+    .map((line) => {
+      const match = TIMEOUT_PREFIX_RE.exec(line);
+      if (match) {
+        return {
+          argv: match[2].trim().split(/\s+/),
+          timeoutSeconds: Number(match[1]),
+        };
+      }
+      return line.split(/\s+/);
+    });
 }
 
 /** The first problem with the commands, or undefined when valid. */
-export function testCommandError(commands: string[][]): string | undefined {
+export function testCommandError(commands: TestCommandEntry[]): string | undefined {
   if (commands.length === 0) {
     return 'Provide at least one test command';
   }
   if (commands.length > MAX_TEST_COMMANDS) {
     return `Provide at most ${MAX_TEST_COMMANDS} test commands`;
   }
-  for (const argv of commands) {
-    const problem = argvError(argv);
+  for (const entry of commands) {
+    if (!Array.isArray(entry) && entry.timeoutSeconds !== undefined) {
+      if (
+        !Number.isInteger(entry.timeoutSeconds) ||
+        entry.timeoutSeconds < MIN_TIMEOUT_SECONDS ||
+        entry.timeoutSeconds > MAX_TIMEOUT_SECONDS
+      ) {
+        return `timeoutSeconds must be an integer between ${MIN_TIMEOUT_SECONDS} and ${MAX_TIMEOUT_SECONDS}`;
+      }
+    }
+    const problem = argvError(commandArgv(entry));
     if (problem) {
       return problem;
     }

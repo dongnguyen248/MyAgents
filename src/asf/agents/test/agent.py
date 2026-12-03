@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ntpath
+from collections.abc import Sequence
 from typing import Any
 
 from asf.agents._shared import security
@@ -18,6 +19,12 @@ from asf.agents.base import (
     BaseAgent,
     Issue,
 )
+from asf.common.constants.limits import (
+    DEFAULT_COMMAND_TIMEOUT_SECONDS,
+    MAX_COMMAND_TIMEOUT_SECONDS,
+    MAX_TEST_STEP_TIMEOUT_SECONDS,
+    MIN_COMMAND_TIMEOUT_SECONDS,
+)
 from asf.contracts.models import AgentMetadata, AgentRequest, Artifact
 from asf.tools.changeset import ChangeSet
 from asf.tools.ports import (
@@ -28,11 +35,14 @@ from asf.tools.ports import (
     SandboxError,
     SandboxPort,
     SandboxResult,
+    SandboxRunOptions,
 )
 
 MAX_COMMANDS = 20
 MAX_ARG_CHARS = 4096
 MAX_ARGS = 256
+VALID_COMMAND_STAGES = frozenset({"gate", "full", "ci-only"})
+_ALLOWED_COMMAND_KEYS = frozenset({"argv", "timeoutSeconds", "stage"})
 
 #: pytest's exit code for "the run happened, nothing was collected".
 PYTEST_NO_TESTS_EXIT_CODE = 5
@@ -50,19 +60,90 @@ def checked_test_commands(raw: object) -> tuple[CommandSpec, ...]:
     return tuple(_command_spec(command) for command in raw)
 
 
+def checked_test_step_timeout(raw: object) -> int | None:
+    """Validate optional cumulative test step timeout in seconds."""
+    if raw is None:
+        return None
+    if type(raw) is not int or not (
+        MIN_COMMAND_TIMEOUT_SECONDS <= raw <= MAX_TEST_STEP_TIMEOUT_SECONDS
+    ):
+        raise ValueError(
+            f"testStepTimeoutSeconds must be an integer between "
+            f"{MIN_COMMAND_TIMEOUT_SECONDS} and {MAX_TEST_STEP_TIMEOUT_SECONDS}"
+        )
+    return raw
+
+
+def serialize_test_commands(specs: Sequence[CommandSpec]) -> list[Any]:
+    """Serialize CommandSpec sequence back to JSON-compatible project config."""
+    serialized: list[Any] = []
+    for spec in specs:
+        if spec.timeout_seconds == DEFAULT_COMMAND_TIMEOUT_SECONDS and spec.stage == "gate":
+            serialized.append(list(spec.argv))
+        else:
+            serialized.append(
+                {
+                    "argv": list(spec.argv),
+                    "timeoutSeconds": spec.timeout_seconds,
+                    "stage": spec.stage,
+                }
+            )
+    return serialized
+
+
+def _step_timeout_seconds(request: AgentRequest) -> int | None:
+    project = request.context.get("project")
+    raw = project.get("testStepTimeoutSeconds") if isinstance(project, dict) else None
+    return checked_test_step_timeout(raw)
+
+
 def _commands(request: AgentRequest) -> tuple[CommandSpec, ...]:
     project = request.context.get("project")
     raw = project.get("testCommands") if isinstance(project, dict) else None
     return checked_test_commands(raw)
 
 
-def _command_spec(argv: Any) -> CommandSpec:
+def _command_spec(entry: Any) -> CommandSpec:
+    if isinstance(entry, list):
+        return _spec_from_argv(entry, DEFAULT_COMMAND_TIMEOUT_SECONDS, "gate")
+    if not isinstance(entry, dict):
+        raise ValueError("Each test command must be an argv list or command object")
+    unknown = set(entry) - _ALLOWED_COMMAND_KEYS
+    if unknown:
+        raise ValueError(f"Unsupported test command keys: {', '.join(sorted(unknown))}")
+    timeout = _checked_command_timeout(entry.get("timeoutSeconds"))
+    stage = _checked_command_stage(entry.get("stage"))
+    return _spec_from_argv(entry.get("argv"), timeout, stage)
+
+
+def _checked_command_timeout(raw: Any) -> int:
+    if raw is None:
+        return DEFAULT_COMMAND_TIMEOUT_SECONDS
+    if type(raw) is not int or not (
+        MIN_COMMAND_TIMEOUT_SECONDS <= raw <= MAX_COMMAND_TIMEOUT_SECONDS
+    ):
+        raise ValueError(
+            f"timeoutSeconds must be an integer between "
+            f"{MIN_COMMAND_TIMEOUT_SECONDS} and {MAX_COMMAND_TIMEOUT_SECONDS}"
+        )
+    return raw
+
+
+def _checked_command_stage(raw: Any) -> str:
+    if raw is None:
+        return "gate"
+    if not isinstance(raw, str) or raw not in VALID_COMMAND_STAGES:
+        raise ValueError("stage must be one of: gate, full, ci-only")
+    return raw
+
+
+def _spec_from_argv(argv: Any, timeout_seconds: int, stage: str) -> CommandSpec:
     if not isinstance(argv, list) or not 1 <= len(argv) <= MAX_ARGS:
         raise ValueError("Each test command must be a non-empty bounded argv list")
     for arg in argv:
         _check_argument(arg)
     _check_executable(argv[0])
-    return CommandSpec(argv=tuple(argv))
+    return CommandSpec(argv=tuple(argv), timeout_seconds=timeout_seconds, stage=stage)
 
 
 def _check_argument(arg: Any) -> None:
@@ -203,22 +284,40 @@ class TestAgent(BaseAgent):
             _commands(request)
         except ValueError as error:
             issues.append(Issue("context.project.testCommands", str(error)))
+        try:
+            _step_timeout_seconds(request)
+        except ValueError as error:
+            issues.append(Issue("context.project.testStepTimeoutSeconds", str(error)))
         return issues
 
     def _run(self, request: AgentRequest) -> tuple[Any, list[Artifact]]:
         commands = _commands(request)
+        step_timeout = _step_timeout_seconds(request)
         code = artifact_of(request, "CODE")
         changes = code_changeset(code)
-        result = self._execute(commands, changes, code)
+        result = self._execute(commands, changes, code, step_timeout_seconds=step_timeout)
         _validate_results(commands, result)
         report = _build_report(commands, result)
         artifact = self._report_artifact(request, code, report)
         return report, [artifact]
 
     def _execute(
-        self, commands: tuple[CommandSpec, ...], changes: ChangeSet, code: Artifact
+        self,
+        commands: tuple[CommandSpec, ...],
+        changes: ChangeSet,
+        code: Artifact,
+        *,
+        step_timeout_seconds: int | None = None,
     ) -> SandboxResult:
         try:
+            if step_timeout_seconds is not None and hasattr(self._sandbox, "run_with_options"):
+                opts = SandboxRunOptions(
+                    fail_fast=self._fail_fast,
+                    step_timeout_seconds=step_timeout_seconds,
+                )
+                return self._sandbox.run_with_options(
+                    commands, changes, code.metadata["baseRef"], opts
+                )
             return self._sandbox.run(
                 commands,
                 changes,

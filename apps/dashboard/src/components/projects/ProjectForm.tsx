@@ -64,9 +64,9 @@ function useWorkspaceState(initial: ProjectProfileInput | undefined) {
 }
 
 function useTestCommand(initial: ProjectProfileInput | undefined) {
-  const [testCommand, setTestCommand] = useState(
-    (initial?.configuration.testCommands?.[0] ?? []).join(' '),
-  );
+  const first = initial?.configuration.testCommands?.[0];
+  const initialText = first ? (Array.isArray(first) ? first : first.argv).join(' ') : '';
+  const [testCommand, setTestCommand] = useState(initialText);
   return { testCommand, setTestCommand };
 }
 

@@ -298,7 +298,9 @@ class DemoFactoryService(FactoryService):
         configuration = profile.get("configuration")
         commands = configuration.get("testCommands") if isinstance(configuration, dict) else None
         if isinstance(commands, list) and _is_valid_command_list(commands):
-            return [[str(arg) for arg in argv] for argv in commands]
+            from asf.agents.test.agent import checked_test_commands, serialize_test_commands
+
+            return serialize_test_commands(checked_test_commands(commands))
         inferred = self._infer_test_commands(project_id, profile)
         if inferred is not None:
             return inferred
@@ -395,16 +397,7 @@ class DemoFactoryService(FactoryService):
             "project": {"testCommands": self._default_test_commands(project_id)},
         }
         profile = self._project_profiles.get(project_id) or {}
-        tech = profile.get("technology")
-        if tech:
-            merged["project"]["technology"] = tech
-        review_rules = self._review_rules(project_id)
-        if review_rules:
-            merged["project"]["reviewRules"] = review_rules
-        skills = self._project_skills(project_id)
-        if skills:
-            merged["project"]["skills"] = skills
-            merged["project"]["enabledSkills"] = [skill["id"] for skill in skills]
+        _apply_project_profile_context(self, merged["project"], profile, project_id)
         attach_design_budget(merged["project"], profile)
         for key, value in dict(context or {}).items():
             if key == "project" and isinstance(value, dict):
@@ -523,16 +516,13 @@ def _profile_workspace_settings(profile: ProjectProfile) -> ProjectWorkspaceSett
 
 
 def _is_valid_command_list(commands: Any) -> bool:
-    return (
-        isinstance(commands, list)
-        and bool(commands)
-        and all(
-            isinstance(argv, list)
-            and bool(argv)
-            and all(isinstance(arg, str) and arg for arg in argv)
-            for argv in commands
-        )
-    )
+    from asf.agents.test.agent import checked_test_commands
+
+    try:
+        checked_test_commands(commands)
+    except ValueError:
+        return False
+    return True
 
 
 def _parse_sandbox_env(raw_env: Any, project_id: str) -> dict[str, str]:
@@ -616,6 +606,29 @@ def _profile_sandbox_settings(profile: ProjectProfile) -> SandboxSettings | None
     )
 
 
+def _apply_project_profile_context(
+    service: DemoFactoryService,
+    project: dict[str, Any],
+    profile: Mapping[str, Any],
+    project_id: str,
+) -> None:
+    configuration = profile.get("configuration")
+    if isinstance(configuration, dict):
+        for key in ("testStepTimeoutSeconds", "testSelection"):
+            if configuration.get(key) is not None:
+                project[key] = configuration[key]
+    tech = profile.get("technology")
+    if tech:
+        project["technology"] = tech
+    review_rules = service._review_rules(project_id)
+    if review_rules:
+        project["reviewRules"] = review_rules
+    skills = service._project_skills(project_id)
+    if skills:
+        project["skills"] = skills
+        project["enabledSkills"] = [skill["id"] for skill in skills]
+
+
 def _reload_project_test_configuration(
     service: DemoFactoryService, workspace: LocalWorkspace, projects_dir: Path, project_id: str
 ) -> list[list[str]]:
@@ -624,7 +637,13 @@ def _reload_project_test_configuration(
     current = service._project_profiles[project_id]
     loaded = load_projects(projects_dir)[project_id]
     configuration = dict(current.get("configuration") or {})
-    for key in ("sandboxPython", "testCommands", "stackRoots"):
+    for key in (
+        "sandboxPython",
+        "testCommands",
+        "stackRoots",
+        "testStepTimeoutSeconds",
+        "testSelection",
+    ):
         if key in loaded.configuration:
             configuration[key] = loaded.configuration[key]
         else:

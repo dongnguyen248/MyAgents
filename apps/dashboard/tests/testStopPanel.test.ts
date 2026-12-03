@@ -12,7 +12,7 @@ import {
   isEnvFailureStop,
   isTestStop,
 } from '../src/lib/escalationActions.ts';
-import { parseTestCommands, testCommandError } from '../src/lib/testCommands.ts';
+import { formatTestCommands, parseTestCommands, testCommandError } from '../src/lib/testCommands.ts';
 import {
   runReplace,
   runRetest,
@@ -236,4 +236,17 @@ test('ActivityFeed caps long messages at 200 chars with a Show more button', asy
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('parseTestCommands and formatTestCommands support [900s] timeout prefix', () => {
+  const parsed = parseTestCommands('[900s] pytest -q\nnpm test');
+  assert.deepEqual(parsed, [
+    { argv: ['pytest', '-q'], timeoutSeconds: 900 },
+    ['npm', 'test'],
+  ]);
+  assert.equal(testCommandError(parsed), undefined);
+  assert.equal(formatTestCommands(parsed), '[900s] pytest -q\nnpm test');
+
+  assert.match(testCommandError(parseTestCommands('[3s] pytest -q')) ?? '', /timeoutSeconds/);
+  assert.match(testCommandError(parseTestCommands('[4000s] pytest -q')) ?? '', /timeoutSeconds/);
 });

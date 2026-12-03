@@ -8,9 +8,11 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
+from asf.tools.ports import CommandResult, CommandSpec
 from asf.tools.sandbox_python import scan_missing_modules_chunk
 
 if TYPE_CHECKING:
@@ -120,3 +122,35 @@ def _rlimit_preexec(limits: SandboxResourceLimits):  # noqa: ANN202
             resource.setrlimit(resource.RLIMIT_NPROC, (limits.max_processes, limits.max_processes))
 
     return apply
+
+
+def skipped_command_result() -> CommandResult:
+    """Build a synthetic CommandResult for a command skipped after failure or timeout."""
+    return CommandResult(exit_code=-1, stdout="", stderr="", duration_ms=0, skipped=True)
+
+
+def effective_step_timeout(spec: CommandSpec, deadline: float | None) -> float | None:
+    """Return remaining timeout in seconds, or None when the step deadline has expired."""
+    if deadline is None:
+        return float(spec.timeout_seconds)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    return min(float(spec.timeout_seconds), remaining)
+
+
+def wait_process_with_timeout(
+    process: subprocess.Popen[bytes],
+    readers: list[_CappedReader],
+    timeout_seconds: float,
+) -> bool:
+    """Wait for process up to timeout_seconds, terminating tree on expiry; return timed_out."""
+    timed_out = False
+    try:
+        process.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _terminate_tree(process)
+    for reader in readers:
+        reader.join(timeout=5)
+    return timed_out

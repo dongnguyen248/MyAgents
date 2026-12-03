@@ -33,7 +33,14 @@ from asf.contracts.map_events import (
 from asf.integrations.hosting.http import HttpResponse, Transport
 from asf.models.map_tap import current_map_context, default_map_tap, emit_safely
 from asf.tools.changeset import ChangeSet
-from asf.tools.ports import CommandResult, CommandSpec, RepositoryPort, SandboxPort, SandboxResult
+from asf.tools.ports import (
+    CommandResult,
+    CommandSpec,
+    RepositoryPort,
+    SandboxPort,
+    SandboxResult,
+    SandboxRunOptions,
+)
 
 __all__ = ["MapRepository", "MapSandbox", "MapTransport"]
 
@@ -211,6 +218,17 @@ class MapSandbox:
     ) -> None:
         self._inner = inner
         self._reporter = _Reporter(bound_run, bound_project)
+
+    def run_with_options(
+        self,
+        commands: Sequence[CommandSpec],
+        changes: ChangeSet,
+        ref: str,
+        options: SandboxRunOptions,
+    ) -> SandboxResult:
+        if hasattr(self._inner, "run_with_options"):
+            return self._inner.run_with_options(commands, changes, ref, options)
+        return self.run(commands, changes, ref, fail_fast=options.fail_fast)
 
     def run(
         self,

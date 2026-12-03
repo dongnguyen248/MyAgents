@@ -450,7 +450,7 @@ def test_timeout_error_carries_command_name_and_phase() -> None:
     assert error.details["elapsedMs"] == 3000
 
 
-@pytest.mark.parametrize("duration,timed_out", [(120001, False), (1, True)])
+@pytest.mark.parametrize("duration,timed_out", [(300001, False), (1, True)])
 def test_result_timeout_is_infrastructure_failure(duration: int, timed_out: bool) -> None:
     sandbox = FakeSandbox(SandboxResult((CommandResult(0, "", "", duration, timed_out),)))
     result = RunnerAgent(runtime(), sandbox).execute(request())

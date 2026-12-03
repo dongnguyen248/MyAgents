@@ -7,7 +7,7 @@ import {
   skipTests,
 } from '../../features/workflow-monitoring';
 import { escalationReasonError } from '../../lib/approvalSettings';
-import { parseTestCommands, testCommandError } from '../../lib/testCommands';
+import { formatTestCommands, parseTestCommands, testCommandError } from '../../lib/testCommands';
 import {
   runReplace,
   runRetest,
@@ -30,7 +30,7 @@ interface Props {
 }
 
 function useTestStopForm(workflow: Workflow): FormState {
-  const initial = (workflow.waiting?.testCommands ?? []).map((argv) => argv.join(' ')).join('\n');
+  const initial = formatTestCommands(workflow.waiting?.testCommands);
   const [reason, setReason] = useState('');
   const [commandsText, setCommandsText] = useState(initial);
   const [error, setError] = useState<string | undefined>();
@@ -66,7 +66,9 @@ function TestStopFields({ form, view }: { form: FormState; view: TestStopViewMod
           onChange={(e) => form.setCommandsText(e.target.value)}
           rows={3}
         />
-        <small>One command per line, space-separated; no absolute paths or &apos;..&apos;.</small>
+        <small>
+          One command per line, space-separated; optional [900s] timeout prefix; no absolute paths or &apos;..&apos;.
+        </small>
       </label>
     </div>
   );

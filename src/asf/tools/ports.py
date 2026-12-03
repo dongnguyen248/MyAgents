@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from asf.common.constants.limits import (
+    DEFAULT_COMMAND_TIMEOUT_SECONDS,
+    MAX_COMMAND_OUTPUT_BYTES,
+)
 from asf.tools.changeset import ChangeSet
 
 __all__ = [
@@ -22,12 +26,21 @@ __all__ = [
 
 
 @dataclass(frozen=True)
+class SandboxRunOptions:
+    """Execution options for sandbox runs beyond the 4-param port signature."""
+
+    fail_fast: bool = True
+    step_timeout_seconds: int | None = None
+
+
+@dataclass(frozen=True)
 class CommandSpec:
     """Specification for a single command to run in the sandbox."""
 
     argv: tuple[str, ...]
-    timeout_seconds: int = 120
-    output_limit_bytes: int = 64_000
+    timeout_seconds: int = DEFAULT_COMMAND_TIMEOUT_SECONDS
+    output_limit_bytes: int = MAX_COMMAND_OUTPUT_BYTES
+    stage: str = "gate"
 
 
 @dataclass(frozen=True)
