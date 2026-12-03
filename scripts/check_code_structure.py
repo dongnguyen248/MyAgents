@@ -163,9 +163,12 @@ def class_fields(node: ast.ClassDef) -> set[str]:
     for child in ast.walk(node):
         if not isinstance(child, ast.Attribute):
             continue
-        if isinstance(child.value, ast.Name) and child.value.id == "self":
-            if isinstance(child.ctx, ast.Store):
-                fields.add(child.attr)
+        if (
+            isinstance(child.value, ast.Name)
+            and child.value.id == "self"
+            and isinstance(child.ctx, ast.Store)
+        ):
+            fields.add(child.attr)
     return fields
 
 

@@ -199,8 +199,8 @@ const testStopSource = readFileSync(
 
 test('the escalation panel derives its buttons and delegates test stops', () => {
   assert.match(panelSource, /escalationButtonsFor\(workflow\.waiting\)/);
-  assert.match(panelSource, /buttons\.includes\('resume'\)/);
-  assert.match(panelSource, /buttons\.includes\('approve'\)/);
+  assert.match(panelSource, /resume:/);
+  assert.match(panelSource, /approve:/);
   assert.match(panelSource, /isTestStop\(workflow\)/);
   assert.match(panelSource, /TestStopPanel/);
 });

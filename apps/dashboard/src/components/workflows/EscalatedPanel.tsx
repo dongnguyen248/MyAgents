@@ -70,6 +70,57 @@ function EscalationSummary({ workflow }: { workflow: Workflow }) {
   );
 }
 
+function FailingTestList({
+  items,
+}: {
+  items: NonNullable<Workflow['waiting']>['fixDiagnostics'] extends infer D
+    ? D extends { testFailures: infer T }
+      ? T
+      : never
+    : never;
+}) {
+  if (!items.length) {
+    return null;
+  }
+  return (
+    <div>
+      <strong>Failing test output</strong>
+      {items.map((item, idx) => (
+        <div key={idx}>
+          <p>
+            <code>{item.command || '(command)'}</code> — exit code{' '}
+            <code>{item.exitCode ?? 'unknown'}</code>
+          </p>
+          {item.outputTail ? <pre>{item.outputTail}</pre> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CodeDiffList({
+  diffs,
+}: {
+  diffs: NonNullable<NonNullable<Workflow['waiting']>['fixDiagnostics']>['codeDiffs'];
+}) {
+  if (!diffs.length) {
+    return null;
+  }
+  return (
+    <div>
+      <strong>CODE fix diffs</strong>
+      {diffs.map((entry, idx) => (
+        <div key={idx}>
+          <p>
+            v{entry.fromVersion} → v{entry.toVersion}: {entry.summary}
+          </p>
+          {entry.diff ? <pre>{entry.diff}</pre> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function EscalationDiagnostics({ workflow }: { workflow: Workflow }) {
   const diag = workflow.waiting?.fixDiagnostics;
   if (!diag) {
@@ -77,33 +128,8 @@ function EscalationDiagnostics({ workflow }: { workflow: Workflow }) {
   }
   return (
     <div className="stack" data-testid="escalation-diagnostics">
-      {diag.testFailures.length > 0 ? (
-        <div>
-          <strong>Failing test output</strong>
-          {diag.testFailures.map((item, idx) => (
-            <div key={idx}>
-              <p>
-                <code>{item.command || '(command)'}</code> — exit code{' '}
-                <code>{item.exitCode ?? 'unknown'}</code>
-              </p>
-              {item.outputTail ? <pre>{item.outputTail}</pre> : null}
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {diag.codeDiffs.length > 0 ? (
-        <div>
-          <strong>CODE fix diffs</strong>
-          {diag.codeDiffs.map((entry, idx) => (
-            <div key={idx}>
-              <p>
-                v{entry.fromVersion} → v{entry.toVersion}: {entry.summary}
-              </p>
-              {entry.diff ? <pre>{entry.diff}</pre> : null}
-            </div>
-          ))}
-        </div>
-      ) : null}
+      <FailingTestList items={diag.testFailures} />
+      <CodeDiffList diffs={diag.codeDiffs} />
       {diag.suggestedActions.length > 0 ? (
         <div>
           <strong>Suggested actions</strong>
@@ -162,6 +188,44 @@ interface ButtonsProps {
   onCancel: () => void;
 }
 
+const BUTTON_META: Record<
+  EscalationButtonId,
+  { primary?: boolean; label: string; busyLabel: string }
+> = {
+  resume: { primary: true, label: 'Resume with a fresh budget', busyLabel: 'Resuming…' },
+  approve: { label: 'Approve anyway', busyLabel: 'Approving…' },
+  recheck_ci: { primary: true, label: 'Re-check CI', busyLabel: 'Re-checking CI…' },
+  cancel: { label: 'Cancel run', busyLabel: 'Cancelling…' },
+  skip_tests: { label: 'Skip tests', busyLabel: 'Skipping…' },
+  replace_test_commands: { label: 'Replace test commands', busyLabel: 'Replacing…' },
+};
+
+interface ActionButtonProps {
+  id: EscalationButtonId;
+  busy: EscalationAction | undefined;
+  cancelBusy: boolean;
+  disabled: boolean;
+  canResume: boolean;
+  onAct: (action: EscalationAction) => void;
+  onCancel: () => void;
+}
+
+function EscalationActionButton(p: ActionButtonProps) {
+  const meta = BUTTON_META[p.id];
+  const isCancel = p.id === 'cancel';
+  const isBusy = isCancel ? p.cancelBusy : p.busy === p.id;
+  return (
+    <button
+      type="button"
+      className={meta.primary ? 'btn btn-primary' : 'btn'}
+      onClick={isCancel ? p.onCancel : () => p.onAct(p.id as EscalationAction)}
+      disabled={p.disabled || (p.id === 'resume' && !p.canResume)}
+    >
+      {isBusy ? meta.busyLabel : meta.label}
+    </button>
+  );
+}
+
 function EscalationButtons({
   buttons,
   busy,
@@ -173,36 +237,18 @@ function EscalationButtons({
   const disabled = busy !== undefined || cancelBusy;
   return (
     <div className="filters">
-      {buttons.includes('resume') ? (
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => onAct('resume')}
-          disabled={disabled || !canResume}
-        >
-          {busy === 'resume' ? 'Resuming…' : 'Resume with a fresh budget'}
-        </button>
-      ) : null}
-      {buttons.includes('approve') ? (
-        <button type="button" className="btn" onClick={() => onAct('approve')} disabled={disabled}>
-          {busy === 'approve' ? 'Approving…' : 'Approve anyway'}
-        </button>
-      ) : null}
-      {buttons.includes('recheck_ci') ? (
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => onAct('recheck_ci')}
+      {buttons.map((id) => (
+        <EscalationActionButton
+          key={id}
+          id={id}
+          busy={busy}
+          cancelBusy={cancelBusy}
           disabled={disabled}
-        >
-          {busy === 'recheck_ci' ? 'Re-checking CI…' : 'Re-check CI'}
-        </button>
-      ) : null}
-      {buttons.includes('cancel') ? (
-        <button type="button" className="btn" onClick={onCancel} disabled={disabled}>
-          {cancelBusy ? 'Cancelling…' : 'Cancel run'}
-        </button>
-      ) : null}
+          canResume={canResume}
+          onAct={onAct}
+          onCancel={onCancel}
+        />
+      ))}
     </div>
   );
 }
@@ -248,44 +294,60 @@ interface BodyProps {
   onCancel: () => void;
 }
 
-function EscalationBody({ workflow, form, cancelBusy, onAct, onCancel }: BodyProps) {
+function EscalationAck({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <label className="field">
+      <span>
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />{' '}
+        {'I have read the escalation reason and diagnostics'}
+      </span>
+    </label>
+  );
+}
+
+function buildEscalationBodyProps({ workflow, form, cancelBusy, onAct, onCancel }: BodyProps) {
   const buttons = escalationButtonsFor(workflow.waiting);
   const showResumeAck = buttons.includes('resume');
-  const canResume = canResumeEscalation(form.acknowledged, form.reason);
+  return {
+    showResumeAck,
+    fields: {
+      reason: form.reason,
+      guidance: form.guidance,
+      showGuidance: !isCiEscalation(workflow) && showResumeAck,
+      onReason: form.setReason,
+      onGuidance: form.setGuidance,
+    },
+    btnProps: {
+      buttons,
+      busy: form.busy,
+      cancelBusy,
+      canResume: canResumeEscalation(form.acknowledged, form.reason),
+      onAct,
+      onCancel,
+    },
+  };
+}
+
+function EscalationBody(props: BodyProps) {
+  const { showResumeAck, fields, btnProps } = buildEscalationBodyProps(props);
   return (
     <>
-      <EscalationFields
-        reason={form.reason}
-        guidance={form.guidance}
-        showGuidance={!isCiEscalation(workflow) && showResumeAck}
-        onReason={form.setReason}
-        onGuidance={form.setGuidance}
-      />
-      {showResumeAck ? (
-        <label className="field">
-          <span>
-            <input
-              type="checkbox"
-              checked={form.acknowledged}
-              onChange={(e) => form.setAcknowledged(e.target.checked)}
-            />{' '}
-            I have read the escalation reason and diagnostics
-          </span>
-        </label>
-      ) : null}
-      {form.error && (
+      <EscalationFields {...fields} />
+      {showResumeAck && (
+        <EscalationAck checked={props.form.acknowledged} onChange={props.form.setAcknowledged} />
+      )}
+      {props.form.error && (
         <p className="alert" role="alert">
-          {form.error}
+          {props.form.error}
         </p>
       )}
-      <EscalationButtons
-        buttons={buttons}
-        busy={form.busy}
-        cancelBusy={cancelBusy}
-        canResume={canResume}
-        onAct={onAct}
-        onCancel={onCancel}
-      />
+      <EscalationButtons {...btnProps} />
     </>
   );
 }

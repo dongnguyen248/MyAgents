@@ -87,30 +87,25 @@ function SaveRow({ busy, status }: { busy: boolean; status: string }) {
   );
 }
 
-function AssignmentForm({
-  agent,
-  profiles,
-  current,
-  settings,
-}: {
+interface AssignmentProps {
   agent: Agent;
   profiles: LlmProfile[];
   current: string;
   settings?: ModelSettings;
-}) {
+}
+
+function AssignmentForm({ agent, profiles, current, settings }: AssignmentProps) {
   const { value, setValue, status, busy, save } = useAssignment(agent, current);
   const chosen = profiles.find((profile) => profile.id === value);
   const guardError = profileAssignmentError(agent.type, chosen);
+  const onSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!guardError) {
+      void save();
+    }
+  };
   return (
-    <form
-      className="stack-sm"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!guardError) {
-          void save();
-        }
-      }}
-    >
+    <form className="stack-sm" onSubmit={onSubmit}>
       <ProfileField value={value} profiles={profiles} onChange={setValue} />
       <ChosenEndpoint profile={chosen} settings={settings} />
       {guardError && (

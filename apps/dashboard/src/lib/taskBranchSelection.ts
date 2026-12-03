@@ -38,23 +38,17 @@ export function createBranchLoader(
     onState({ loading: true, targetBranch: '' });
     try {
       const summary = await fetchBranches(projectId);
-      if (seq !== latestSeq) {
-        return;
+      if (seq === latestSeq) {
+        onState({ loading: false, summary, targetBranch: defaultTargetBranch(summary) });
       }
-      onState({
-        loading: false,
-        summary,
-        targetBranch: defaultTargetBranch(summary),
-      });
     } catch (err) {
-      if (seq !== latestSeq) {
-        return;
+      if (seq === latestSeq) {
+        onState({
+          loading: false,
+          error: err instanceof Error ? err.message : 'Failed to load branches',
+          targetBranch: '',
+        });
       }
-      onState({
-        loading: false,
-        error: err instanceof Error ? err.message : 'Failed to load branches',
-        targetBranch: '',
-      });
     }
   };
 }

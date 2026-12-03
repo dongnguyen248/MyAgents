@@ -299,7 +299,12 @@ function EnvDiagnostics({ workflow }: { workflow: Workflow }) {
     <div className="panel-section" data-testid="env-diagnostics-card">
       <EnvDiagnosticsMeta workflow={workflow} />
       <div>
-        <button type="button" className="btn" onClick={() => void probe.run()} disabled={probe.busy}>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void probe.run()}
+          disabled={probe.busy}
+        >
           {probe.busy ? 'Running diagnostics…' : 'Run diagnostics'}
         </button>
       </div>

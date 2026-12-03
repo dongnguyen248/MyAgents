@@ -62,11 +62,6 @@
       "count": 1
     }
   },
-  "src/components/tasks/TaskStatusBadge.tsx": {
-    "max-statements-per-line": {
-      "count": 5
-    }
-  },
   "src/components/tasks/TaskTable.tsx": {
     "max-lines-per-function": {
       "count": 1

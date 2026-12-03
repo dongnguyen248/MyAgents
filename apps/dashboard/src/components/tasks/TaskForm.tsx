@@ -184,48 +184,69 @@ function plannedInputs(
   return [single];
 }
 
-function TargetBranchField({
-  branchState,
-  onBranch,
-}: {
-  branchState: BranchLoadState;
-  onBranch: (value: string) => void;
-}) {
-  const { loading, summary, error, targetBranch } = branchState;
-  if (error) {
-    return (
-      <label className="field">
-        <span>Target branch</span>
-        <input type="text" value="Unavailable" disabled title={error} />
-      </label>
-    );
-  }
-  if (summary && !summary.isGitRepo) {
-    return (
-      <label className="field">
-        <span>Target branch</span>
-        <input type="text" value="No Git repository" disabled />
-      </label>
-    );
-  }
-  const branches = summary?.branches ?? [];
-  const placeholder = loading ? 'Loading branches…' : 'Select branch…';
+function ReadonlyBranchField({ value, title }: { value: string; title?: string }) {
   return (
     <label className="field">
       <span>Target branch</span>
-      <select
-        value={targetBranch}
-        onChange={(e) => onBranch(e.target.value)}
-        disabled={loading || branches.length === 0}
-        required={Boolean(summary?.isGitRepo && branches.length > 0)}
-      >
-        {!targetBranch && <option value="">{placeholder}</option>}
-        {branches.map((branch) => (
-          <option key={branch} value={branch}>
-            {branch}
-          </option>
-        ))}
-      </select>
+      <input type="text" value={value} disabled title={title} />
+    </label>
+  );
+}
+
+interface BranchFieldProps {
+  branchState: BranchLoadState;
+  onBranch: (value: string) => void;
+}
+
+function BranchSelect({
+  branches,
+  targetBranch,
+  loading,
+  required,
+  onBranch,
+}: {
+  branches: string[];
+  targetBranch: string;
+  loading: boolean;
+  required: boolean;
+  onBranch: (value: string) => void;
+}) {
+  return (
+    <select
+      value={targetBranch}
+      onChange={(e) => onBranch(e.target.value)}
+      disabled={loading || !branches.length}
+      required={required}
+    >
+      {!targetBranch && <option value="">{loading ? 'Loading branches…' : 'Select branch…'}</option>}
+      {branches.map((b) => (
+        <option key={b} value={b}>
+          {b}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function TargetBranchField({ branchState, onBranch }: BranchFieldProps) {
+  const { loading, summary, error, targetBranch } = branchState;
+  if (error) {
+    return <ReadonlyBranchField value="Unavailable" title={error} />;
+  }
+  if (summary?.isGitRepo === false) {
+    return <ReadonlyBranchField value="No Git repository" />;
+  }
+  const branches = summary?.branches ?? [];
+  return (
+    <label className="field">
+      <span>Target branch</span>
+      <BranchSelect
+        branches={branches}
+        targetBranch={targetBranch}
+        loading={loading}
+        required={Boolean(summary?.isGitRepo && branches.length)}
+        onBranch={onBranch}
+      />
     </label>
   );
 }
@@ -236,24 +257,26 @@ function useProjectBranches(projectId: string) {
     targetBranch: '',
   });
   const loaderRef = useRef<((id: string) => Promise<void>) | null>(null);
-  if (!loaderRef.current) {
-    loaderRef.current = createBranchLoader((id) => api.listProjectBranches(id), setBranchState);
-  }
   useEffect(() => {
-    void loaderRef.current?.(projectId);
+    if (loaderRef.current == null) {
+      loaderRef.current = createBranchLoader((id) => api.listProjectBranches(id), setBranchState);
+    }
+    void loaderRef.current(projectId);
   }, [projectId]);
   const setTargetBranch = (targetBranch: string) =>
     setBranchState((prev) => ({ ...prev, targetBranch }));
   return { branchState, setTargetBranch };
 }
 
-function canSubmit(
-  projectId: string,
-  batch: boolean,
-  text: string,
-  single: StartRunInput,
-  branchState: BranchLoadState,
-): boolean {
+interface SubmitCheck {
+  projectId: string;
+  batch: boolean;
+  text: string;
+  single: StartRunInput;
+  branchState: BranchLoadState;
+}
+
+function canSubmit({ projectId, batch, text, single, branchState }: SubmitCheck): boolean {
   if (!projectId || branchState.loading) {
     return false;
   }
@@ -307,7 +330,7 @@ function SingleRequirement({
  * task: they are registered in one request and the backend's queue starts
  * them as drive slots free up, oldest first.
  */
-export function TaskForm({ projects, onCreate, onCancel }: Props) {
+function useTaskFormState(projects: Project[]) {
   const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
   const [title, setTitle] = useState('');
   const [taskId, setTaskId] = useState('');
@@ -318,89 +341,86 @@ export function TaskForm({ projects, onCreate, onCancel }: Props) {
   const [priority, setPriority] = useState<TaskPriority>('MEDIUM');
   const [workflowType, setWorkflowType] = useState<WorkflowType>('feature-development');
   const [skip, setSkip] = useState<Record<string, boolean>>({});
-  const [error, setError] = useState<string | undefined>();
-  const [submitting, setSubmitting] = useState(false);
   const { branchState, setTargetBranch } = useProjectBranches(projectId);
-
   const changeTitle = (value: string) => {
     setTitle(value);
     if (!idTouched) {
       setTaskId(slugify(value));
     }
   };
-  const defaults: BatchDefaults = {
-    projectId,
-    priority,
-    workflowType,
-    ...(branchState.targetBranch ? { targetBranch: branchState.targetBranch } : {}),
-    skipApprovals: GATES.filter(([gate]) => skip[gate]).map(([gate]) => gate),
+  const changeTaskId = (value: string) => {
+    setTaskId(value);
+    setIdTouched(true);
   };
-  const single: StartRunInput = {
-    ...defaults,
-    taskId: taskId.trim(),
-    title: title.trim() || undefined,
-    requirement,
+  return {
+    projectId, setProjectId, title, changeTitle, taskId, changeTaskId,
+    requirement, setRequirement, batch, setBatch, batchText, setBatchText,
+    priority, setPriority, workflowType, setWorkflowType, skip, setSkip,
+    branchState, setTargetBranch,
   };
-  const planned = plannedInputs(batch, batchText, defaults, single);
-  const ready = canSubmit(projectId, batch, batchText, single, branchState);
+}
 
+function TaskFormActions({
+  submitting,
+  ready,
+  batch,
+  count,
+  onCancel,
+}: {
+  submitting: boolean;
+  ready: boolean;
+  batch: boolean;
+  count: number;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="filters">
+      <button type="submit" className="btn btn-primary" disabled={submitting || !ready}>
+        {submitLabel(submitting, batch, count)}
+      </button>
+      <button type="button" className="btn" onClick={onCancel} disabled={submitting}>
+        Cancel
+      </button>
+    </div>
+  );
+}
+
+export function TaskForm({ projects, onCreate, onCancel }: Props) {
+  const s = useTaskFormState(projects);
+  const [error, setError] = useState<string | undefined>();
+  const [submitting, setSubmitting] = useState(false);
+  const defaults: BatchDefaults = {
+    projectId: s.projectId, priority: s.priority, workflowType: s.workflowType,
+    ...(s.branchState.targetBranch ? { targetBranch: s.branchState.targetBranch } : {}),
+    skipApprovals: GATES.filter(([g]) => s.skip[g]).map(([g]) => g),
+  };
+  const single: StartRunInput = { ...defaults, taskId: s.taskId.trim(), title: s.title.trim() || undefined, requirement: s.requirement };
+  const planned = plannedInputs(s.batch, s.batchText, defaults, single);
+  const ready = canSubmit({ projectId: s.projectId, batch: s.batch, text: s.batchText, single, branchState: s.branchState });
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(undefined);
     setSubmitting(true);
-    try {
-      await onCreate(planned);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create task');
-      setSubmitting(false);
-    }
+    try { await onCreate(planned); } catch (err) { setError(err instanceof Error ? err.message : 'Failed to create task'); setSubmitting(false); }
   };
-
   return (
     <Card title="New task">
       <form className="form" onSubmit={submit}>
         <div className="form-grid">
-          <ProjectPicker projects={projects} projectId={projectId} onProject={setProjectId} />
-          <TargetBranchField branchState={branchState} onBranch={setTargetBranch} />
-          <PriorityField priority={priority} onPriority={setPriority} />
-          <WorkflowField workflowType={workflowType} onWorkflow={setWorkflowType} />
+          <ProjectPicker projects={projects} projectId={s.projectId} onProject={s.setProjectId} />
+          <TargetBranchField branchState={s.branchState} onBranch={s.setTargetBranch} />
+          <PriorityField priority={s.priority} onPriority={s.setPriority} />
+          <WorkflowField workflowType={s.workflowType} onWorkflow={s.setWorkflowType} />
         </div>
-        <BatchToggle on={batch} onToggle={setBatch} />
-        {batch ? (
-          <BatchField text={batchText} onChange={setBatchText} />
-        ) : (
-          <>
-            <TitleFields
-              title={title}
-              taskId={taskId}
-              onTitle={changeTitle}
-              onTaskId={(value) => {
-                setTaskId(value);
-                setIdTouched(true);
-              }}
-            />
-            <SingleRequirement value={requirement} onChange={setRequirement} />
-          </>
+        <BatchToggle on={s.batch} onToggle={s.setBatch} />
+        {s.batch ? <BatchField text={s.batchText} onChange={s.setBatchText} /> : (
+          <><TitleFields title={s.title} taskId={s.taskId} onTitle={s.changeTitle} onTaskId={s.changeTaskId} />
+          <SingleRequirement value={s.requirement} onChange={s.setRequirement} /></>
         )}
-        <SkipApprovals skip={skip} onToggle={(gate, on) => setSkip({ ...skip, [gate]: on })} />
-        {batch && (
-          <p className="note">
-            {planned.length} task(s) register together; they start as drive slots free up.
-          </p>
-        )}
-        {error && (
-          <p className="alert" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="filters">
-          <button type="submit" className="btn btn-primary" disabled={submitting || !ready}>
-            {submitLabel(submitting, batch, planned.length)}
-          </button>
-          <button type="button" className="btn" onClick={onCancel} disabled={submitting}>
-            Cancel
-          </button>
-        </div>
+        <SkipApprovals skip={s.skip} onToggle={(gate, on) => s.setSkip({ ...s.skip, [gate]: on })} />
+        {s.batch && <p className="note">{planned.length} task(s) register together; they start as drive slots free up.</p>}
+        {error && <p className="alert" role="alert">{error}</p>}
+        <TaskFormActions submitting={submitting} ready={ready} batch={s.batch} count={planned.length} onCancel={onCancel} />
       </form>
     </Card>
   );
