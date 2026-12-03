@@ -13,6 +13,7 @@ import {
   isTestStop,
 } from '../src/lib/escalationActions.ts';
 import { formatTestCommands, parseTestCommands, testCommandError } from '../src/lib/testCommands.ts';
+import { testProgressSummary } from '../src/lib/testProgress.ts';
 import {
   runReplace,
   runRetest,
@@ -249,4 +250,23 @@ test('parseTestCommands and formatTestCommands support [900s] timeout prefix', (
 
   assert.match(testCommandError(parseTestCommands('[3s] pytest -q')) ?? '', /timeoutSeconds/);
   assert.match(testCommandError(parseTestCommands('[4000s] pytest -q')) ?? '', /timeoutSeconds/);
+});
+
+test('testProgressSummary formats mm:ss timer and flags <20% remaining', () => {
+  const normal = testProgressSummary({
+    commandIndex: 1,
+    commandTotal: 2,
+    elapsedSeconds: 135,
+    timeoutSeconds: 600,
+  });
+  assert.equal(normal.label, 'Running tests · 2:15 / 10:00 · command 1/2');
+  assert.equal(normal.lowBudget, false);
+
+  const low = testProgressSummary({
+    commandIndex: 2,
+    commandTotal: 2,
+    elapsedSeconds: 510,
+    timeoutSeconds: 600,
+  });
+  assert.equal(low.lowBudget, true);
 });

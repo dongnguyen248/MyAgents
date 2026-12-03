@@ -66,6 +66,10 @@ async function main() {
     'src/components/activity/ActivityFeed.tsx',
     join(tmpDir, 'ActivityFeed.mjs'),
   );
+  const { TestProgressBanner } = await bundleComponent(
+    'src/components/workflows/TestProgressBanner.tsx',
+    join(tmpDir, 'TestProgressBanner.mjs'),
+  );
 
   const envHtml = renderToStaticMarkup(
     React.createElement(TestStopPanel, {
@@ -112,6 +116,27 @@ async function main() {
     }),
   );
 
+  const progressHtml = renderToStaticMarkup(
+    React.createElement(TestProgressBanner, {
+      workflow: {
+        id: 'run-demo',
+        taskId: 'T1',
+        projectId: 'myagent',
+        status: 'RUNNING',
+        steps: [],
+        startedAt: '2026-12-03T00:00:00Z',
+        updatedAt: '2026-12-03T00:00:00Z',
+        testProgress: {
+          commandIndex: 1,
+          commandTotal: 2,
+          elapsedSeconds: 510,
+          timeoutSeconds: 600,
+          tail: 'tests/unit/test_api.py::test_health PASSED',
+        },
+      },
+    }),
+  );
+
   const browser = await launchBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
@@ -120,6 +145,9 @@ async function main() {
 
     await page.setContent(htmlShell('ActivityFeed', `<div class="card">${activityHtml}</div>`));
     await page.locator('.card').first().screenshot({ path: join(OUT_DIR, 'activity-feed.png') });
+
+    await page.setContent(htmlShell('TestProgress', `<div class="card">${progressHtml}</div>`));
+    await page.locator('.card').first().screenshot({ path: join(OUT_DIR, 'test-progress.png') });
   } finally {
     await browser.close();
     rmSync(tmpDir, { recursive: true, force: true });

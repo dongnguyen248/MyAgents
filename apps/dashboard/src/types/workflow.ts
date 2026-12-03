@@ -308,6 +308,14 @@ export interface RunReport {
   };
 }
 
+export interface TestProgress {
+  commandIndex: number;
+  commandTotal: number;
+  elapsedSeconds: number;
+  timeoutSeconds: number;
+  tail?: string;
+}
+
 export interface Workflow {
   id: string;
   taskId: string;
@@ -330,6 +338,7 @@ export interface Workflow {
   skippedApprovals?: string[];
   currentActivity?: WorkflowCurrentActivity | null;
   waiting?: WorkflowWaiting;
+  testProgress?: TestProgress;
   /** Set only while the run waits for a drive slot (see GET /queue). */
   queue?: QueueEntry | null;
   driver?: WorkflowDriver;

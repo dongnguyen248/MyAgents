@@ -96,8 +96,11 @@ from asf.tools.journal import (
     RunJournal,
 )
 from asf.tools.local_process import (
+    ACTIVE_TEST_HOOKS,
+    ProgressContext,
     _CappedReader,
     _rlimit_preexec,
+    build_command_progress,
     effective_step_timeout,
     skipped_command_result,
     wait_process_with_timeout,
@@ -337,6 +340,16 @@ def _validate_argv0(argv0: str, root: Path, spec: CommandSpec) -> None:
         ) from None
 
 
+def _should_skip_step(
+    failed: bool,
+    fail_fast: bool,
+    cancel_event: object,
+) -> bool:
+    if failed and fail_fast:
+        return True
+    return bool(cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)())
+
+
 class LocalSandbox:
     """SandboxPort that applies change sets to the project folder itself
     and runs the commands there. See the module docstring for the trust
@@ -428,17 +441,20 @@ class LocalSandbox:
     ) -> list[CommandResult]:
         outcomes: list[CommandResult] = []
         failed = False
+        hooks = ACTIVE_TEST_HOOKS.get()
+        cancel_event = options.cancel_event or (hooks.cancel_event if hooks else None)
         deadline = (
             None
             if options.step_timeout_seconds is None
             else time.monotonic() + options.step_timeout_seconds
         )
-        for spec in commands:
+        for idx, spec in enumerate(commands):
             timeout_sec = effective_step_timeout(spec, deadline)
-            if (failed and options.fail_fast) or timeout_sec is None:
+            if timeout_sec is None or _should_skip_step(failed, options.fail_fast, cancel_event):
                 outcomes.append(skipped_command_result())
                 continue
-            outcome = self._run_one(spec, env, timeout_sec)
+            progress = build_command_progress(options, hooks, (idx + 1, len(commands), timeout_sec))
+            outcome = self._run_one(spec, env, timeout_sec, progress=progress)
             outcomes.append(outcome)
             if outcome.exit_code != 0 or outcome.timed_out:
                 failed = True
@@ -457,6 +473,8 @@ class LocalSandbox:
         spec: CommandSpec,
         env: Mapping[str, str],
         timeout_seconds: float,
+        *,
+        progress: ProgressContext | None = None,
     ) -> CommandResult:
         argv = list(spec.argv)
         if not argv:
@@ -472,7 +490,7 @@ class LocalSandbox:
         ]
         for reader in readers:
             reader.start()
-        timed_out = wait_process_with_timeout(process, readers, timeout_seconds)
+        timed_out = wait_process_with_timeout(process, readers, timeout_seconds, progress)
         meta = {
             "duration_ms": int((time.monotonic() - started) * 1000),
             "timed_out": timed_out,

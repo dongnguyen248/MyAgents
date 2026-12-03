@@ -6,6 +6,7 @@ import { Card, PageHeader } from '../../components/common/Layout';
 import { WorkflowArtifacts } from '../../components/workflows/WorkflowArtifacts';
 import { WorkflowReportPanel } from '../../components/workflows/WorkflowReportPanel';
 import { EscalatedPanel } from '../../components/workflows/EscalatedPanel';
+import { TestProgressBanner } from '../../components/workflows/TestProgressBanner';
 import { ReviewTimeline } from '../../components/workflows/ReviewTimeline';
 import { RunLabel } from '../../components/workflows/RunLabel';
 import { displayedRunIdOf } from '../../lib/currentRun';
@@ -109,6 +110,7 @@ export function WorkflowDetailPage() {
               actions={<><WorkflowStatusBadge status={workflow.status} /><RunLabel workflow={workflow} /><Link className="btn" to={`/tasks/${workflow.taskId}`}>Open task</Link></>}
             />
             <WorkflowErrorBanner workflow={workflow} />
+            <TestProgressBanner workflow={workflow} />
             <EscalatedPanel
               workflow={workflow}
               onChanged={detail.reload}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
@@ -54,6 +55,12 @@ from asf.state_machine.graph import build_graph
 from asf.state_machine.machine import InvalidTransition, RunState, allowed_triggers, apply
 from asf.state_machine.status import kind_of, run_status, task_status
 from asf.state_machine.triggers import StageKind, Trigger
+from asf.tools.local_process import (
+    ACTIVE_TEST_HOOKS,
+    ProgressContext,
+    clear_cancel_signal,
+    get_cancel_signal,
+)
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
@@ -478,7 +485,7 @@ class Orchestrator:
             return
         step, agent_id, execute, request = prepared
         try:
-            result = execute(request)
+            result = _execute_step_with_hooks(self, run.id, step, (execute, request))
         except Exception:
             self._fail(
                 run,
@@ -1213,6 +1220,39 @@ class Orchestrator:
                 "Observation delivery failed; record remains pending",
             )
         return self.get(run_id)
+
+
+def _execute_step_with_hooks(
+    engine: Orchestrator,
+    run_id: str,
+    step: WorkflowStepDef,
+    call: tuple[Any, AgentRequest],
+) -> AgentResult:
+    execute, request = call
+    if step.agent_type != "test":
+        return execute(request)  # type: ignore[no-any-return]
+    cancel_event = get_cancel_signal(run_id)
+
+    def _on_progress(payload: dict[str, Any]) -> None:
+        idx = payload.get("commandIndex", 1)
+        total = payload.get("commandTotal", 1)
+        elapsed = int(payload.get("elapsedSeconds", 0))
+        timeout = int(payload.get("timeoutSeconds", 0))
+        msg = (
+            f"Running tests · {elapsed // 60}:{elapsed % 60:02d} / "
+            f"{timeout // 60}:{timeout % 60:02d} · command {idx}/{total}"
+        )
+        with contextlib.suppress(Exception), engine._edit(run_id) as live:
+            engine._event(live, "TEST_PROGRESS", msg, metadata=payload)
+
+    token = ACTIVE_TEST_HOOKS.set(
+        ProgressContext(callback=_on_progress, cancel_event=cancel_event)
+    )
+    try:
+        return execute(request)  # type: ignore[no-any-return]
+    finally:
+        ACTIVE_TEST_HOOKS.reset(token)
+        clear_cancel_signal(run_id)
 
 
 def _attach_test_step_inputs(

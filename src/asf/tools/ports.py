@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -31,6 +31,9 @@ class SandboxRunOptions:
 
     fail_fast: bool = True
     step_timeout_seconds: int | None = None
+    on_progress: Callable[[dict[str, Any]], None] | None = None
+    progress_interval_seconds: float = 15.0
+    cancel_event: Any = None
 
 
 @dataclass(frozen=True)

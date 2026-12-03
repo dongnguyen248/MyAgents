@@ -939,6 +939,7 @@ class QueriesMixin(QueueMixin):
             "skippedApprovals": self._skip_approvals_of(run),
             "currentActivity": self._current_activity(run, steps, detail=detail),
             **self._admission_fields(run, status),
+            **_test_progress_field(run, status),
             "driver": self._driver_view(run.id),
             "workspace": self._workspace_info(run),
             **run_traceability_fields(run),
@@ -1282,3 +1283,13 @@ class QueriesMixin(QueueMixin):
             "quality": dict(_EMPTY_OVERVIEW["quality"]),
             "agents": [],
         }
+
+
+def _test_progress_field(run: WorkflowExecution, status: str) -> dict[str, Any]:
+    if status != "RUNNING" or run.state.stage != "TESTING":
+        return {}
+    for obs in reversed(run.observations):
+        ev = obs.event
+        if ev is not None and ev.event_type == "TEST_PROGRESS" and ev.metadata:
+            return {"testProgress": dict(ev.metadata)}
+    return {}

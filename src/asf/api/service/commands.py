@@ -57,6 +57,7 @@ from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.ports import ConcurrentModificationError
 from asf.state_machine.machine import InvalidTransition
 from asf.tools.branch_integration import prepare_run_branches
+from asf.tools.local_process import set_cancel_signal
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 
@@ -744,6 +745,9 @@ class CommandsMixin:
 
     def tick_run(self, run_id: str) -> dict[str, Any] | None:
         self._invalidate_runs_cache()
+        with self._drive_lock:
+            if run_id in self._drive_active:
+                return self.get_workflow(run_id)
         # A manual tick must not race the run's background drive: claim the
         # run atomically under _drive_condition before calling engine.tick.
         run_claimed_manual(self, run_id, lambda: self._engine.tick(run_id))
@@ -778,6 +782,7 @@ class CommandsMixin:
             else:
                 self._cancel_requested.discard(run_id)
         if driving:
+            set_cancel_signal(run_id)
             return self.get_workflow(run_id)
         self._engine.cancel(run_id)
         self._notify_run_terminal(run_id)
