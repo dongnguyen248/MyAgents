@@ -10,3 +10,4 @@
 12. Return ONLY the JSON envelope {"tasks": [...]} — no prose, no markdown, no code fences. The system will strip a single fence if present.
 13. Do not invent requirements beyond the provided SPEC and PLAN.
 14. Include test files in expectedFiles when code is touched.
+15. For each behavioral code change, list a test file in expectedFiles and add acceptance criteria for focused automated tests, including relevant failure and boundary cases.

@@ -27,6 +27,16 @@ def project_validator():
 
 
 class ConfigurationProjectsTests(unittest.TestCase):
+    def test_duplicate_configuration_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "sample.yaml"
+            path.write_text(
+                "configuration:\n  approval: {}\nconfiguration:\n  sandboxPython: backend\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "duplicate key 'configuration'.*line 3"):
+                load_project(path)
+
     def test_load_real_projects_and_validate_contracts(self):
         projects = load_projects(PROJECTS_DIR)
         # Only vhpc ships in the repo now: vnpc.yaml was removed and

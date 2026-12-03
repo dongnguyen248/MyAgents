@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from asf.common.constants.testing import PYTEST_NO_TESTS_EXIT_CODE
 from asf.tools.changeset import ChangeSet, FileChange
 from asf.tools.ports import (
     AppliedRelabel,
@@ -74,6 +75,8 @@ class InMemoryRepository:
 class ScriptedSandbox:
     """Sandbox that returns pre-recorded results for specific command signatures."""
 
+    supports_pytest_fallback = True
+
     def __init__(
         self,
         results: Mapping[tuple[str, ...], CommandResult] | None = None,
@@ -114,14 +117,24 @@ class ScriptedSandbox:
                     )
                 )
                 continue
-            argv_key = tuple(cmd.argv)
-            if argv_key in self._timeout_commands:
-                raise CommandTimeoutError(cmd)
-            result = self._results.get(argv_key, self._default_result)
+            result = self._run_one(cmd)
             outcomes.append(result)
             if result.exit_code != 0:
                 failed = True
         return SandboxResult(commands=tuple(outcomes))
+
+    def _run_one(self, command: CommandSpec) -> CommandResult:
+        if command.argv in self._timeout_commands:
+            raise CommandTimeoutError(command)
+        result = self._results.get(command.argv, self._default_result)
+        if result.timed_out or result.exit_code != PYTEST_NO_TESTS_EXIT_CODE:
+            return result
+        if command.pytest_no_tests_fallback is None:
+            return result
+        fallback = replace(
+            command, argv=command.pytest_no_tests_fallback, pytest_no_tests_fallback=None
+        )
+        return replace(self._run_one(fallback), pytest_fallback_used=True)
 
 
 def _apply_modify(

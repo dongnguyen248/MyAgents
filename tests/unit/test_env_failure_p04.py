@@ -40,6 +40,7 @@ def test_env_failure_message_surfaces_missing_modules_and_strips_warnings() -> N
     assert "fastapi" in msg
     assert "httpx" in msg
     assert "init constructor" not in msg
+    assert "ERROR tests/" not in msg
 
 
 def test_summarize_env_failure_extracts_missing_modules_and_kind() -> None:
@@ -61,3 +62,18 @@ def test_classify_detects_import_error_version_mismatch_and_missing_pytest() -> 
         is_env, msg = classify_test_env_failure(_report_with_output(err, exit_code=1), None)
         assert is_env is True
         assert msg
+
+
+def test_classification_uses_captured_interpreter_and_modules() -> None:
+    report = _report_with_output("ERROR tests/example.py")
+    command = report.content["report"]["commands"][0]
+    command.update(
+        interpreter="C:\\venv\\python.exe",
+        interpreterSource="sandboxPython",
+        missingModules=["fastapi", "httpx"],
+    )
+    is_env, message = classify_test_env_failure(report, None)
+    assert is_env
+    assert "fastapi, httpx" in message
+    assert "C:\\venv\\python.exe (sandboxPython)" in message
+    assert "ERROR tests/" not in message
