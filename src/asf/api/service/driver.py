@@ -362,7 +362,9 @@ class DriverMixin(QueueMixin):
         # A drive that never got to tick because the run was already
         # parked/terminal adds no information to the run's history;
         # error, lost-race and cancel stops are always recorded.
-        if stop_reason is not None and stop_reason != "test_offloaded":
+        if stop_reason == "test_offloaded":
+            return
+        if stop_reason is not None:
             record = ticks > 0 or stop_reason in ("error", "lost_race", "cancelled")
             self._note_drive_stop(run_id, stop_reason, error_type=stop_error, record=record)
         # ValueError: another thread is dispatching this run right
