@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from asf.agents._shared.security import redact_text
+from asf.common.constants.errors import ERR_CI_FAILED
 from asf.integrations.hosting.ci_logs import (
     collect_failed_job_evidence,
     retrigger_provider_pipeline,
@@ -21,7 +22,7 @@ from asf.orchestrator.ci_failure import (
 )
 from asf.orchestrator.code_loop import FIX_STAGE
 from asf.orchestrator.execution import WorkflowExecution
-from asf.state_machine import RunState, Trigger, apply
+from asf.state_machine import RunState, Trigger, allowed_triggers, apply
 
 if TYPE_CHECKING:
     from asf.orchestrator.ci_push_state import IntegrationContext
@@ -130,8 +131,12 @@ def _escalate_ci_failure(
     analysis = ci_ctx.analysis
     if any(s.name == CI_ESCALATED_STAGE for s in engine._graph.stages):
         run.state = RunState(stage=CI_ESCALATED_STAGE, revisions=run.state.revisions)
-    else:
+    elif Trigger.ESCALATE.value in allowed_triggers(engine._graph, run.state.stage):
         run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    else:
+        msg = f"CI failed ({analysis.classification}): {reason}"
+        engine._fail(run, ERR_CI_FAILED, msg, "INTEGRATION")
+        return
     engine._event(
         run,
         "WORKFLOW_ESCALATED",
