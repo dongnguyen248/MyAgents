@@ -84,9 +84,30 @@ def _route_verdict(
         else:
             engine._request_fix(run)
         return
-    if step.agent_type == "test" and engine._next_item(run):
+    if step.agent_type == "test":
+        _complete_test_pass(engine, run)
         return
     run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+
+
+def _complete_test_pass(engine: Orchestrator, run: WorkflowExecution) -> None:
+    if run.context.pop("_pendingFullTests", None):
+        run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+        return
+    if engine._next_item(run):
+        return
+    if _has_full_stage_commands(run):
+        run.context["_pendingFullTests"] = True
+        return
+    run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+
+
+def _has_full_stage_commands(run: WorkflowExecution) -> bool:
+    project = run.context.get("project")
+    commands = project.get("testCommands") if isinstance(project, dict) else None
+    if not isinstance(commands, list):
+        return False
+    return any(isinstance(entry, dict) and entry.get("stage") == "full" for entry in commands)
 
 
 def _env_escalation_metadata(summary: Any) -> dict[str, Any]:
@@ -99,6 +120,7 @@ def _env_escalation_metadata(summary: Any) -> dict[str, Any]:
 
 
 def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
+    run.context.pop("_pendingFullTests", None)
     report = run.artifacts.get("TEST_REPORT")
     is_env, env_msg, summary = classify_test_env_failure_details(
         report,

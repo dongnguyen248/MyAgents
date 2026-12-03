@@ -20,6 +20,12 @@ from asf.agents.base import (
     BaseAgent,
     Issue,
 )
+from asf.agents.test.stages import (
+    extract_failed_nodes,
+    is_pytest_argv,
+    prepend_failed_nodes,
+    select_stage_commands,
+)
 from asf.common.constants.limits import (
     DEFAULT_COMMAND_TIMEOUT_SECONDS,
     MAX_COMMAND_TIMEOUT_SECONDS,
@@ -273,7 +279,11 @@ class TestAgent(BaseAgent):
         return self._metadata
 
     def _check(self, request: AgentRequest) -> list[Issue]:
-        rules = CodeRequestRules(agent_id=self.metadata.id, required={"TASK", "CODE"})
+        rules = CodeRequestRules(
+            agent_id=self.metadata.id,
+            required={"TASK", "CODE"},
+            extra_input={"testStage", "previousFailedNodes"},
+        )
         issues = check_code_request(request, rules)
         if not issues:
             metadata = linked_metadata(request, artifact_of(request, "CODE"))
@@ -292,13 +302,18 @@ class TestAgent(BaseAgent):
         return issues
 
     def _run(self, request: AgentRequest) -> tuple[Any, list[Artifact]]:
-        commands = _commands(request)
+        all_commands = _commands(request)
+        test_stage = str(request.input.get("testStage") or "gate")
+        commands = select_stage_commands(all_commands, test_stage)
+        commands = prepend_failed_nodes(
+            commands, request.input.get("previousFailedNodes"), test_stage, MAX_COMMANDS
+        )
         step_timeout = _step_timeout_seconds(request)
         code = artifact_of(request, "CODE")
         changes = code_changeset(code)
         result = self._execute(commands, changes, code, step_timeout_seconds=step_timeout)
         _validate_results(commands, result)
-        report = _build_report(commands, result)
+        report = _build_report(commands, result, stage=test_stage)
         artifact = self._report_artifact(request, code, report)
         return report, [artifact]
 
@@ -389,7 +404,12 @@ def _last_running_test(stdout: str, stderr: str) -> str | None:
     return _redact(matches[-1]) if matches else None
 
 
-def _build_report(commands: tuple[CommandSpec, ...], result: SandboxResult) -> dict[str, Any]:
+def _build_report(
+    commands: tuple[CommandSpec, ...],
+    result: SandboxResult,
+    *,
+    stage: str = "gate",
+) -> dict[str, Any]:
     outcomes = [
         _command_outcome(spec, item) for spec, item in zip(commands, result.commands, strict=True)
     ]
@@ -410,9 +430,24 @@ def _build_report(commands: tuple[CommandSpec, ...], result: SandboxResult) -> d
         "verdict": verdict,
         "summary": summary,
     }
-    if verdict == "TIMEOUT":
-        _attach_timeout_details(report, commands, result, outcomes)
+    if stage != "gate":
+        report["stage"] = stage
+    _attach_report_extras(report, commands, result, outcomes)
     return report
+
+
+def _attach_report_extras(
+    report: dict[str, Any],
+    commands: tuple[CommandSpec, ...],
+    result: SandboxResult,
+    outcomes: list[str],
+) -> None:
+    if report["verdict"] == "FAIL":
+        failed_nodes = extract_failed_nodes(result)
+        if failed_nodes:
+            report["failedNodes"] = failed_nodes
+    if report["verdict"] == "TIMEOUT":
+        _attach_timeout_details(report, commands, result, outcomes)
 
 
 def _attach_timeout_details(
@@ -438,22 +473,7 @@ def _attach_timeout_details(
 
 
 def _is_pytest_command(argv: tuple[str, ...]) -> bool:
-    """True for the argv shapes that run pytest itself.
-
-    Only pytest has a dedicated "nothing was collected" exit code
-    (5); recognising its invocations — the bare ``pytest`` entry
-    point or ``python -m pytest`` under python/python3/py, with
-    either path separator and an optional ``.exe`` suffix — is what
-    keeps every other tool's exit 5 an ordinary failure.
-    """
-    if not argv:
-        return False
-    exe = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if exe.endswith(".exe"):
-        exe = exe[: -len(".exe")]
-    if exe == "pytest":
-        return True
-    return exe in ("python", "python3", "py") and list(argv[1:3]) == ["-m", "pytest"]
+    return is_pytest_argv(argv)
 
 
 def _command_outcome(spec: CommandSpec, item: CommandResult) -> str:

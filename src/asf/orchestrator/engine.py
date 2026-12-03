@@ -581,6 +581,7 @@ class Orchestrator:
             inputs["taskItemId"] = run.task_order[run.item_index]
             if "language" in base_inputs:
                 inputs.setdefault("language", base_inputs["language"])
+        _attach_test_step_inputs(step, run, inputs)
         if step.id == FIX_STEP:
             # A re-dispatched fix (a step retry, or a run resumed after
             # its fix attempt failed) must know WHY the last attempt was
@@ -1212,6 +1213,23 @@ class Orchestrator:
                 "Observation delivery failed; record remains pending",
             )
         return self.get(run_id)
+
+
+def _attach_test_step_inputs(
+    step: WorkflowStepDef, run: WorkflowExecution, inputs: dict[str, Any]
+) -> None:
+    if step.agent_type != "test":
+        return
+    if run.context.get("_pendingFullTests"):
+        inputs.setdefault("testStage", "full")
+        return
+    report_art = run.artifacts.get("TEST_REPORT")
+    content = report_art.content if report_art is not None else None
+    report = content.get("report") if isinstance(content, dict) else None
+    if isinstance(report, dict) and report.get("verdict") == "FAIL":
+        failed_nodes = report.get("failedNodes")
+        if isinstance(failed_nodes, list) and failed_nodes:
+            inputs.setdefault("previousFailedNodes", list(failed_nodes))
 
 
 def _retry_disallowed(policy: Any, run: WorkflowExecution, result: AgentResult) -> bool:
