@@ -6,7 +6,7 @@ import secrets
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from asf.agents._shared.security import redact_text
+from asf.agents._shared.security import redact_text, sanitize_url
 from asf.common.constants.errors import ERR_LLM_INVALID_RESPONSE, BlockedReason
 from asf.configuration.platform import RetryPolicySettings
 from asf.contracts.models import AgentResult
@@ -101,7 +101,7 @@ def _pipeline_meta(result: AgentResult | None) -> dict[str, str]:
     for key in ("pipelineId", "pipelineUrl"):
         val = err.details.get(key)
         if isinstance(val, str) and val:
-            meta[key] = redact_text(val)
+            meta[key] = sanitize_url(val) if key == "pipelineUrl" else redact_text(val)
     return meta
 
 

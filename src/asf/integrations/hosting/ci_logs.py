@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Final
 
-from asf.agents._shared.security import redact_text, scan_secrets
+from asf.agents._shared.security import redact_text, sanitize_url, scan_secrets
 from asf.integrations.hosting.ports import FailedJob, HostingError
 
 MAX_CI_FAILED_JOBS: Final[int] = 5
@@ -93,7 +93,7 @@ def _job_dict(job: FailedJob, log_tail: str) -> dict[str, Any]:
         "name": sanitize_ci_log(job.name),
         "stage": sanitize_ci_log(job.stage),
         "status": job.status,
-        "url": sanitize_ci_log(job.url),
+        "url": sanitize_url(job.url),
         "failureReason": sanitize_ci_log(job.failure_reason),
         "logTail": log_tail,
     }

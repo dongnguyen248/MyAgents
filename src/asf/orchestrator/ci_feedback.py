@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from asf.agents._shared.security import redact_text
+from asf.agents._shared.security import sanitize_url
 from asf.common.constants.errors import ERR_CI_FAILED
 from asf.integrations.hosting.ci_logs import (
     collect_failed_job_evidence,
@@ -144,7 +144,7 @@ def _escalate_ci_failure(
         metadata={
             "reason": reason,
             "classification": analysis.classification,
-            "pipelineUrl": redact_text(ci_ctx.pipeline_url),
+            "pipelineUrl": sanitize_url(ci_ctx.pipeline_url),
             "evidence": list(analysis.evidence[:5]),
             "logsUnavailable": ci_ctx.logs_unavailable,
             "suggestedActions": list(_SUGGESTED_ACTIONS.get(analysis.classification, ())),
@@ -204,7 +204,7 @@ def _route_transient_failure(
             metadata={
                 "classification": analysis.classification,
                 "retryAt": run.retry_at.isoformat(),
-                "pipelineUrl": redact_text(ci_ctx.pipeline_url),
+                "pipelineUrl": sanitize_url(ci_ctx.pipeline_url),
             },
         )
         return

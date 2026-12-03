@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from asf.agents._shared.security import redact_text
+from asf.agents._shared.security import redact_text, sanitize_url
 from asf.contracts.models import Artifact
 from asf.integrations.hosting.ci_logs import sanitize_ci_log
 
@@ -146,10 +146,10 @@ def _signature(classification: str, evidence: Sequence[str]) -> str:
 
 
 def _ci_report_dict(payload: Mapping[str, Any]) -> dict[str, Any]:
-    raw_url = str(payload.get("pipelineUrl") or "").split("?", 1)[0]
+    raw_url = str(payload.get("pipelineUrl") or "")
     return {
         "commitSha": str(payload.get("commitSha") or ""),
-        "pipelineUrl": sanitize_ci_log(raw_url),
+        "pipelineUrl": sanitize_url(raw_url),
         "checks": list(payload.get("checks") or []),
         "failedJobs": list(payload.get("failedJobs") or []),
         "classification": str(payload.get("classification") or "UNKNOWN"),
