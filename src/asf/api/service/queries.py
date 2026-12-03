@@ -42,6 +42,7 @@ from asf.api.service.queue import QueueMixin
 from asf.api.service.review_state import (
     ai_review_waiting,
     approval_view_fields,
+    ci_history_field,
     escalation_waiting,
     project_approval_fields,
     review_status,
@@ -943,6 +944,7 @@ class QueriesMixin(QueueMixin):
             **self._admission_fields(run, status),
             **test_progress_field(run, status),
             **test_selection_field(run),
+            **ci_history_field(run),
             "driver": self._driver_view(run.id),
             "workspace": self._workspace_info(run),
             **run_traceability_fields(run),

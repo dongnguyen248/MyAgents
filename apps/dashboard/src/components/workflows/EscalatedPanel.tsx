@@ -13,6 +13,7 @@ import {
 } from '../../lib/escalationActions';
 import type { Workflow } from '../../types/workflow';
 import { Card } from '../common/Layout';
+import { CiFailureCard } from './CiFailureCard';
 import { TestStopPanel } from './TestStopPanel';
 
 interface Props {
@@ -195,6 +196,8 @@ const BUTTON_META: Record<
   resume: { primary: true, label: 'Resume with a fresh budget', busyLabel: 'Resuming…' },
   approve: { label: 'Approve anyway', busyLabel: 'Approving…' },
   recheck_ci: { primary: true, label: 'Re-check CI', busyLabel: 'Re-checking CI…' },
+  retrigger_ci: { primary: true, label: 'Retrigger CI', busyLabel: 'Retriggering…' },
+  send_to_fix: { label: 'Send to Fix', busyLabel: 'Sending…' },
   cancel: { label: 'Cancel run', busyLabel: 'Cancelling…' },
   skip_tests: { label: 'Skip tests', busyLabel: 'Skipping…' },
   replace_test_commands: { label: 'Replace test commands', busyLabel: 'Replacing…' },
@@ -365,24 +368,14 @@ export function EscalatedPanel({ workflow, onChanged, onCancel, cancelBusy }: Pr
   if (workflow.status !== 'ESCALATED') {
     return null;
   }
-  if (isTestStop(workflow) || isEnvFailureStop(workflow)) {
-    return (
-      <TestStopPanel
-        workflow={workflow}
-        onChanged={onChanged}
-        onCancel={onCancel}
-        cancelBusy={cancelBusy}
-      />
-    );
+  const panelProps = { workflow, onChanged, onCancel, cancelBusy };
+  if (isCiEscalation(workflow)) {
+    return <CiFailureCard {...panelProps} />;
   }
-  return (
-    <GenericEscalationPanel
-      workflow={workflow}
-      onChanged={onChanged}
-      onCancel={onCancel}
-      cancelBusy={cancelBusy}
-    />
-  );
+  if (isTestStop(workflow) || isEnvFailureStop(workflow)) {
+    return <TestStopPanel {...panelProps} />;
+  }
+  return <GenericEscalationPanel {...panelProps} />;
 }
 
 function GenericEscalationPanel({ workflow, onChanged, onCancel, cancelBusy }: Props) {

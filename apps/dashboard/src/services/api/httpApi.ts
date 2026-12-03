@@ -129,6 +129,10 @@ export function createHttpApi(baseUrl: string): FactoryApi {
       send<Workflow>(`/runs/${runId}/escalation/retest`, 'POST', {
         ...(reason ? { reason } : {}),
       }),
+    retriggerCiEscalation: (runId, reason) =>
+      send<Workflow>(`/runs/${runId}/escalation/retrigger-ci`, 'POST', { reason }),
+    sendCiToFix: (runId, reason) =>
+      send<Workflow>(`/runs/${runId}/escalation/send-ci-fix`, 'POST', { reason }),
     fetchSandboxDiagnostics: (projectId) =>
       get<SandboxDiagnostics>(`/projects/${encodeURIComponent(projectId)}/sandbox/diagnostics`),
     approveEscalation: (runId, reason) =>

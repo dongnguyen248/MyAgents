@@ -6,6 +6,7 @@ import { Card, PageHeader } from '../../components/common/Layout';
 import { WorkflowArtifacts } from '../../components/workflows/WorkflowArtifacts';
 import { WorkflowReportPanel } from '../../components/workflows/WorkflowReportPanel';
 import { EscalatedPanel } from '../../components/workflows/EscalatedPanel';
+import { CiHistoryPanel } from '../../components/workflows/CiFailureCard';
 import { TestProgressBanner } from '../../components/workflows/TestProgressBanner';
 import { ReviewTimeline } from '../../components/workflows/ReviewTimeline';
 import { RunLabel } from '../../components/workflows/RunLabel';
@@ -117,6 +118,7 @@ export function WorkflowDetailPage() {
               onCancel={cancel}
               cancelBusy={cancelling}
             />
+            <CiHistoryPanel entries={workflow.ciHistory} />
             {['CANCELLED', 'COMPLETED', 'BLOCKED'].includes(workflow.status) && (
               <Card>
                 <div className="filters">

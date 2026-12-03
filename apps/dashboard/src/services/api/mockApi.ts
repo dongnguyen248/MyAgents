@@ -664,6 +664,24 @@ export const mockApi: FactoryApi = {
     return delay(workflow);
   },
 
+  retriggerCiEscalation: (runId) => {
+    const workflow = workflowStore.find((w) => w.id === runId);
+    if (!workflow) {
+      return Promise.reject(new Error(`Run '${runId}' not found`));
+    }
+    workflow.status = 'RUNNING';
+    return delay(workflow);
+  },
+
+  sendCiToFix: (runId) => {
+    const workflow = workflowStore.find((w) => w.id === runId);
+    if (!workflow) {
+      return Promise.reject(new Error(`Run '${runId}' not found`));
+    }
+    workflow.status = 'RUNNING';
+    return delay(workflow);
+  },
+
   fetchSandboxDiagnostics: (projectId) =>
     delay({
       projectId,

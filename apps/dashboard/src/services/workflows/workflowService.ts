@@ -19,6 +19,10 @@ export const resumeEscalation = (id: string, reason: string, guidance?: string) 
   api.resumeEscalation(id, reason, guidance);
 export const retestEscalation = (id: string, reason?: string) =>
   api.retestEscalation(id, reason);
+export const retriggerCiEscalation = (id: string, reason: string) =>
+  api.retriggerCiEscalation(id, reason);
+export const sendCiToFix = (id: string, reason: string) =>
+  api.sendCiToFix(id, reason);
 export const fetchSandboxDiagnostics = (projectId: string) =>
   api.fetchSandboxDiagnostics(projectId);
 

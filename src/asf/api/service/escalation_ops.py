@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from asf.agents._shared.security import redact_text
+from asf.orchestrator.ci_escalation import CI_ESCALATED_STAGE
 from asf.orchestrator.code_loop import ESCALATED_STAGE, TEST_ESCALATED_STAGE
 from asf.orchestrator.env_failure import classify_test_env_failure_details
 from asf.orchestrator.execution import WorkflowExecution
@@ -304,4 +305,83 @@ def approve_escalated_run(
     )
     service._record_approval_decision(run, agent_id, "APPROVED")
     service._drive_in_background(run_id)
+    return view
+
+
+def _try_retrigger_provider(service: Any, run: WorkflowExecution) -> None:
+    from asf.integrations.hosting.ci_logs import retrigger_provider_pipeline
+
+    resolver = getattr(service._engine, "_integration_resolver", None)
+    if not callable(resolver):
+        return
+    ctx = resolver(run)
+    if ctx is not None and getattr(ctx, "provider", None) is not None:
+        retrigger_provider_pipeline(
+            ctx.provider,
+            branch=run.branch_name or "",
+            commit_sha=run.last_pushed_commit_sha or "",
+        )
+
+
+def retrigger_ci_escalation(
+    service: Any,
+    run_id: str,
+    *,
+    reason: str = "Retrigger CI pipeline",
+    operator: str = "operator",
+) -> dict[str, Any] | None:
+    """Retrigger CI pipeline for a CI_ESCALATED run and resume waiting."""
+    run = service._operator_target(run_id)
+    if run.state.stage != CI_ESCALATED_STAGE:
+        raise ValueError(f"Run '{run_id}' is at {run.state.stage}; only CI_ESCALATED can retrigger")
+    _try_retrigger_provider(service, run)
+
+    def _retrigger() -> WorkflowExecution:
+        with service._engine._edit(run.id) as edited:
+            edited.state = apply(service._engine._graph, edited.state, Trigger.RETRIGGER)
+            service._engine._event(
+                edited,
+                "CI_RETRIGGERED",
+                f"Operator '{operator}' retriggered CI: {redact_text(reason)}",
+                metadata={"operator": operator, "reason": redact_text(reason)},
+            )
+            return edited
+
+    view: dict[str, Any] | None = service._operator_call("ci retrigger", _retrigger)
+    service._drive_in_background(run.id)
+    return view
+
+
+def send_ci_to_fix(
+    service: Any,
+    run_id: str,
+    *,
+    reason: str = "Send CI failure to Fix agent",
+    operator: str = "operator",
+) -> dict[str, Any] | None:
+    """Route a CI_ESCALATED run into CODE_FIX with its CI_REPORT."""
+    from asf.state_machine.machine import InvalidTransition
+
+    run = service._operator_target(run_id)
+    if run.state.stage != CI_ESCALATED_STAGE:
+        raise ValueError(
+            f"Run '{run_id}' is at {run.state.stage}; only CI_ESCALATED can send to fix"
+        )
+
+    def _send_to_fix() -> WorkflowExecution:
+        with service._engine._edit(run.id) as edited:
+            try:
+                edited.state = apply(service._engine._graph, edited.state, Trigger.CI_FIX)
+            except InvalidTransition as exc:
+                raise ValueError(str(exc)) from None
+            service._engine._event(
+                edited,
+                "CI_FIX_REQUESTED",
+                f"Operator '{operator}' sent CI failure to Fix: {redact_text(reason)}",
+                metadata={"operator": operator, "reason": redact_text(reason)},
+            )
+            return edited
+
+    view: dict[str, Any] | None = service._operator_call("ci send to fix", _send_to_fix)
+    service._drive_in_background(run.id)
     return view
