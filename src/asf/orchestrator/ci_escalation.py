@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from asf.agents._shared.security import redact_text
@@ -125,11 +126,13 @@ def compute_retry_delay_seconds(
     policy: RetryPolicySettings,
     retry_attempts: int,
     errors: list[Any],
+    *,
+    rand_fn: Callable[[int], int] = secrets.randbelow,
 ) -> float:
     """Exponential backoff with bounded jitter for transport failures."""
     base = min((policy.backoff_seconds or 0) * (2 ** min(retry_attempts - 1, 16)), 3600)
     is_transport = any(getattr(e, "code", None) == "INTEGRATION_UNAVAILABLE" for e in errors)
-    jitter = base * (secrets.randbelow(250) / 1000.0) if is_transport else 0.0
+    jitter = base * (rand_fn(250) / 1000.0) if is_transport else 0.0
     return float(min(base + jitter, 3600.0))
 
 

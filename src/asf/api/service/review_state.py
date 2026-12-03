@@ -209,9 +209,11 @@ def escalation_waiting(
         waiting["since"] = escalated.timestamp.isoformat()
         waiting["reason"] = escalated.message
         _escalation_cause(escalated, waiting)
-        for src_key in ("missingModules", "interpreter", "hostPort"):
+        for src_key in ("missingModules", "interpreter", "interpreterSource"):
             if escalated.metadata.get(src_key):
                 waiting[src_key] = escalated.metadata[src_key]
+        if escalated.metadata.get("hostPort"):
+            waiting["hostPort"] = _sanitize_host_port(escalated.metadata["hostPort"])
     reason, open_blockers = escalation_detail(run, step)
     waiting["escalationReason"] = reason
     waiting["openBlockers"] = open_blockers
@@ -219,6 +221,18 @@ def escalation_waiting(
         waiting["fixDiagnostics"] = fix_diag
     _finalise_actions(run, step, waiting)
     return waiting
+
+
+def _sanitize_host_port(raw: Any) -> str:
+    from urllib.parse import urlparse
+
+    text = str(raw).strip()
+    if "://" in text:
+        parsed = urlparse(text)
+        if parsed.hostname:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            return f"{parsed.hostname}:{port}"
+    return text.split("?", 1)[0].split("@")[-1]
 
 
 def _finalise_actions(
