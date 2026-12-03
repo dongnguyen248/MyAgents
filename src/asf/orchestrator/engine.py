@@ -181,12 +181,15 @@ class Orchestrator:
             "codeLoop": self._code_loop.model_dump() if self._code_loop else None,
         }
 
-    def _load(self, run_id: str, *, for_update: bool = False) -> WorkflowExecution:
-        run = (
+    def _load_raw(self, run_id: str, *, for_update: bool = False) -> WorkflowExecution:
+        return (
             self._store.get_execution(run_id, for_update=for_update)
             if self._store
             else self._runs[run_id]
         )
+
+    def _load(self, run_id: str, *, for_update: bool = False) -> WorkflowExecution:
+        run = self._load_raw(run_id, for_update=for_update)
         if run.definition != self._definition.to_contract() or (
             _comparable_settings(run.settings) != _comparable_settings(self._settings())
         ):
@@ -1056,39 +1059,9 @@ class Orchestrator:
         return resume_failed_execution(self, run_id)
 
     def _failed_stage(self, run: WorkflowExecution) -> str:
-        """The stage a FAILED run was in when it failed.
+        from asf.orchestrator.resume_compat import failed_stage_of
 
-        Read back from the run's own stage-change trail; the fallback is
-        the first step whose outputs were never published (the same rule
-        the dashboard uses to mark the failed step).
-        """
-        terminal = (
-            StageKind.FAILED,
-            StageKind.COMPLETED,
-            StageKind.COMPLETED_WITH_WARNINGS,
-            StageKind.CANCELLED,
-            StageKind.BLOCKED,
-            StageKind.ESCALATED,
-        )
-        for observation in reversed(run.observations):
-            event = observation.event
-            if event is None or event.event_type not in (
-                "WORKFLOW_STARTED",
-                "WORKFLOW_STAGE_CHANGED",
-            ):
-                continue
-            stage = event.metadata.get("stage")
-            if (
-                isinstance(stage, str)
-                and stage != run.state.stage
-                and kind_of(self._graph, stage) not in terminal
-            ):
-                return stage
-        produced = {artifact.type for artifact in run.artifact_history.values()}
-        for step in self._definition.steps:
-            if step.produces and not set(step.produces) <= produced:
-                return step.generated_stages()[0]
-        return self._definition.steps[-1].generated_stages()[0]
+        return failed_stage_of(self._definition, self._graph, run)
 
     def recover(
         self,
