@@ -76,7 +76,7 @@ def is_git_repository(path: Path | None) -> bool:
 def _validate_remote_url(remote_url: str) -> str:
     parsed = urlsplit(remote_url)
     if parsed.scheme not in {"https", "http"} or not parsed.hostname:
-        raise HostingError(f"Unsupported remote URL for git push: {remote_url!r}")
+        raise HostingError("Unsupported remote URL for git push")
     if parsed.username or parsed.password:
         raise HostingError("Remote URL must not embed credentials")
     return remote_url

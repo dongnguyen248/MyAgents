@@ -9,12 +9,20 @@ from pathlib import Path
 import pytest
 
 from asf.integrations.hosting.git_push import (
+    _validate_remote_url,
     create_askpass_script,
     dry_run_push,
     is_git_repository,
     push_branch,
 )
 from asf.integrations.hosting.ports import HostingError
+
+
+def test_invalid_remote_url_is_not_in_error() -> None:
+    private = "private-remote-marker"
+    with pytest.raises(HostingError) as caught:
+        _validate_remote_url(private)
+    assert private not in str(caught.value)
 
 
 def test_askpass_script_reads_env_only_and_never_embeds_token(tmp_path: Path) -> None:

@@ -28,6 +28,24 @@ def test_missing_token_is_a_loud_error():
     assert "ASF_GITLAB_TOKEN" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["private-url-marker", "https://private-url-marker.invalid/", "https://example.invalid/owner"],
+)
+def test_invalid_repository_url_is_not_in_error(url: str) -> None:
+    with pytest.raises(HostingError) as caught:
+        build_provider({"provider": "github", "url": url}, environ={"ASF_GITHUB_TOKEN": "example"})
+    assert url not in str(caught.value)
+    assert "private-url-marker" not in str(caught.value)
+
+
+def test_repository_url_rejects_embedded_credentials() -> None:
+    url = "https://user:example@example.invalid/owner/repo"
+    with pytest.raises(HostingError, match="must not embed credentials") as caught:
+        build_provider({"provider": "github", "url": url}, environ={"ASF_GITHUB_TOKEN": "example"})
+    assert url not in str(caught.value)
+
+
 def test_gitlab_nested_groups_and_dot_git_suffix():
     transport = FakeTransport()
     transport.add("GET", "/pipelines", [])

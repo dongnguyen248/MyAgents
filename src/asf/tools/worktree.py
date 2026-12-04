@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from asf.agents._shared.security import redact_text
-from asf.tools.ports import SandboxError
+from asf.tools.ports import SandboxError, safe_path_label
 from asf.tools.worktree_retention import worktree_branch_name
 
 __all__ = ["GitWorktreeWorkspace", "WorktreeError", "validate_run_id"]
@@ -75,6 +75,14 @@ _PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 _GIT_TIMEOUT_SECONDS = 180
 _COMMITTER = ("-c", "user.name=AI Software Agents", "-c", "user.email=asf@localhost")
+
+
+def start_committed_tree_read(root: Path) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        ["git", "-C", str(root), "ls-tree", "-r", "-z", "--name-only", "HEAD"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 class WorktreeError(SandboxError):
@@ -160,14 +168,16 @@ def _run_git_proc(repo: Path, args: tuple[str, ...]) -> subprocess.CompletedProc
             check=False,
         )
     except OSError as error:
+        label = safe_path_label(str(repo))
         raise WorktreeError(
-            f"Could not run git in {repo}: {error}",
+            f"Could not run git in {label}: {type(error).__name__} (errno={error.errno})",
             operation=op,
             reason=_sanitize_git_detail(str(error), repo),
         ) from None
     except subprocess.TimeoutExpired:
+        label = safe_path_label(str(repo))
         raise WorktreeError(
-            f"git {' '.join(args[:2])} timed out in {repo}",
+            f"git {' '.join(args[:2])} timed out in {label}",
             operation=op,
             reason=f"Git {op} timed out",
         ) from None

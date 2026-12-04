@@ -83,6 +83,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from asf.tools.changeset import ChangeSet
@@ -102,6 +103,7 @@ from asf.tools.local_process import (
     _rlimit_preexec,
     build_command_progress,
     effective_step_timeout,
+    run_observed_command,
     skipped_command_result,
     wait_process_with_timeout,
 )
@@ -120,6 +122,7 @@ from asf.tools.ports import (
     SandboxRunOptions,
     capture_failure,
     missing_working_directory,
+    safe_path_label,
     spawn_failure,
 )
 from asf.tools.sandbox_python import (  # noqa: F401
@@ -193,9 +196,7 @@ class LocalRepository:
             return target.read_bytes().decode("utf-8")
         except UnicodeDecodeError:
             raise RepositoryError(
-                f"File '{path}' is not valid UTF-8 text",
-                path=path,
-                ref=ref,
+                f"Invalid UTF-8: {safe_path_label(path)}", path=path, ref=ref
             ) from None
 
     def _is_git_repo(self) -> bool:
@@ -398,7 +399,7 @@ class LocalSandbox:
         ref: str,
         options: SandboxRunOptions,
     ) -> SandboxResult:
-        relabels = apply_changeset(self._root, changes, allow_relabel=self._allow_relabel)
+        relabels = apply_changeset(self._root, changes, self._allow_relabel, options.on_file)
         return self._run_commands(commands, options, relabels)
 
     def _run_commands(
@@ -455,7 +456,9 @@ class LocalSandbox:
                 outcomes.append(skipped_command_result())
                 continue
             progress = build_command_progress(options, hooks, (idx + 1, len(commands), timeout_sec))
-            outcome = self._run_one(spec, env, timeout_sec, progress=progress)
+            outcome = run_observed_command(
+                partial(self._run_one, spec, env, timeout_sec, progress=progress), options, idx + 1
+            )
             outcomes.append(outcome)
             if outcome.exit_code != 0 or outcome.timed_out:
                 failed = True
@@ -822,7 +825,8 @@ class LocalWorkspace:
         if dirty:
             raise SandboxError(
                 "Direct workspace mode refuses to overwrite uncommitted "
-                f"changes in the project folder {root}: {', '.join(dirty)}. "
+                f"changes in the project folder {safe_path_label(str(root))}: "
+                f"{', '.join(safe_path_label(path) for path in dirty)}. "
                 "Commit or stash those changes, or switch the project to "
                 "worktree mode.",
                 command=None,
@@ -1077,6 +1081,6 @@ class WorkspaceSandbox:
         self._workspace.refuse_dirty_direct_targets(root, new_paths)
         journal.record_originals(root, [change.path for change in changes.changes])
         sandbox = LocalSandbox(root, settings=self._workspace.current_sandbox_settings())
-        relabels = apply_changeset(root, changes, allow_relabel=False)
+        relabels = apply_changeset(root, changes, False, options.on_file)
         journal.note_written(changes)
         return sandbox._run_commands(commands, options, relabels)

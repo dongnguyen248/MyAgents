@@ -490,6 +490,10 @@ class SettingsRoutingGateway:
         key = agent_key(agent_id)
         return _endpoint_label_of(self._settings.effective_settings(key))
 
+    def map_model_label(self, agent_id: str | None) -> str | None:
+        model = self._settings.effective_settings(agent_key(agent_id)).get("model")
+        return model if isinstance(model, str) and model else None
+
     def complete(self, request: ModelRequest) -> ModelResponse:
         key = agent_key(request.metadata.get("agentId"))
         effective = self._settings.effective_settings(key)

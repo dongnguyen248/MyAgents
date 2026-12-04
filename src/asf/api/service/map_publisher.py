@@ -11,6 +11,7 @@ streams merge in the hub.
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -18,13 +19,29 @@ from datetime import UTC, datetime
 from typing import Any
 
 from asf.api.service.map_hub import MapHub, active_map_hub, live_map_enabled, set_active_map_hub
-from asf.contracts.map_events import MapEvent, MapStatus, clean_label
+from asf.common.map_delivery import configure_map_delivery, submit_map_event
+from asf.contracts.map_events import MapEvent, MapStatus
 from asf.contracts.models import ActivityEvent, AgentRequest, AgentResult
 from asf.integrations.hosting.actions import ProfileSource, build_hosting_actions
 from asf.integrations.hosting.http import Transport, UrllibTransport
-from asf.models.map_tap import map_call_context, set_default_map_clock, set_default_map_tap
+from asf.models.map_tap import (
+    ModelMapLabels,
+    current_map_context,
+    emit_safely,
+    map_call_context,
+    set_default_map_clock,
+    set_default_map_tap,
+    set_map_event_delivery,
+)
 from asf.tools.fake import InMemoryRepository, ScriptedSandbox
 from asf.tools.local import WorkspaceRepository, WorkspaceSandbox
+from asf.tools.map_file_trust import MapFileLabels, RootProvider, RunFileTrust
+from asf.tools.map_label_policy import (
+    MapHostLabels,
+    configured_model_label,
+    load_label_policy,
+    normalize_host,
+)
 from asf.tools.map_wrap import MapRepository, MapSandbox, MapTransport
 from asf.tools.ports import RepositoryPort, SandboxPort
 
@@ -41,7 +58,19 @@ __all__ = [
 
 ActionHandler = Callable[[AgentRequest], AgentResult]
 
-_TERMINAL = {"WORKFLOW_COMPLETED", "WORKFLOW_FAILED", "WORKFLOW_CANCELLED"}
+_TERMINAL = {"WORKFLOW_COMPLETED", "WORKFLOW_FAILED", "WORKFLOW_CANCELLED", "WORKFLOW_BLOCKED"}
+_file_trust = RunFileTrust()
+_label_policy = load_label_policy({})
+_PULSE_LABELS = {
+    "STEP_STARTED": "Step started",
+    "AI_REVIEW_STARTED": "Review started",
+    "APPROVAL_DECIDED": "Approval decided",
+    "WORKFLOW_ESCALATED": "Workflow escalated",
+    "WORKFLOW_BLOCKED": "Workflow blocked",
+    "WORKFLOW_COMPLETED": "Workflow completed",
+    "WORKFLOW_FAILED": "Workflow failed",
+    "WORKFLOW_CANCELLED": "Workflow cancelled",
+}
 
 
 def _pulse(event: ActivityEvent, run_id: str, **fields: Any) -> MapEvent:
@@ -50,7 +79,7 @@ def _pulse(event: ActivityEvent, run_id: str, **fields: Any) -> MapEvent:
         ts=event.timestamp,
         run_id=run_id,
         span_id=event.id,
-        label=clean_label(event.message or event.event_type),
+        label=_PULSE_LABELS.get(event.event_type, "Workflow event"),
         task_id=event.task_id,
         project_id=event.project_id,
         **fields,
@@ -102,6 +131,7 @@ _BUILDERS: dict[str, Callable[[ActivityEvent, str], MapEvent]] = {
     "AI_REVIEW_STARTED": _review_pulse,
     "APPROVAL_DECIDED": _decision_pulse,
     "WORKFLOW_ESCALATED": _escalation_pulse,
+    "WORKFLOW_BLOCKED": _terminal_pulse,
     "WORKFLOW_COMPLETED": _terminal_pulse,
     "WORKFLOW_FAILED": _terminal_pulse,
     "WORKFLOW_CANCELLED": _terminal_pulse,
@@ -115,9 +145,11 @@ def _translate(event: ActivityEvent, hub: MapHub) -> None:
     builder = _BUILDERS.get(event.event_type)
     if builder is None:
         return
-    hub.emit(builder(event, run_id))
-    if event.event_type in _TERMINAL:
-        hub.mark_closed(run_id)
+    try:
+        emit_safely(hub, builder(event, run_id))
+    finally:
+        if event.event_type in _TERMINAL:
+            _file_trust.release(run_id)
 
 
 class MapPublisher:
@@ -146,11 +178,16 @@ def install_live_map(budget: Any) -> MapHub:
     agents pick the tap up when they wrap their model gateway, so the
     hub must already be the default by then.
     """
+    global _file_trust, _label_policy
+    _file_trust = RunFileTrust()
+    _label_policy = load_label_policy(os.environ)
     hub = MapHub()
+    configure_map_delivery(*hub.delivery_limits())
+    set_map_event_delivery(submit_map_event)
     limit_tokens = _sum_limits(budget.max_prompt_tokens, budget.max_completion_tokens)
     hub.set_budget_limits(limit_tokens, budget.max_model_calls)
     set_active_map_hub(hub)
-    set_default_map_tap(hub)
+    set_default_map_tap(hub, ModelMapLabels(configured_model_label, normalize_host))
     set_default_map_clock(lambda: datetime.now(UTC))
     return hub
 
@@ -198,15 +235,63 @@ def wrap_tool_ports(
     workspace: Any,
 ) -> tuple[RepositoryPort, SandboxPort]:
     """Wraps the workspace ports so file and shell calls pulse."""
+    labels = MapFileLabels(
+        _label_policy, _file_trust, workspace.bound_run, lambda: _root_for_run(workspace)
+    )
     return (
-        MapRepository(repository, workspace.bound_run, workspace.bound_project),
-        MapSandbox(sandbox, workspace.bound_run, workspace.bound_project),
+        MapRepository(repository, workspace.bound_run, workspace.bound_project, labels),
+        MapSandbox(sandbox, workspace.bound_run, workspace.bound_project, labels),
     )
 
 
-def map_transport(workspace: Any) -> Transport:
+def _root_for_run(workspace: Any) -> RootProvider | None:
+    project_id = workspace.bound_project()
+    run_id = workspace.bound_run()
+    if not project_id or not run_id:
+        return None
+
+    def resolve() -> Any:
+        worktrees = workspace.worktrees
+        if worktrees is not None and worktrees.has_worktree(project_id, run_id):
+            return worktrees.worktree_path(project_id, run_id)
+        if worktrees is None or workspace.workspace_settings_of(project_id).mode == "direct":
+            return workspace.plain_root(project_id)
+        return None
+
+    return resolve
+
+
+def map_transport(workspace: Any, profiles: ProfileSource | None = None) -> Transport:
     """The hosting transport wrapped so HTTP calls pulse by host."""
-    return MapTransport(UrllibTransport(), workspace.bound_run, workspace.bound_project)
+    labels = MapHostLabels(_label_policy, lambda: _hosting_hosts(workspace, profiles))
+    return MapTransport(UrllibTransport(), workspace.bound_run, workspace.bound_project, labels)
+
+
+def _hosting_hosts(workspace: Any, profiles: ProfileSource | None) -> frozenset[str] | None:
+    if profiles is None:
+        return None
+    context = current_map_context()
+    project_id = context.project_id if context is not None else workspace.bound_project()
+    if not project_id:
+        return None
+    profile = profiles(project_id)
+    repository = profile.get("repository") if profile is not None else None
+    if not isinstance(repository, Mapping):
+        return None
+    return _repository_hosts(repository)
+
+
+def _repository_hosts(repository: Mapping[str, Any]) -> frozenset[str] | None:
+    provider, url = repository.get("provider"), repository.get("url")
+    if provider not in ("github", "gitlab") or not isinstance(url, str):
+        return None
+    host = normalize_host(url)
+    if host is None:
+        return None
+    hosts = {host}
+    if provider == "github" and host == "github.com":
+        hosts.add("api.github.com")
+    return frozenset(hosts)
 
 
 def build_map_tool_ports(workspace: Any) -> tuple[RepositoryPort, SandboxPort]:
@@ -246,7 +331,7 @@ def build_map_hosting_actions(
     workspace: Any,
 ) -> dict[str, ActionHandler]:
     """The hosting actions with a pulsing transport and map context."""
-    transport = map_transport(workspace) if live_map_enabled() else None
+    transport = map_transport(workspace, profiles) if live_map_enabled() else None
     actions = build_hosting_actions(
         profiles=profiles, clock=clock, tokens=tokens, transport=transport
     )

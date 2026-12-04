@@ -391,7 +391,7 @@ def test_sandbox_error_cause_reaches_the_agent_error() -> None:
     assert error.message == "apply failed: cannot modify missing file docs/decisions.md"
     assert error.details["phase"] == "start"
     assert error.details["exceptionType"] == "SandboxError"
-    assert error.details["cwd"] == "/worktrees/run-1"
+    assert error.details["cwd"] == "file"
     assert error.details["cwdExists"] is True
 
 
@@ -425,7 +425,7 @@ def test_apply_failure_maps_to_the_non_retryable_apply_code(tmp_path) -> None:
     assert error.code == "SANDBOX_APPLY_FAILED"
     assert error.category == "INTEGRATION"
     assert error.retryable is False
-    assert error.message == "apply failed: cannot modify missing file ghost.py"
+    assert error.message == "apply failed: cannot modify missing file file (.py)"
     assert error.details["exceptionType"] == "SandboxApplyError"
 
 
@@ -436,7 +436,29 @@ def test_spawn_failure_stays_a_retryable_sandbox_error(tmp_path) -> None:
     error = result.errors[0]
     assert error.code == "SANDBOX_ERROR"
     assert error.retryable is True
-    assert error.details["commandName"] == "no-such-executable-asf"
+    assert error.details["commandName"] == "command"
+
+
+def test_unknown_command_name_is_not_in_agent_error_or_log(tmp_path: Path, caplog: Any) -> None:
+    private = "private-command-identifier"
+    req = request(commands=[[private]])
+    result = RunnerAgent(runtime(), LocalSandbox(tmp_path)).execute(req)
+    assert result.status == "FAILED"
+    assert result.errors[0].details["commandName"] == "command"
+    assert private not in result.model_dump_json()
+    assert private not in caplog.text
+    caplog.clear()
+    cause = SandboxError(
+        f"Could not run {private}",
+        command=CommandSpec((private,)),
+        details={"commandName": private},
+    )
+    assert private not in str(cause)
+    assert private not in str(cause.details)
+    result = RunnerAgent(runtime(), FakeSandbox(error=cause)).execute(request())
+    assert result.errors[0].details["commandName"] == "command"
+    assert private not in result.model_dump_json()
+    assert private not in caplog.text
 
 
 def test_timeout_error_carries_command_name_and_phase() -> None:

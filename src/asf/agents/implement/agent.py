@@ -406,8 +406,9 @@ class ImplementAgent(BaseAgent):
             )
         except EditBlockError as error:
             raise RepairableOutputError(
-                str(error),
-                details={"editBlockError": str(error)},
+                error.safe_message,
+                model_message=str(error),
+                details={"editBlockError": error.safe_message},
             ) from None
 
     def _assemble(

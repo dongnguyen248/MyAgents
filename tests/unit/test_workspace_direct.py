@@ -249,13 +249,15 @@ def test_direct_git_refuses_uncommitted_changes_on_touched_files(tmp_path: Path)
     (repo / "other.py").write_text("untouched dirty\n", encoding="utf-8")
     workspace = make_workspace(tmp_path, {"proj": repo}, DIRECT)
 
-    with pytest.raises(SandboxError, match="app.py"):
+    with pytest.raises(SandboxError, match=r"file \(.py\)") as caught:
         apply_changes(
             workspace,
             "proj",
             "run-1",
             _changeset(_modify("app.py", "VALUE = 'asf'\n")),
         )
+    assert str(repo) not in str(caught.value)
+    assert "app.py" not in str(caught.value)
     assert (repo / "app.py").read_text(encoding="utf-8") == "VALUE = 'user work'\n"
 
     # A dirty file the change set does not touch does not block the run.
@@ -268,8 +270,10 @@ def test_direct_git_refuses_to_overwrite_an_untracked_file(tmp_path: Path):
     (repo / "draft.py").write_text("# user draft\n", encoding="utf-8")
     workspace = make_workspace(tmp_path, {"proj": repo}, DIRECT)
 
-    with pytest.raises(SandboxError, match="draft.py"):
+    with pytest.raises(SandboxError, match=r"file \(.py\)") as caught:
         apply_changes(workspace, "proj", "run-1", _changeset(_create("draft.py", "# asf\n")))
+    assert str(repo) not in str(caught.value)
+    assert "draft.py" not in str(caught.value)
     assert (repo / "draft.py").read_text(encoding="utf-8") == "# user draft\n"
 
 

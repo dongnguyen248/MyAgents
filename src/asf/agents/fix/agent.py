@@ -447,12 +447,12 @@ class FixAgent(BaseAgent):
             )
         except EditBlockError as error:
             raise RepairableOutputError(
-                str(error),
+                error.safe_message,
                 model_message=enrich_parse_error(
                     str(error), path=error.path, existing_content=error.existing_content
                 ),
                 details={
-                    "cause": str(error),
+                    "cause": error.safe_message,
                     "replyChars": len(reply),
                     "finishReason": response.finish_reason,
                 },

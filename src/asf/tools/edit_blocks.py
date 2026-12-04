@@ -48,6 +48,8 @@ import re
 from collections.abc import Collection, Mapping
 
 from asf.tools.changeset import ChangeSet, FileChange
+from asf.tools.map_label_policy import _no_secrets
+from asf.tools.ports import safe_path_label
 
 __all__ = ["BLOCKS_FORMAT_INSTRUCTIONS", "EditBlockError", "parse_edit_blocks"]
 
@@ -108,10 +110,40 @@ class EditBlockError(ValueError):
         *,
         path: str | None = None,
         existing_content: str | None = None,
+        safe_message: str | None = None,
     ) -> None:
         super().__init__(message)
         self.path = path
         self.existing_content = existing_content
+        self.safe_message = safe_message or message
+
+
+def _channel_b_path(path: str) -> str:
+    if (
+        path
+        and not path.startswith("/")
+        and not re.match(r"^[A-Za-z]:[/\\]", path)
+        and "\\" not in path
+        and ".." not in path.split("/")
+        and _no_secrets(path)
+    ):
+        return path
+    return safe_path_label(path)
+
+
+def _path_error(
+    template: str,
+    path: str,
+    *,
+    path_attr: str | None = None,
+    existing_content: str | None = None,
+) -> EditBlockError:
+    return EditBlockError(
+        template.format(path=repr(path)),
+        path=path_attr,
+        existing_content=existing_content,
+        safe_message=template.format(path=repr(_channel_b_path(path))),
+    )
 
 
 def _check_path(path: str, expected: Collection[str] | None) -> None:
@@ -121,27 +153,31 @@ def _check_path(path: str, expected: Collection[str] | None) -> None:
     # the JSON format path.
     if not path:
         raise EditBlockError("Section header has an empty path")
+    label = safe_path_label(path)
     if path.startswith("/") or re.match(r"^[A-Za-z]:[/\\]", path):
         raise EditBlockError(
-            f"Invalid path {path!r}: path must be relative (no leading '/', no drive letters)",
+            f"Invalid path {label!r}: path must be relative (no leading '/', no drive letters)",
         )
     if "\\" in path:
         raise EditBlockError(
-            f"Invalid path {path!r}: path must not contain backslashes",
+            f"Invalid path {label!r}: path must not contain backslashes",
         )
     segments = path.split("/")
     if ".." in segments or any(segment == "" for segment in segments):
         raise EditBlockError(
-            f"Invalid path {path!r}: no '..' or empty segments allowed",
+            f"Invalid path {label!r}: no '..' or empty segments allowed",
         )
     if any(ord(char) < 32 for char in path):
         raise EditBlockError(
-            f"Invalid path {path!r}: path contains control characters",
+            f"Invalid path {label!r}: path contains control characters",
         )
     if expected is not None and path not in expected:
         raise EditBlockError(
             f"Path {path!r} is not in the expected files list"
             f" ({', '.join(sorted(expected)) or 'empty'})",
+            safe_message=(
+                f"Path {label!r} is not in the expected files list ({len(expected)} expected)"
+            ),
         )
 
 
@@ -156,17 +192,19 @@ def _apply_search_replace(
     replacement: str,
 ) -> str:
     if not search:
-        raise EditBlockError(
-            f"SEARCH block for {path!r} is empty; include the exact lines to replace",
+        raise _path_error(
+            "SEARCH block for {path} is empty; include the exact lines to replace",
+            path,
         )
     eol = _detect_eol(content)
     needle = search.replace("\n", eol) if eol == "\r\n" else search
     count = content.count(needle)
     if count != 1:
-        raise EditBlockError(
-            f"SEARCH text matched {count} times in {path!r}"
+        raise _path_error(
+            f"SEARCH text matched {count} times in {{path}}"
             " (exactly 1 required); copy the text exactly from the"
             " file and include more context lines to make it unique",
+            path,
         )
     new_text = replacement.replace("\n", eol) if eol == "\r\n" else replacement
     return content.replace(needle, new_text, 1)
@@ -230,16 +268,18 @@ def parse_edit_blocks(
             search_lines: list[str] = []
             while index < len(lines) and lines[index] != SEPARATOR:
                 if lines[index] in (SEARCH_MARKER, REPLACE_MARKER, FILE_MARKER):
-                    raise fail(
-                        f"Unterminated SEARCH block for {current.path!r}:"
+                    raise _path_error(
+                        "Unterminated SEARCH block for {path}:"
                         f" missing the '{SEPARATOR}' separator line",
+                        current.path,
                     )
                 search_lines.append(lines[index])
                 index += 1
             if index >= len(lines):
-                raise fail(
-                    f"Unterminated SEARCH block for {current.path!r}:"
+                raise _path_error(
+                    "Unterminated SEARCH block for {path}:"
                     f" missing the '{SEPARATOR}' separator line",
+                    current.path,
                 )
             index += 1  # consume =======
             replacement_lines: list[str] = []
@@ -247,9 +287,10 @@ def parse_edit_blocks(
                 replacement_lines.append(lines[index])
                 index += 1
             if index >= len(lines):
-                raise fail(
-                    f"Unterminated SEARCH block for {current.path!r}:"
+                raise _path_error(
+                    "Unterminated SEARCH block for {path}:"
                     f" missing the '{REPLACE_MARKER}' end line",
+                    current.path,
                 )
             index += 1  # consume >>>>>>> REPLACE
             current.blocks.append(
@@ -262,17 +303,19 @@ def parse_edit_blocks(
                     "FILE block outside a CREATE section; start it with 'CREATE: <path>' first",
                 )
             if current.file_content is not None:
-                raise fail(
-                    f"CREATE section for {current.path!r} has more than one FILE block",
+                raise _path_error(
+                    "CREATE section for {path} has more than one FILE block",
+                    current.path,
                 )
             content_lines: list[str] = []
             while index < len(lines) and lines[index] != FILE_END_MARKER:
                 content_lines.append(lines[index])
                 index += 1
             if index >= len(lines):
-                raise fail(
-                    f"Unterminated FILE block for {current.path!r}:"
+                raise _path_error(
+                    "Unterminated FILE block for {path}:"
                     f" missing the '{FILE_END_MARKER}' end line",
+                    current.path,
                 )
             index += 1  # consume >>>>>>> FILE
             current.file_content = "\n".join(content_lines) + ("\n" if content_lines else "")
@@ -303,13 +346,14 @@ def parse_edit_blocks(
                 changes.append(created)
         else:
             if not section.blocks:
-                raise fail(
-                    f"FILE section for {section.path!r} contains no SEARCH/REPLACE blocks",
+                raise _path_error(
+                    "FILE section for {path} contains no SEARCH/REPLACE blocks",
+                    section.path,
                 )
             if section.path not in existing_files:
-                raise fail(
-                    f"Cannot modify {section.path!r}: the file does"
-                    " not exist; use a CREATE section to add it",
+                raise _path_error(
+                    "Cannot modify {path}: the file does not exist; use a CREATE section to add it",
+                    section.path,
                 )
             content = existing_files[section.path]
             for search, replacement in section.blocks:
@@ -329,7 +373,7 @@ def parse_edit_blocks(
     try:
         return ChangeSet(changes=changes)
     except ValueError as error:
-        raise EditBlockError(str(error)) from None
+        raise EditBlockError(str(error), safe_message="Invalid ChangeSet") from None
 
 
 def _merge_modify_sections(sections: list[_Section]) -> list[_Section]:
@@ -344,9 +388,9 @@ def _merge_modify_sections(sections: list[_Section]) -> list[_Section]:
         if existing.kind == "modify" and section.kind == "modify":
             existing.blocks.extend(section.blocks)
             continue
-        raise EditBlockError(
-            f"Path {section.path!r} appears in more than one"
-            " section; combine its edits into a single section",
+        raise _path_error(
+            "Path {path} appears in more than one section; combine its edits into a single section",
+            section.path,
         )
     return merged
 
@@ -366,17 +410,19 @@ def _create_change(
     can show the model what it hit.
     """
     if section.file_content is None:
-        raise EditBlockError(
-            f"CREATE section for {section.path!r} has no FILE block with the file's content"
+        raise _path_error(
+            "CREATE section for {path} has no FILE block with the file's content",
+            section.path,
         )
     if section.path in existing_files and section.path not in replaceable_paths:
         if section.file_content == existing_files[section.path]:
             return None
-        raise EditBlockError(
-            f"Cannot create {section.path!r}: the file already"
+        raise _path_error(
+            "Cannot create {path}: the file already"
             " exists; use a FILE section with SEARCH/REPLACE"
             " blocks to modify it",
-            path=section.path,
+            section.path,
+            path_attr=section.path,
             existing_content=existing_files[section.path],
         )
     return FileChange(

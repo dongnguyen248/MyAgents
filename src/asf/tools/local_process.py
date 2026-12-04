@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import logging
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -13,16 +15,95 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from asf.agents._shared.security import redact_text
-from asf.tools.ports import CommandResult, CommandSpec
+from asf.tools.ports import (
+    CommandObservation,
+    CommandResult,
+    CommandSpec,
+    MapCommandCallback,
+    SandboxRunOptions,
+)
 from asf.tools.sandbox_python import scan_missing_modules_chunk
 
 if TYPE_CHECKING:
     from asf.tools.local import SandboxResourceLimits
 
 _TERMINATE_GRACE_SECONDS = 3.0
+logger = logging.getLogger(__name__)
+_MAX_COMMAND_NOTIFICATIONS = 1024
+
+
+class _NotificationQueue:
+    def __init__(self) -> None:
+        self._queue: queue.Queue[Callable[[], None]] = queue.Queue(_MAX_COMMAND_NOTIFICATIONS)
+        self._lock = threading.Lock()
+        self._worker: threading.Thread | None = None
+
+    def dispatch(self, callback: Callable[[], None]) -> None:
+        try:
+            with self._lock:
+                if self._worker is None or not self._worker.is_alive():
+                    worker = threading.Thread(target=self._process, daemon=True)
+                    worker.start()
+                    self._worker = worker
+            context = contextvars.copy_context()
+            self._queue.put_nowait(partial(context.run, callback))
+        except Exception:
+            logger.debug("Command notification unavailable", exc_info=False)
+
+    def _process(self) -> None:
+        while True:
+            callback = self._queue.get()
+            try:
+                callback()
+            except Exception:
+                logger.debug("Command observer failed", exc_info=False)
+            finally:
+                self._queue.task_done()
+
+
+_command_notifications = _NotificationQueue()
+_observer_notifications = _NotificationQueue()
+
+
+def dispatch_command_notification(callback: Callable[[], None]) -> None:
+    _command_notifications.dispatch(callback)
+
+
+def dispatch_observer_notification(callback: Callable[[], None]) -> None:
+    _observer_notifications.dispatch(callback)
+
+
+def _notify_command(options: SandboxRunOptions, observation: CommandObservation) -> None:
+    if options.on_command is None:
+        return
+    if isinstance(options.on_command, MapCommandCallback):
+        try:
+            options.on_command(observation)
+        except Exception:
+            logger.debug("Map command observer failed", exc_info=False)
+        return
+    dispatch_command_notification(partial(options.on_command, observation))
+
+
+def run_observed_command(
+    operation: Callable[[], CommandResult], options: SandboxRunOptions, index: int
+) -> CommandResult:
+    _notify_command(options, CommandObservation(index, "start"))
+    try:
+        result = operation()
+    except Exception as error:
+        observation = CommandObservation(index, "end", error_code=type(error).__name__)
+        _notify_command(options, observation)
+        raise
+    observation = CommandObservation(
+        index, "end", result.exit_code, result.duration_ms, result.timed_out, result.skipped
+    )
+    _notify_command(options, observation)
+    return result
 
 
 class _CappedReader(threading.Thread):
@@ -58,9 +139,7 @@ class _CappedReader(threading.Thread):
                 self._stream.close()  # type: ignore[attr-defined]
 
     def _handle_chunk(self, chunk: bytes) -> None:
-        self._tail, mod_trunc = scan_missing_modules_chunk(
-            chunk, self._tail, self.missing_modules
-        )
+        self._tail, mod_trunc = scan_missing_modules_chunk(chunk, self._tail, self.missing_modules)
         self.missing_truncated = self.missing_truncated or mod_trunc
         room = self._limit - len(self.buffer)
         if room > 0:

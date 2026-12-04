@@ -4,6 +4,7 @@ import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 
 from asf.agents._shared.model_call import call_model
 from asf.agents.base import AgentRuntime, BaseAgent, Issue
@@ -19,7 +20,9 @@ from asf.contracts.models import (
     ModelUsage,
 )
 from asf.models.errors import ModelGatewayError
-from asf.models.map_tap import MapTap, set_default_map_tap
+from asf.models.map_tap import MapTap, ModelMapLabels, set_default_map_tap
+from asf.tools.map_label_policy import configured_model_label, normalize_host
+from tests.unit.map_delivery_helpers import wait_for_map_delivery
 
 T_START = datetime(2026, 11, 23, 9, 0, 0, tzinfo=UTC)
 
@@ -46,6 +49,9 @@ class CounterId:
 class ReplyGateway:
     def __init__(self, finish_reason: str = "stop") -> None:
         self.finish_reason = finish_reason
+
+    def map_model_label(self, agent_id: str | None) -> str:
+        return "fake-1"
 
     def complete(self, request: ModelRequest) -> ModelResponse:
         return ModelResponse(
@@ -97,10 +103,15 @@ class ModelAgent(BaseAgent):
 
 class RecordingTap:
     def __init__(self) -> None:
-        self.events: list[MapEvent] = []
+        self._events: list[MapEvent] = []
 
     def emit(self, event: MapEvent) -> None:
-        self.events.append(event)
+        self._events.append(event)
+
+    @property
+    def events(self) -> list[MapEvent]:
+        wait_for_map_delivery()
+        return self._events
 
 
 class RaisingTap:
@@ -130,7 +141,7 @@ def make_request() -> AgentRequest:
 
 
 def run_agent(tap: MapTap | None, gateway: Any = None) -> AgentResult:
-    set_default_map_tap(tap)
+    set_default_map_tap(tap, ModelMapLabels(configured_model_label, normalize_host))
     try:
         runtime = AgentRuntime(
             models=gateway or ReplyGateway(),
@@ -234,6 +245,9 @@ class SlowGateway:
     def __init__(self) -> None:
         self.calls = 0
 
+    def map_model_label(self, agent_id: str | None) -> str:
+        return "fake-1"
+
     def complete(self, request: ModelRequest) -> ModelResponse:
         self.calls += 1
         time.sleep(0.03)
@@ -295,7 +309,8 @@ class FlakyGateway:
 def _tap_gateway(inner: Any, tap: RecordingTap) -> Any:
     from asf.models.map_tap import MapTapGateway
 
-    return MapTapGateway(inner, tap)
+    labels = ModelMapLabels(configured_model_label, normalize_host)
+    return MapTapGateway(inner, tap, labels=labels)
 
 
 def _model_request(**overrides: Any) -> ModelRequest:
@@ -309,6 +324,97 @@ def _model_request(**overrides: Any) -> ModelRequest:
 
 
 class MapTapDebugFieldTests(unittest.TestCase):
+    def test_agent_uses_injected_default_label_policy(self) -> None:
+        class LabeledGateway(ReplyGateway):
+            def endpoint_label(self, agent_id: str | None) -> str:
+                return "127.0.0.1:18610"
+
+            def map_model_label(self, agent_id: str | None) -> str:
+                return "safe-model"
+
+        tap = RecordingTap()
+        set_default_map_tap(tap, ModelMapLabels(configured_model_label, normalize_host))
+        try:
+            runtime = AgentRuntime(models=LabeledGateway(), clock=StepClock(), new_id=CounterId())
+            ModelAgent(runtime).execute(make_request())
+        finally:
+            set_default_map_tap(None)
+        starts = [event for event in tap.events if event.type == "model" and event.phase == "start"]
+        self.assertEqual(starts[0].model, "safe-model")
+        self.assertIn("127.0.0.1", starts[0].label)
+
+    def test_gateway_without_label_policy_fails_closed(self) -> None:
+        from asf.models.map_tap import MapTapGateway, map_call_context
+
+        tap = RecordingTap()
+        gateway = MapTapGateway(HostGateway(), tap)
+        with map_call_context(make_request(), T_START):
+            gateway.complete(_model_request())
+        self.assertEqual([event.label for event in tap.events], ["model", "model"])
+        self.assertTrue(all(event.model is None for event in tap.events))
+
+    def test_suspicious_configured_model_does_not_enter_events(self) -> None:
+        from asf.models.map_tap import map_call_context
+
+        class SuspiciousGateway(ReplyGateway):
+            def map_model_label(self, agent_id: str | None) -> str:
+                return "secret-value-12345"
+
+        tap = RecordingTap()
+        gateway = _tap_gateway(SuspiciousGateway(), tap)
+        with map_call_context(make_request(), T_START):
+            gateway.complete(_model_request())
+        self.assertNotIn("secret-value-12345", str([event.to_contract() for event in tap.events]))
+        self.assertTrue(all(event.model is None for event in tap.events))
+
+    def test_untrusted_exception_code_does_not_enter_events(self) -> None:
+        from asf.models.map_tap import map_call_context
+
+        class BadError(Exception):
+            code = "PRIVATE-NOTE-SYNTHETIC"
+
+        class BadGateway:
+            def complete(self, request: ModelRequest) -> ModelResponse:
+                raise BadError()
+
+        tap = RecordingTap()
+        gateway = _tap_gateway(BadGateway(), tap)
+        with map_call_context(make_request(), T_START), self.assertRaises(BadError):
+            gateway.complete(_model_request())
+        self.assertEqual(tap.events[-1].error_code, "MODEL_ERROR")
+        self.assertNotIn("PRIVATE-NOTE-SYNTHETIC", str(tap.events[-1].to_contract()))
+
+    def test_event_construction_failure_does_not_change_model_result(self) -> None:
+        from asf.models.map_tap import map_call_context
+
+        tap = RecordingTap()
+        gateway = _tap_gateway(ReplyGateway(), tap)
+        with (
+            patch("asf.models.map_tap.MapEvent", side_effect=ValueError("broken map")),
+            map_call_context(make_request(), T_START),
+        ):
+            result = gateway.complete(
+                ModelRequest(messages=[ModelMessage(role="user", content="hello")], model="fake-1")
+            )
+        self.assertEqual(result.content, "a spec draft")
+
+    def test_untrusted_response_model_does_not_enter_events(self) -> None:
+        from asf.models.map_tap import map_call_context
+
+        class UntrustedGateway(ReplyGateway):
+            def complete(self, request: ModelRequest) -> ModelResponse:
+                response = super().complete(request)
+                return response.model_copy(update={"model": "PRIVATE-NOTE-SYNTHETIC"})
+
+        tap = RecordingTap()
+        gateway = _tap_gateway(UntrustedGateway(), tap)
+        with map_call_context(make_request(), T_START):
+            gateway.complete(
+                ModelRequest(messages=[ModelMessage(role="user", content="hello")], model="fake-1")
+            )
+        for event in tap.events:
+            self.assertNotIn("PRIVATE-NOTE-SYNTHETIC", str(event.to_contract()))
+
     def test_attempt_and_prompt_chars_on_both_calls(self) -> None:
         from asf.models.map_tap import map_call_context
 
@@ -352,7 +458,7 @@ class MapTapDebugFieldTests(unittest.TestCase):
         with map_call_context(make_request(), T_START):
             gateway.complete(_model_request())
         labels = [e.label for e in tap.events if e.type == "model"]
-        self.assertEqual(labels, ["fake-1 @127.0.0.1:18610", "fake-1 @127.0.0.1:18610"])
+        self.assertEqual(labels, ["fake-1 @127.0.0.1", "fake-1 @127.0.0.1"])
 
     def test_broken_host_resolver_falls_back_to_plain_label(self) -> None:
         from asf.models.map_tap import map_call_context
