@@ -16,6 +16,7 @@ from asf.orchestrator.ci_escalation import CI_ESCALATED_STAGE
 from asf.orchestrator.code_loop import TEST_ESCALATED_STAGE
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.fix_diagnostics import build_fix_diagnostics
+from asf.orchestrator.preflight_port import PROVIDER_UNREACHABLE
 from asf.workflow.definition import WorkflowStepDef
 
 __all__ = [
@@ -192,6 +193,30 @@ def _latest_escalation_event(run: WorkflowExecution) -> Any:
     )
 
 
+def _env_cause(escalated: Any) -> str | None:
+    """The escalation message when the model provider never answered.
+
+    Missing modules keep their own stop (fix the env, then Retest or
+    replace the test commands); a provider that was simply down has no
+    artifact and no test command to reason about, so this is the only
+    cause that reshapes the escalated waiting block.
+    """
+    if escalated is None:
+        return None
+    if str(escalated.metadata.get("reason") or "") != PROVIDER_UNREACHABLE:
+        return None
+    return str(escalated.message or "").strip() or None
+
+
+def _provider_stop(cause: str | None, waiting: dict[str, Any]) -> None:
+    """A dead provider has no fix budget to spend and nothing to approve."""
+    if cause is None:
+        return
+    waiting["budget"] = None
+    waiting["reason"] = f"{cause} — fix the environment, then Retest"
+    waiting["suggestedActions"] = ["retest", "cancel"]
+
+
 def escalation_waiting(
     run: WorkflowExecution,
     step: WorkflowStepDef | None,
@@ -221,6 +246,7 @@ def escalation_waiting(
     if (fix_diag := build_fix_diagnostics(run, reason)) is not None:
         waiting["fixDiagnostics"] = fix_diag
     _finalise_actions(run, step, waiting)
+    _provider_stop(_env_cause(escalated), waiting)
     return waiting
 
 

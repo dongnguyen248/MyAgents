@@ -97,6 +97,22 @@ Saving a profile does not route anything by itself: the model settings
 `POST /llm/profiles/{id}/test` makes one tiny completion through the
 profile and reports the provider's error text when it fails.
 
+## The preflight checks the endpoint the run will use
+
+Before the first model call the run preflight opens a TCP connection to
+the model endpoint (`_check_provider`): three attempts, two seconds
+each, and only then `PROVIDER_UNREACHABLE`. It resolves that endpoint
+the same way dispatch does — `effective_settings(agent)` for the agent
+of the step the run is on — so a per-agent profile wins over the shared
+`baseUrl`. A shared `baseUrl` left pointing at an old local proxy does
+not block a run whose first agent has its own, live profile.
+
+A provider that stays unreachable escalates before any work happens,
+so the escalated panel offers **Retest** (fix the endpoint, then
+retest) and no fix budget: `budget` is `null` and the reason says which
+`host:port` was checked. Missing Python modules (`ENV_FAILURE`) keep
+their own stop — Resume or Replace test commands.
+
 ## Reply format and the spec agent
 
 The spec (and plan) agents require the template's `## ` sections in the

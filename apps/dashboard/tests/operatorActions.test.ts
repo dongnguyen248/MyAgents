@@ -138,3 +138,26 @@ test('escalated no-tests stops omit the fix-budget resume', () => {
   });
   assert.deepEqual(ids(fixEscalated), ['resume-escalation', 'fail-run', 'cancel']);
 });
+
+test('a preflight environment escalation offers Retest instead of a fix budget', () => {
+  const actions = operatorActionsFor(
+    workflow({
+      status: 'ESCALATED',
+      waiting: {
+        kind: 'ESCALATED',
+        since: '2026-11-05T00:00:00Z',
+        reason: 'Model provider unreachable at 127.0.0.1:18610 (3 attempts)',
+        retryAt: null,
+        budget: null,
+        hostPort: '127.0.0.1:18610',
+        suggestedActions: ['retest', 'cancel'],
+      },
+    }),
+  );
+  assert.deepEqual(
+    actions.map((a) => a.id),
+    ['retest-escalation', 'fail-run', 'cancel'],
+  );
+  assert.equal(actions[0].label, 'Retest (environment fixed)');
+  assert.equal(actions[0].needsReason, true);
+});

@@ -8,7 +8,9 @@ import type { Workflow } from '../types/workflow';
  * - ESCALATED: resume with a fresh fix budget (reason required) or
  *   fail the run under operator control. At a no-tests stop the
  *   resume is omitted: it would only re-run the test step, and the
- *   decision there belongs to the test-stop panel.
+ *   decision there belongs to the test-stop panel. A preflight
+ *   environment stop (provider unreachable, missing modules) has no
+ *   budget to spend and no artifact to approve: it offers Retest.
  * - STALLED (waiting kind): recover (replay the interrupted step,
  *   or mark it failed) and restart the driver.
  * - PAUSED: continue or cancel.
@@ -18,6 +20,7 @@ import type { Workflow } from '../types/workflow';
  */
 export type OperatorActionId =
   | 'resume-escalation'
+  | 'retest-escalation'
   | 'fail-run'
   | 'recover-replay'
   | 'recover-fail'
@@ -59,6 +62,17 @@ function escalationActions(workflow: Workflow): OperatorAction[] {
   };
   if (workflow.waiting?.suggestedActions.includes('skip_tests')) {
     return [failRun, CANCEL];
+  }
+  if (workflow.waiting?.suggestedActions.includes('retest')) {
+    return [
+      {
+        id: 'retest-escalation',
+        label: 'Retest (environment fixed)',
+        needsReason: true,
+      },
+      failRun,
+      CANCEL,
+    ];
   }
   return [
     { id: 'resume-escalation', label: 'Resume with new fix budget', needsReason: true },

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import socket
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -117,6 +119,7 @@ def _build_service(
     *,
     sandbox: SandboxPort,
     base_url: str | None = None,
+    agent_base_urls: dict[str, str] | None = None,
     technologies: list[str] | None = None,
     test_commands: list[list[str]] | None = None,
 ) -> tuple[DemoFactoryService, _SpyGateway, Orchestrator]:
@@ -154,6 +157,10 @@ def _build_service(
     class _ModelSettingsStub:
         def current(self) -> dict[str, Any]:
             return {"provider": "custom", "baseUrl": base_url or ""}
+
+        def effective_settings(self, agent: str | None = None) -> dict[str, Any]:
+            base = (agent_base_urls or {}).get(str(agent), base_url or "")
+            return {"provider": "custom", "baseUrl": base}
 
     preflight: PreflightPort = SandboxProviderPreflight(
         sandbox=sandbox,
@@ -287,3 +294,63 @@ def test_retest_works_after_preflight_env_escalation(tmp_path: Path) -> None:
     retested = retest_escalated_run(service, run.id, reason="Installed extras")
     assert retested is not None
     assert retested["status"] == "RUNNING"
+
+
+@contextmanager
+def _listening_port() -> Iterator[str]:
+    """A port that accepts TCP connections without speaking HTTP."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(8)
+        yield f"http://127.0.0.1:{server.getsockname()[1]}"
+
+
+def test_preflight_checks_the_endpoint_the_first_agent_will_use(tmp_path: Path) -> None:
+    """A stale shared baseUrl must not block a run whose agent has a live profile."""
+    stale = f"http://127.0.0.1:{_unused_port()}"
+    sandbox = _HealthySandbox()
+    with _listening_port() as live:
+        service, gateway, engine = _build_service(
+            tmp_path,
+            sandbox=sandbox,
+            base_url=stale,
+            agent_base_urls={"spec": live},
+        )
+        run = service.start_run(
+            task_id="T1", project_id="myagent", inputs={"spec": {"requirement": "Add ping"}}
+        )
+        service._drive(run.id)
+        assert gateway.calls >= 1
+        assert service.get_workflow(run.id)["status"] != "ESCALATED"
+        reasons = [
+            obs.event.metadata.get("reason")
+            for obs in engine.get(run.id).observations
+            if obs.event is not None and obs.event.event_type == "WORKFLOW_ESCALATED"
+        ]
+        assert reasons == []
+
+
+def test_preflight_reports_the_agent_endpoint_when_that_one_is_down(tmp_path: Path) -> None:
+    """The endpoint named in the escalation is the one the agent would have called."""
+    dead = f"http://127.0.0.1:{_unused_port()}"
+    sandbox = _HealthySandbox()
+    with _listening_port() as live:
+        service, gateway, engine = _build_service(
+            tmp_path,
+            sandbox=sandbox,
+            base_url=live,
+            agent_base_urls={"spec": dead},
+        )
+        run = service.start_run(
+            task_id="T1", project_id="myagent", inputs={"spec": {"requirement": "Add ping"}}
+        )
+        service._drive(run.id)
+        assert gateway.calls == 0
+        assert service.get_workflow(run.id)["status"] == "ESCALATED"
+        events = [
+            obs.event
+            for obs in engine.get(run.id).observations
+            if obs.event is not None and obs.event.event_type == "WORKFLOW_ESCALATED"
+        ]
+        assert events[-1].metadata["reason"] == "PROVIDER_UNREACHABLE"
+        assert events[-1].metadata["hostPort"] == dead.removeprefix("http://")
