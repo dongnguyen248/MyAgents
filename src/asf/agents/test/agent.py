@@ -20,7 +20,12 @@ from asf.agents.base import (
     BaseAgent,
     Issue,
 )
-from asf.agents.test.report import build_report
+from asf.agents.test.report import (
+    PYTEST_NO_TESTS_EXIT_CODE as PYTEST_NO_TESTS_EXIT_CODE,
+)
+from asf.agents.test.report import (
+    build_report,
+)
 from asf.agents.test.selection import SelectionResult, select_impacted_commands
 from asf.agents.test.stages import (
     prepend_failed_nodes,
