@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from pydantic import ValidationError
 
 from asf.contracts.map_events import (
+    MapAction,
     MapEvent,
     clean_label,
     endpoint_label,
@@ -57,6 +59,94 @@ class MapEventSchemaTests(unittest.TestCase):
     def test_schema_file_matches_the_model(self) -> None:
         on_disk = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         self.assertEqual(on_disk, MapEvent.model_json_schema(by_alias=True))
+
+    def test_action_metadata_matches_typescript(self) -> None:
+        source = (REPO_ROOT / "apps" / "dashboard" / "src" / "types" / "map.ts").read_text(
+            encoding="utf-8"
+        )
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        fields = {
+            "action": "MapAction",
+            "linesAdded": "number",
+            "linesRemoved": "number",
+            "progress": "number",
+            "testsPassed": "number",
+            "testsFailed": "number",
+            "testsSkipped": "number",
+            "testsTotal": "number",
+            "commandIndex": "number",
+            "commandTotal": "number",
+            "timeoutSeconds": "number",
+            "metadataUpdate": "boolean",
+            "droppedEvents": "number",
+            "droppedProtectedEvents": "number",
+            "outcomeUnknown": "boolean",
+        }
+        for field, field_type in fields.items():
+            with self.subTest(field=field):
+                self.assertIn(field, schema["properties"])
+                self.assertNotIn(field, schema["required"])
+                self.assertRegex(source, rf"\b{field}\?: {field_type} \| null;")
+        match = re.search(r"export type MapAction\s*=\s*(.*?);", source, re.DOTALL)
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertEqual(set(re.findall(r"'([^']+)'", match.group(1))), set(get_args(MapAction)))
+
+    def test_action_metadata_is_optional_and_validated(self) -> None:
+        event = make_event(
+            action="test",
+            progress=75,
+            tests_passed=5,
+            tests_failed=1,
+            tests_skipped=1,
+            tests_total=7,
+            command_index=1,
+            command_total=2,
+            timeout_seconds=30,
+        )
+        self.assertEqual(event.to_contract()["testsPassed"], 5)
+        self.assertIsNone(make_event().action)
+        for overrides in (
+            {"action": "unknown"},
+            {"lines_added": -1},
+            {"lines_removed": -1},
+            {"progress": -1},
+            {"progress": 101},
+            {"tests_passed": -1},
+            {"command_index": 0},
+            {"command_total": 0},
+            {"timeout_seconds": 0},
+            {"dropped_events": -1},
+            {"dropped_protected_events": -1},
+            {"tests_passed": 4, "tests_failed": 1, "tests_skipped": 1, "tests_total": 5},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(ValidationError):
+                make_event(**overrides)
+
+    def test_delivery_metadata_is_optional_and_event_is_immutable(self) -> None:
+        event = make_event(dropped_events=3, dropped_protected_events=1)
+        self.assertEqual(event.to_contract()["droppedEvents"], 3)
+        self.assertEqual(event.to_contract()["droppedProtectedEvents"], 1)
+        self.assertIsNone(make_event().dropped_events)
+        self.assertIsNone(make_event().dropped_protected_events)
+        with self.assertRaises(ValidationError):
+            event.label = "changed"
+
+    def test_metadata_update_requires_moment(self) -> None:
+        self.assertTrue(make_event(phase="moment", metadata_update=True).metadata_update)
+        self.assertIsNone(make_event().metadata_update)
+        for phase in ("start", "end"):
+            with self.subTest(phase=phase), self.assertRaises(ValidationError):
+                make_event(phase=phase, metadata_update=True)
+
+    def test_unknown_outcome_requires_end_and_is_optional(self) -> None:
+        self.assertIsNone(make_event().outcome_unknown)
+        self.assertTrue(
+            make_event(phase="end", status="blocked", outcome_unknown=True).outcome_unknown
+        )
+        for phase in ("start", "moment"):
+            with self.subTest(phase=phase), self.assertRaises(ValidationError):
+                make_event(phase=phase, outcome_unknown=True)
 
 
 class LabelTests(unittest.TestCase):

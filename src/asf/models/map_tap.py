@@ -19,28 +19,35 @@ a monotonic counter, never from the timestamps themselves.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
+from threading import Lock
 from time import perf_counter
 from typing import Any, Protocol
 
 from asf.contracts.map_events import MapEvent, MapStatus, clean_label
 from asf.contracts.models import AgentRequest, ModelRequest, ModelResponse
+from asf.models.errors import ALLOWED_GATEWAY_ERROR_CODES, ModelGatewayError
 from asf.models.finish import classify_finish_reason
 from asf.models.ports import ModelGateway
 
 __all__ = [
     "MapTap",
     "MapTapGateway",
+    "ModelMapLabels",
     "current_map_context",
+    "default_model_map_labels",
     "default_map_tap",
     "emit_safely",
     "map_call_context",
     "set_default_map_clock",
     "set_default_map_tap",
+    "set_map_event_delivery",
 ]
 
 
@@ -50,13 +57,32 @@ class MapTap(Protocol):
     def emit(self, event: MapEvent) -> None: ...
 
 
+@dataclass(frozen=True)
+class ModelMapLabels:
+    model: Callable[[object], str | None]
+    host: Callable[[str], str | None]
+
+
 _default_tap: MapTap | None = None
+_default_labels: ModelMapLabels | None = None
 _default_clock: Callable[[], datetime] | None = None
+_delivery_submit: Callable[[MapTap, MapEvent], None] | None = None
+_delivery_warning_lock = Lock()
+_delivery_warning_shown = False
+logger = logging.getLogger(__name__)
 
 
-def set_default_map_tap(tap: MapTap | None) -> None:
-    global _default_tap
+def set_map_event_delivery(delivery: Callable[[MapTap, MapEvent], None] | None) -> None:
+    global _delivery_submit, _delivery_warning_shown
+    with _delivery_warning_lock:
+        _delivery_submit = delivery
+        _delivery_warning_shown = False
+
+
+def set_default_map_tap(tap: MapTap | None, labels: ModelMapLabels | None = None) -> None:
+    global _default_tap, _default_labels
     _default_tap = tap
+    _default_labels = labels if tap is not None else None
 
 
 def set_default_map_clock(clock: Callable[[], datetime] | None) -> None:
@@ -68,12 +94,36 @@ def default_map_tap() -> MapTap | None:
     return _default_tap
 
 
+def default_model_map_labels() -> ModelMapLabels | None:
+    return _default_labels
+
+
 def emit_safely(tap: MapTap | None, event: MapEvent) -> None:
     if tap is None:
         return
-    # A map failure must never reach the caller.
-    with suppress(Exception):
-        tap.emit(event)
+    delivery = _delivery_submit
+    if delivery is None:
+        _warn_missing_delivery()
+        return
+    try:
+        delivery(tap, event)
+    except Exception:
+        logger.debug("Map event queue unavailable", exc_info=False)
+
+
+def _warn_missing_delivery() -> None:
+    global _delivery_warning_shown
+    with _delivery_warning_lock:
+        if not _delivery_warning_shown:
+            logger.warning("Map event delivery is not configured")
+            _delivery_warning_shown = True
+
+
+def _report_safely(report: Callable[[], None]) -> None:
+    try:
+        report()
+    except Exception:
+        logger.debug("Model map reporting failed", exc_info=False)
 
 
 @dataclass
@@ -81,6 +131,7 @@ class MapCallContext:
     """Which execution the model calls in flight belong to."""
 
     run_id: str
+    project_id: str | None
     task_id: str | None
     agent_id: str
     request_id: str
@@ -107,6 +158,7 @@ def map_call_context(request: AgentRequest, started_at: datetime) -> Iterator[No
         return
     ctx = MapCallContext(
         run_id=run_id,
+        project_id=request.project_id,
         task_id=request.task_id,
         agent_id=request.agent_id,
         request_id=request.request_id,
@@ -127,43 +179,71 @@ class MapTapGateway:
         inner: ModelGateway,
         tap: MapTap,
         clock: Callable[[], datetime] | None = None,
+        labels: ModelMapLabels | None = None,
     ) -> None:
         self._inner = inner
         self._tap = tap
         self._clock = clock
+        self._labels = labels
 
     def complete(self, request: ModelRequest) -> ModelResponse:
         ctx = _current.get()
         if ctx is None:
             return self._inner.complete(request)
         ctx.calls += 1
-        span = _CallSpan(
-            span_id=f"{ctx.request_id}:model:{ctx.calls}",
-            start_ts=_call_start(ctx, self._clock),
-            host=self._endpoint_label(request),
-            chars=_prompt_chars(request),
-            attempt=ctx.calls,
-        )
-        self._emit_start(request, ctx, span)
+        span = self._prepare_span(request, ctx)
+        if span is None:
+            return self._inner.complete(request)
+        _report_safely(partial(self._emit_start, ctx, span))
         started = perf_counter()
         try:
             response = self._inner.complete(request)
         except Exception as error:
-            self._emit_error(ctx, span, started, error)
+            _report_safely(partial(self._emit_error, ctx, span, started, error))
             raise
-        self._emit_end(ctx, span, started, response)
+        _report_safely(partial(self._emit_end, ctx, span, started, response))
         return response
 
+    def _prepare_span(self, request: ModelRequest, ctx: MapCallContext) -> _CallSpan | None:
+        try:
+            return _CallSpan(
+                span_id=f"{ctx.request_id}:model:{ctx.calls}",
+                start_ts=_call_start(ctx, self._clock),
+                host=self._endpoint_label(request),
+                model=self._configured_model(request),
+                chars=_prompt_chars(request),
+                attempt=ctx.calls,
+            )
+        except Exception:
+            logger.debug("Model map attribution failed", exc_info=False)
+            return None
+
     def _endpoint_label(self, request: ModelRequest) -> str | None:
+        if self._labels is None:
+            return None
         resolver = getattr(self._inner, "endpoint_label", None)
         if not callable(resolver):
             return None
         agent_id = request.metadata.get("agentId")
         try:
             label = resolver(agent_id if isinstance(agent_id, str) else None)
+            return self._labels.host(label) if isinstance(label, str) else None
         except Exception:
+            logger.debug("Model map host unavailable", exc_info=False)
             return None
-        return label if isinstance(label, str) and label else None
+
+    def _configured_model(self, request: ModelRequest) -> str | None:
+        if self._labels is None:
+            return None
+        resolver = getattr(self._inner, "map_model_label", None)
+        if not callable(resolver):
+            return None
+        agent_id = request.metadata.get("agentId")
+        try:
+            return self._labels.model(resolver(agent_id if isinstance(agent_id, str) else None))
+        except Exception:
+            logger.debug("Model map label unavailable", exc_info=False)
+            return None
 
     def _base(self, ctx: MapCallContext, span_id: str, suffix: str, ts: datetime) -> dict[str, Any]:
         return {
@@ -173,19 +253,19 @@ class MapTapGateway:
             "span_id": span_id,
             "type": "model",
             "station": "model",
+            "action": "think",
             "task_id": ctx.task_id,
             "agent_id": ctx.agent_id,
             "parent_id": ctx.request_id,
         }
 
-    def _emit_start(self, request: ModelRequest, ctx: MapCallContext, span: _CallSpan) -> None:
-        model = request.model or _metadata_model(request)
+    def _emit_start(self, ctx: MapCallContext, span: _CallSpan) -> None:
         event = MapEvent(
             **self._base(ctx, span.span_id, "start", span.start_ts),
             phase="start",
             status="running",
-            label=clean_label(_labelled(model or "model", span.host)),
-            model=model,
+            label=clean_label(_labelled(span.model or "model", span.host)),
+            model=span.model,
             attempt=span.attempt,
             prompt_chars=span.chars,
         )
@@ -203,7 +283,7 @@ class MapTapGateway:
             duration_ms=duration_ms,
             attempt=span.attempt,
             prompt_chars=span.chars,
-            error_code=getattr(error, "code", None) or type(error).__name__,
+            error_code=_safe_error_code(error),
         )
         emit_safely(self._tap, event)
 
@@ -222,8 +302,8 @@ class MapTapGateway:
             **self._base(ctx, span.span_id, "end", end_ts),
             phase="end",
             status=status,
-            label=clean_label(_labelled(response.model, span.host)),
-            model=response.model,
+            label=clean_label(_labelled(span.model or "model", span.host)),
+            model=span.model,
             duration_ms=duration_ms,
             prompt_tokens=response.usage.prompt_tokens,
             completion_tokens=response.usage.completion_tokens,
@@ -234,11 +314,10 @@ class MapTapGateway:
         emit_safely(self._tap, event)
 
 
-def _metadata_model(request: ModelRequest) -> str | None:
-    value = request.metadata.get("model")
-    if isinstance(value, str) and value:
-        return value
-    return None
+def _safe_error_code(error: Exception) -> str:
+    if isinstance(error, ModelGatewayError) and error.code in ALLOWED_GATEWAY_ERROR_CODES:
+        return error.code
+    return "MODEL_ERROR"
 
 
 @dataclass(frozen=True)
@@ -248,6 +327,7 @@ class _CallSpan:
     span_id: str
     start_ts: datetime
     host: str | None
+    model: str | None
     chars: int
     attempt: int
 
