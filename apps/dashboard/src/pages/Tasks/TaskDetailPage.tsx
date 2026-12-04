@@ -23,6 +23,7 @@ export function TaskDetailPage() {
   const [retrying, setRetrying] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [retryError, setRetryError] = useState<string | undefined>();
+  const [resumeError, setResumeError] = useState<string | undefined>();
   const [cancelling, setCancelling] = useState(false);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelRequested, setCancelRequested] = useState(false);
@@ -36,6 +37,7 @@ export function TaskDetailPage() {
 
   const runAgain = async (runId: string) => {
     setRetryError(undefined);
+    setResumeError(undefined);
     setRetrying(true);
     try {
       await retryWorkflow(runId);
@@ -49,12 +51,13 @@ export function TaskDetailPage() {
 
   const resume = async (runId: string) => {
     setRetryError(undefined);
+    setResumeError(undefined);
     setResuming(true);
     try {
       await resumeWorkflow(runId);
       detail.reload();
     } catch (err) {
-      setRetryError(err instanceof Error ? err.message : 'Failed to resume');
+      setResumeError(err instanceof Error ? err.message : 'Failed to resume');
     } finally {
       setResuming(false);
     }
@@ -103,6 +106,14 @@ export function TaskDetailPage() {
               <p className="alert" role="alert">
                 {retryError}
               </p>
+            )}
+            {resumeError && workflow && (
+              <div className="alert" role="alert">
+                <p>{resumeError}</p>
+                <button type="button" className="btn" onClick={() => runAgain(workflow.id)} disabled={retrying || resuming}>
+                  {retrying ? 'Starting…' : 'Run again'}
+                </button>
+              </div>
             )}
             {workflow && confirmingCancel && (
               <Card>

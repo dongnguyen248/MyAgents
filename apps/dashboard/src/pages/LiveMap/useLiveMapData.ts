@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { agentColor, applyMapEvent, emptyBoard } from '../../lib/mapBoard';
+import {
+  agentColor,
+  applyMapEvent,
+  emptyBoard,
+  reconcileTerminalSnapshot,
+  telemetryWarning,
+} from '../../lib/mapBoard';
 import type { BoardState, MapEntry } from '../../lib/mapBoard';
 import type { MapPulse } from '../../components/livemap/MapCanvas';
 import { api } from '../../services/api';
@@ -20,6 +26,8 @@ interface MapViewState {
   hosting: MapHosting | null;
   status: string;
   missed: boolean;
+  partial: boolean;
+  telemetryWarning: string | null;
 }
 
 export interface LiveMapData {
@@ -29,6 +37,8 @@ export interface LiveMapData {
   hosting: MapHosting | null;
   runStatus: string;
   missed: boolean;
+  partial: boolean;
+  telemetryWarning: string | null;
   pulses: MapPulse[];
   usedTokens: number;
 }
@@ -42,6 +52,8 @@ function emptyView(runId: string): MapViewState {
     hosting: null,
     status: '',
     missed: false,
+    partial: false,
+    telemetryWarning: null,
   };
 }
 
@@ -64,7 +76,8 @@ function useMapPulses(): { pulses: MapPulse[]; spawnPulse: (event: MapEvent) => 
     if (Date.now() - Date.parse(event.ts) >= PULSE_FRESH_MS) {
       return;
     }
-    const failed = event.status === 'error' || event.status === 'blocked';
+    const failed =
+      !event.outcomeUnknown && (event.status === 'error' || event.status === 'blocked');
     const pulse: MapPulse = {
       key: `${event.id}:${event.phase}`,
       station: event.station,
@@ -84,12 +97,12 @@ function deliverSnapshot(
   applySnapshot: (snapshot: MapSnapshot | undefined) => void,
   onEvent: (event: MapEvent) => void,
 ): void {
-  applySnapshot(snapshot);
   if (snapshot !== undefined) {
     for (const event of snapshot.events) {
       onEvent(event);
     }
   }
+  applySnapshot(snapshot);
 }
 
 function useSnapshotLoader(
@@ -156,10 +169,17 @@ function makeSnapshotApplier(
       }
       return {
         ...base,
+        board: reconcileTerminalSnapshot(base.board, snapshot.status, new Date().toISOString()),
         budget: snapshot.budget,
         counters: snapshot.counters,
         hosting: snapshot.hosting,
         status: snapshot.status,
+        partial: Boolean(snapshot.partial ?? snapshot.budget.partial),
+        telemetryWarning: telemetryWarning(
+          snapshot.droppedEvents === undefined ? 0 : snapshot.droppedEvents,
+          snapshot.droppedProtectedEvents === undefined ? 0 : snapshot.droppedProtectedEvents,
+          snapshot.telemetryPaused ?? false,
+        ),
       };
     });
   };
@@ -170,15 +190,11 @@ export function useLiveMapData(runId: string): LiveMapData {
   const { pulses, spawnPulse } = useMapPulses();
   const appliedRef = useRef<{ runId: string; ids: Set<string> }>({ runId: '', ids: new Set() });
   const handleEvent = useCallback(
-    (event: MapEvent) => {
-      makeEventHandler(appliedRef, setView, spawnPulse)(event);
-    },
+    (event: MapEvent) => makeEventHandler(appliedRef, setView, spawnPulse)(event),
     [spawnPulse],
   );
   const applySnapshot = useCallback(
-    (snapshot: MapSnapshot | undefined) => {
-      makeSnapshotApplier(setView, runId)(snapshot);
-    },
+    (snapshot: MapSnapshot | undefined) => makeSnapshotApplier(setView, runId)(snapshot),
     [runId],
   );
   useSnapshotLoader(runId, handleEvent, applySnapshot);
@@ -191,6 +207,8 @@ export function useLiveMapData(runId: string): LiveMapData {
     hosting: current.hosting,
     runStatus: current.status,
     missed: current.missed,
+    partial: current.partial,
+    telemetryWarning: current.telemetryWarning,
     pulses,
     usedTokens: usedTokensOf(current.board),
   };

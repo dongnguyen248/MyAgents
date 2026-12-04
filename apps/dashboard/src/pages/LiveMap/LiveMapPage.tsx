@@ -2,22 +2,15 @@ import { Card, PageHeader } from '../../components/common/Layout';
 import { MapCanvas } from '../../components/livemap/MapCanvas';
 import { MapFeed } from '../../components/livemap/MapFeed';
 import { AgentList, EntryDetail } from '../../components/livemap/MapSidePanel';
-import { agentStates, budgetPercent, feedItems } from '../../lib/mapBoard';
+import { CommandLog } from '../../features/liveMap/components/CommandLog/CommandLog';
+import { agentStates, budgetPercent, feedItems, formatBudgetText } from '../../lib/mapBoard';
 import type { BoardState } from '../../lib/mapBoard';
 import type { MapHosting } from '../../types/map';
 import type { Workflow } from '../../types/workflow';
 import { useLiveMapData, useMapSelection, useWorkflowRuns } from './useLiveMapData';
 import type { LiveMapData, MapSelection } from './useLiveMapData';
 
-const TOKENS_PER_K = 1000;
 const RUN_ID_PREFIX = 8;
-
-function compactTokens(tokens: number): string {
-  if (tokens >= TOKENS_PER_K) {
-    return `${(tokens / TOKENS_PER_K).toFixed(1)}k`;
-  }
-  return `${tokens}`;
-}
 
 function RunPicker({
   workflows,
@@ -87,9 +80,50 @@ function FeedCard({ board, selection }: { board: BoardState; selection: MapSelec
   );
 }
 
-function MapLayout({ live, selection }: { live: LiveMapData; selection: MapSelection }) {
-  const percent = budgetPercent(live.usedTokens, live.budget?.limitTokens ?? null);
-  const budgetText = percent === null ? compactTokens(live.usedTokens) : `${percent}%`;
+function selectCommandEntry(entryId: string, board: BoardState, selection: MapSelection): void {
+  const entry = board.entries.find((candidate) => candidate.spanId === entryId);
+  if (entry) {
+    selection.selectEntry(entry);
+  }
+}
+
+function CommandLogCard({
+  live,
+  selection,
+  runId,
+}: {
+  live: LiveMapData;
+  selection: MapSelection;
+  runId: string;
+}) {
+  return (
+    <CommandLog
+      pulses={live.board.entries}
+      agentFilter={selection.filter}
+      runId={runId}
+      onSelectEntry={(entryId) => selectCommandEntry(entryId, live.board, selection)}
+    />
+  );
+}
+
+function budgetDisplay(live: LiveMapData): { percent: number | null; text: string } {
+  const limit = live.budget?.limitTokens ?? null;
+  return {
+    percent: live.partial ? null : budgetPercent(live.usedTokens, limit),
+    text: formatBudgetText(live.usedTokens, limit, live.partial),
+  };
+}
+
+function MapLayout({
+  live,
+  selection,
+  runId,
+}: {
+  live: LiveMapData;
+  selection: MapSelection;
+  runId: string;
+}) {
+  const budget = budgetDisplay(live);
   return (
     <div className="grid lm-layout">
       <div className="lm-map-card">
@@ -98,11 +132,12 @@ function MapLayout({ live, selection }: { live: LiveMapData; selection: MapSelec
             board={live.board}
             counters={live.counters}
             pulses={live.pulses}
-            budgetPercent={percent}
-            budgetText={budgetText}
+            budgetPercent={budget.percent}
+            budgetText={budget.text}
             runStatus={live.runStatus}
           />
         </Card>
+        <CommandLogCard live={live} selection={selection} runId={runId} />
       </div>
       <SideStack board={live.board} hosting={live.hosting} selection={selection} />
     </div>
@@ -132,7 +167,8 @@ export function LiveMapPage() {
         subtitle="What each agent is doing right now: pulses are metadata only - names, never content."
         actions={<RunPicker workflows={workflows} runId={runId} onRunId={setRunId} />}
       />
-      {showMissed ? <MissedCard /> : <MapLayout live={live} selection={selection} />}
+      {live.telemetryWarning && <p role="status">{live.telemetryWarning}</p>}
+      {showMissed ? <MissedCard /> : <MapLayout live={live} selection={selection} runId={runId} />}
     </>
   );
 }

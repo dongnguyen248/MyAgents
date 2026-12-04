@@ -56,6 +56,7 @@ export function WorkflowDetailPage() {
 
   const runAgain = async () => {
     setRetryError(undefined);
+    setResumeError(undefined);
     setRetrying(true);
     try {
       const fresh = await retryWorkflow(displayedRunId);
@@ -159,9 +160,17 @@ export function WorkflowDetailPage() {
                 {cancelError}
               </p>
             )}
-            {(resumeError || retryError) && workflow.status === 'FAILED' && (
+            {resumeError && workflow.status === 'FAILED' && (
+              <div className="alert" role="alert">
+                <p>{resumeError}</p>
+                <button type="button" className="btn" onClick={runAgain} disabled={retrying || resuming}>
+                  {retrying ? 'Starting…' : 'Run again'}
+                </button>
+              </div>
+            )}
+            {retryError && workflow.status === 'FAILED' && (
               <p className="alert" role="alert">
-                {resumeError ?? retryError}
+                {retryError}
               </p>
             )}
             <OperatorControls

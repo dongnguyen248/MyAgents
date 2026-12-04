@@ -86,7 +86,7 @@ function DetailRows({ entry }: { entry: MapEntry }) {
       <DetailRow name="Station" value={entry.station} />
       {entry.agentId && <DetailRow name="Agent" value={entry.agentId} />}
       {entry.stepId && <DetailRow name="Step" value={entry.stepId} />}
-      <DetailRow name="Status" value={entry.status} />
+      <DetailRow name="Status" value={entry.outcomeUnknown ? '? Unknown' : entry.status} />
       <DetailRow name="Started" value={entry.startedAt} />
       {entry.endedAt && <DetailRow name="Ended" value={entry.endedAt} />}
       {entry.durationMs !== null && (
