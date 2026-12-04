@@ -117,9 +117,11 @@ The demo serves the API on **127.0.0.1 only** and the API has no
 authentication layer — anyone who can reach the port can use it.
 The dashboard's live map (`ASF_LIVE_MAP`, on by default) shows what
 agents are doing in real time, and its pulses deliberately carry
-metadata only: the last two levels of a file path, a command's name
-without its arguments, and a URL's host without credentials, path
-or query. Even so, treat those names as operator information: do
+metadata only: trusted file labels, command names without arguments,
+and trusted hosts without credentials, path or query. Untrusted file
+and command names and hosts are replaced with generic labels. The
+committed-file trust list is built asynchronously per run; file labels
+remain generic until it is ready. Even so, treat those names as operator information: do
 not rebind the demo to a public interface or forward its port
 beyond the local machine unless you put your own authenticated
 proxy in front of it. `ASF_LIVE_MAP=0` disables the map and its
@@ -138,6 +140,7 @@ variables (or the backend's own settings stores):
 | `ASF_HOSTING_TOKENS_FILE` | Same, for per-project hosting tokens (`hosting-tokens.json`) |
 | `ASF_LOG_LEVEL` | Backend console log level for the `asf` namespace (default INFO) |
 | `ASF_LIVE_MAP` | Live map on the dashboard: on unless set to `0`/`false`/`no`/`off` |
+| `ASF_MAP_EXTRA_COMMANDS` / `ASF_MAP_EXTRA_EXTENSIONS` / `ASF_MAP_EXTRA_HOSTS` / `ASF_MAP_EXTRA_FILES` | Optional comma-separated additions to the live map's trusted label lists; read at startup, requiring a backend restart to change. Each list accepts at most 200 entries of at most 253 characters; invalid entries are discarded. Configure only operator-trusted values. |
 | `ASF_TEST_MARIADB` | Test-only: set to `1` to run the MariaDB integration tests |
 | `ASF_LIVE_GEMINI_API_KEY` / `ASF_LIVE_GEMINI_MODEL` | Test-only: credentials for the opt-in live Gemini tests |
 

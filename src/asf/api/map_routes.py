@@ -12,19 +12,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from asf.agents._shared.security import redact_text, scan_secrets
+from asf.api.service.map_closure import close_unknown_spans
 from asf.api.service.map_hub import MapHub, active_map_hub
+from asf.common.constants.map_delivery import TERMINAL_MAP_RUN_STATUSES
+from asf.common.map_delivery import map_delivery_stats
 
 __all__ = ["register_map_routes"]
 
 _POLL_SECONDS = 0.25
 _HEARTBEAT_POLLS = 60
+_MAX_CHANGE_REQUEST_DIGITS = 18
+_MAX_REPOSITORY_URL_CHARS = 2048
+_REPOSITORY_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+_HOSTNAME = re.compile(r"[a-z0-9.-]+")
 
 
 def _run_status(service: Any, run_id: str) -> str | None:
@@ -54,40 +63,93 @@ def _hosting_link(service: Any, run_id: str) -> dict[str, str] | None:
     run = next((item for item in records if getattr(item, "id", None) == run_id), None)
     if run is None:
         return None
+    repository = _trusted_repository(service, run)
+    if repository is None:
+        return None
     link: dict[str, str] | None = None
     for result in getattr(run, "results", None) or []:
-        link = _change_request_link(getattr(result, "output", None)) or link
+        link = _change_request_link(getattr(result, "output", None), repository) or link
     return link
 
 
-def _change_request_link(output: Any) -> dict[str, str] | None:
+def _trusted_repository(service: Any, run: Any) -> tuple[str, str] | None:
+    profiles = getattr(service, "_project_profiles", None)
+    if not isinstance(profiles, Mapping):
+        return None
+    profile = profiles.get(getattr(run, "project_id", None))
+    if not isinstance(profile, Mapping):
+        return None
+    repository = profile.get("repository")
+    if not isinstance(repository, Mapping):
+        return None
+    provider, url = repository.get("provider"), repository.get("url")
+    if not isinstance(provider, str) or not isinstance(url, str):
+        return None
+    return _repository_base(provider.lower(), url)
+
+
+def _change_request_link(output: Any, repository: tuple[str, str]) -> dict[str, str] | None:
     if not isinstance(output, Mapping):
         return None
     ref = output.get("changeRequest")
     if not isinstance(ref, Mapping):
         return None
-    url, number = ref.get("url"), ref.get("id")
-    if not isinstance(url, str):
+    number = ref.get("id")
+    if isinstance(number, bool) or not isinstance(number, (str, int)):
         return None
-    clean = _clean_url(url)
-    if clean is None or number is None or str(number) == "":
+    number = str(number)
+    if not number.isascii() or not number.isdecimal() or len(number) > _MAX_CHANGE_REQUEST_DIGITS:
         return None
-    return {"url": clean, "number": str(number)}
+    if int(number) < 1:
+        return None
+    base, provider = repository
+    path = "pull" if provider == "github" else "-/merge_requests"
+    return {"url": f"{base}/{path}/{number}", "number": number}
 
 
-def _clean_url(url: str) -> str | None:
-    """Scheme + host + port + path only: a provider URL can carry
-    credentials in its userinfo and tokens in its query or fragment,
-    and none of those may reach the snapshot."""
+def _repository_base(provider: str, url: str) -> tuple[str, str] | None:
+    if provider not in ("github", "gitlab") or len(url) > _MAX_REPOSITORY_URL_CHARS:
+        return None
     try:
         parts = urlsplit(url)
+        if scan_secrets(url, "map") or redact_text(url) != url:
+            return None
+    except Exception:
+        return None
+    origin = _repository_origin(parts)
+    path = _repository_path(provider, parts.path)
+    if origin is None or path is None:
+        return None
+    return origin + path, provider
+
+
+def _repository_origin(parts: SplitResult) -> str | None:
+    host = parts.hostname
+    if parts.scheme not in ("https", "http") or not host:
+        return None
+    if host != "::1" and (len(host) > 253 or not _HOSTNAME.fullmatch(host)):
+        return None
+    try:
         port = parts.port
     except ValueError:
         return None
-    if parts.scheme not in ("https", "http") or not parts.hostname:
+    netloc = "[::1]" if host == "::1" else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    return urlunsplit((parts.scheme, netloc, "", "", ""))
+
+
+def _repository_path(provider: str, path: str) -> str | None:
+    segments = path.strip("/").removesuffix(".git").split("/")
+    if len(segments) < 2 or (provider == "github" and len(segments) != 2):
         return None
-    netloc = parts.hostname if port is None else f"{parts.hostname}:{port}"
-    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    invalid = any(
+        segment in ("", ".", "..") or not _REPOSITORY_SEGMENT.fullmatch(segment)
+        for segment in segments
+    )
+    if invalid:
+        return None
+    return "/" + "/".join(segments)
 
 
 def _snapshot_payload(service: Any, hub: MapHub, run_id: str) -> dict[str, Any] | None:
@@ -95,14 +157,22 @@ def _snapshot_payload(service: Any, hub: MapHub, run_id: str) -> dict[str, Any] 
     if status is None and not hub.has_run(run_id):
         return None
     events, _ = hub.snapshot(run_id)
+    if status in TERMINAL_MAP_RUN_STATUSES:
+        events = close_unknown_spans(events)
+    dropped, protected, paused = map_delivery_stats(run_id, hub)
     return {
         "runId": run_id,
         "status": status or "UNKNOWN",
         "tracked": hub.has_run(run_id),
+        "partial": hub.is_partial(run_id),
+        "reason": hub.rejection_reason(run_id),
         "budget": hub.budget(run_id),
         "counters": hub.counters(run_id),
         "hosting": _hosting_link(service, run_id),
         "events": [event.to_contract() for event in events],
+        "droppedEvents": dropped,
+        "droppedProtectedEvents": protected,
+        "telemetryPaused": paused,
     }
 
 

@@ -12,6 +12,7 @@ the model call that produced the rejected output.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 
 from asf.contracts.map_events import MapEvent, MapPhase, MapStatus, clean_label
@@ -28,6 +29,7 @@ __all__ = [
 
 INVALID_RESPONSE_CODE = "LLM_INVALID_RESPONSE"
 TASK_STRUCTURE_REJECTED_LABEL = "rejected: invalid task structure"
+_SECTION_LABEL = re.compile(r"rejected: missing [0-9]+/[0-9]+ sections(?:, retrying)?")
 
 
 def _agent_event(
@@ -100,12 +102,18 @@ def emit_output_rejected(request: AgentRequest, label: str) -> None:
         return
     stamped = event.model_copy(
         update={
-            "label": clean_label(label),
+            "label": _rejected_label(label),
             "error_code": INVALID_RESPONSE_CODE,
             "attempt": context.calls or None,
         }
     )
     emit_safely(default_map_tap(), stamped)
+
+
+def _rejected_label(label: str) -> str:
+    if label == TASK_STRUCTURE_REJECTED_LABEL or _SECTION_LABEL.fullmatch(label):
+        return clean_label(label)
+    return "rejected: invalid output"
 
 
 def _result_status(result: AgentResult) -> MapStatus:

@@ -29,7 +29,12 @@ from asf.models.counting import (
     track_model_calls,
 )
 from asf.models.errors import ModelGatewayError
-from asf.models.map_tap import MapTapGateway, default_map_tap, map_call_context
+from asf.models.map_tap import (
+    MapTapGateway,
+    default_map_tap,
+    default_model_map_labels,
+    map_call_context,
+)
 from asf.models.ports import ModelGateway
 
 logger = logging.getLogger(__name__)
@@ -354,7 +359,7 @@ class BaseAgent(ABC):
             models = runtime.models
             tap = default_map_tap()
             if tap is not None:
-                models = MapTapGateway(models, tap)
+                models = MapTapGateway(models, tap, labels=default_model_map_labels())
             runtime = AgentRuntime(
                 models=CountingGateway(models),
                 clock=runtime.clock,

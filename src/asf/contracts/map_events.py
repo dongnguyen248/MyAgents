@@ -14,13 +14,14 @@ from pathlib import PurePath
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from asf.contracts.models import ContractModel
 
 __all__ = [
     "MAX_LABEL_CHARS",
     "MapEvent",
+    "MapAction",
     "MapEventType",
     "MapPhase",
     "MapStation",
@@ -49,10 +50,15 @@ MapStation = Literal[
 MapEventType = Literal["agent", "model", "step", "gate", "run", "tool"]
 MapPhase = Literal["start", "end", "moment"]
 MapStatus = Literal["running", "ok", "error", "blocked"]
+MapAction = Literal[
+    "read", "list", "create", "modify", "delete", "run", "test", "think", "fetch", "gate", "commit"
+]
 
 
 class MapEvent(ContractModel):
     """One pulse on the live map: a start, an end, or a moment."""
+
+    model_config = ConfigDict(frozen=True)
 
     id: str = Field(min_length=1)
     ts: AwareDatetime
@@ -75,6 +81,32 @@ class MapEvent(ContractModel):
     attempt: int | None = Field(default=None, ge=1)
     prompt_chars: int | None = Field(default=None, ge=0)
     error_code: str | None = None
+    action: MapAction | None = None
+    lines_added: int | None = Field(default=None, ge=0)
+    lines_removed: int | None = Field(default=None, ge=0)
+    progress: int | None = Field(default=None, ge=0, le=100)
+    tests_passed: int | None = Field(default=None, ge=0)
+    tests_failed: int | None = Field(default=None, ge=0)
+    tests_skipped: int | None = Field(default=None, ge=0)
+    tests_total: int | None = Field(default=None, ge=0)
+    command_index: int | None = Field(default=None, ge=1)
+    command_total: int | None = Field(default=None, ge=1)
+    timeout_seconds: int | None = Field(default=None, ge=1)
+    metadata_update: bool | None = None
+    dropped_events: int | None = Field(default=None, ge=0)
+    dropped_protected_events: int | None = Field(default=None, ge=0)
+    outcome_unknown: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_metadata(self) -> MapEvent:
+        counts = (self.tests_passed, self.tests_failed, self.tests_skipped)
+        if self.tests_total is not None and sum(count or 0 for count in counts) > self.tests_total:
+            raise ValueError("test counts exceed total")
+        if self.metadata_update and self.phase != "moment":
+            raise ValueError("metadata updates require moment phase")
+        if self.outcome_unknown and self.phase != "end":
+            raise ValueError("unknown outcomes require end phase")
+        return self
 
 
 _KEPT_CATEGORIES = frozenset(

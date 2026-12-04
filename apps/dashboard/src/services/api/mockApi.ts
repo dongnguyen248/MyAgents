@@ -13,6 +13,7 @@ import type { ActivityEvent } from '../../types/activity';
 import type { Agent } from '../../types/agent';
 import type { LlmProfile, LlmProfileInput } from '../../types/llm';
 import type { Approval, ApprovalStatus } from '../../types/approval';
+import type { MapEvent, MapSnapshot } from '../../types/map';
 import type { Project, ProjectBranches, ProjectProfileInput } from '../../types/project';
 import type { StartRunInput, Task } from '../../types/task';
 import type { RunDiagnostics, StepState, Workflow, WorkflowCurrentActivity, WorkflowStep, WorkflowStepId, WorkflowWaiting } from '../../types/workflow';
@@ -323,6 +324,40 @@ const mockSkillOverrides: Record<string, string[]> = {};
 const mockRuleOverrides: Record<string, string[]> = {};
 const mockModelSettings = { provider: 'scripted', model: '', baseUrl: '', keyConfigured: false,
   agentModels: {} as Record<string, string>, agentConnections: {} as Record<string, import('../../types/agentSetup').AgentConnection> };
+
+function mockMapEvents(runId: string): MapEvent[] {
+  const ts = new Date().toISOString();
+  return [
+    { id: `${runId}:1`, ts, runId, spanId: `${runId}:s1`, type: 'tool', station: 'files', phase: 'end', status: 'ok', label: 'src/app.py', action: 'modify', linesAdded: 4, linesRemoved: 1, durationMs: 12 },
+    { id: `${runId}:2`, ts, runId, spanId: `${runId}:s2`, type: 'tool', station: 'shell', phase: 'end', status: 'blocked', label: 'pytest', action: 'test', outcomeUnknown: true, durationMs: 1200 },
+    { id: `${runId}:3`, ts, runId, spanId: `${runId}:s3`, type: 'model', station: 'model', phase: 'end', status: 'ok', label: 'fake-model', action: 'think', promptTokens: 400, completionTokens: 100, durationMs: 320 },
+  ];
+}
+
+const MOCK_REJECTED_INDEX = 3;
+const MOCK_DROPPED_EVENTS = 7;
+
+function mockMapSnapshot(workflow: Workflow, index: number): MapSnapshot {
+  const runId = workflow.id;
+  if (index === MOCK_REJECTED_INDEX) {
+    return {
+      runId, status: workflow.status, tracked: false, partial: false, reason: 'capacity',
+      budget: { usedTokens: 0, limitTokens: 1000, usedCalls: 0, limitCalls: 10, partial: false },
+      counters: { stations: {}, agents: {}, errors: {} }, hosting: null, events: [],
+      droppedEvents: null, droppedProtectedEvents: null, telemetryPaused: true,
+    };
+  }
+  const partial = index === 1;
+  const dropped = index === 2 ? MOCK_DROPPED_EVENTS : 0;
+  const droppedProtected = index === 2 ? 2 : 0;
+  return {
+    runId, status: workflow.status, tracked: true, partial, reason: null,
+    budget: { usedTokens: 500, limitTokens: 1000, usedCalls: 1, limitCalls: 10, partial },
+    counters: { stations: { files: 1, shell: 1, model: 1 }, agents: {}, errors: {} },
+    hosting: null, events: mockMapEvents(runId),
+    droppedEvents: dropped, droppedProtectedEvents: droppedProtected, telemetryPaused: index === 2,
+  };
+}
 
 export const mockApi: FactoryApi = {
   listAgents: () => delay(agents.map(withProfile)),
@@ -904,8 +939,13 @@ export const mockApi: FactoryApi = {
     return () => clearInterval(timer);
   },
 
-  // The live map exists only on the real backend; mock mode has no pulses.
-  getMapSnapshot: () => delay(undefined),
+  getMapSnapshot: (runId) => {
+    const index = workflowStore.findIndex((item) => item.id === runId);
+    if (index < 0) {
+      return delay(undefined);
+    }
+    return delay(mockMapSnapshot(workflowStore[index], index));
+  },
 
   subscribeMapEvents: () => () => undefined,
 

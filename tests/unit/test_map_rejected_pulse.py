@@ -26,6 +26,7 @@ from asf.contracts.map_events import MapEvent
 from asf.contracts.models import AgentRequest, Artifact
 from asf.models.fake import ScriptedModelGateway
 from asf.models.map_tap import map_call_context, set_default_map_clock, set_default_map_tap
+from tests.unit.map_delivery_helpers import wait_for_map_delivery
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 T_START = datetime(2026, 11, 23, 9, 0, 0, tzinfo=UTC)
@@ -39,10 +40,15 @@ PROJECT = {
 
 class RecordingTap:
     def __init__(self) -> None:
-        self.events: list[MapEvent] = []
+        self._events: list[MapEvent] = []
 
     def emit(self, event: MapEvent) -> None:
-        self.events.append(event)
+        self._events.append(event)
+
+    @property
+    def events(self) -> list[MapEvent]:
+        wait_for_map_delivery()
+        return self._events
 
 
 def counter_id(prefix: str = "gen-"):
@@ -125,6 +131,13 @@ class RejectedPulseBase(unittest.TestCase):
     def execute(self, agent: Any, request: AgentRequest) -> Any:
         with map_call_context(request, T_START):
             return agent.execute(request)
+
+    def test_freeform_rejection_label_is_not_exposed(self) -> None:
+        request = make_request("agent-spec", [], {})
+        secret = "PRIVATE-NOTE-SYNTHETIC"
+        with map_call_context(request, T_START):
+            emit_output_rejected(request, secret)
+        self.assertNotIn(secret, self.rejected()[0].label)
 
 
 class SpecRejectedPulseTests(RejectedPulseBase):

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from asf.common.constants.limits import (
     DEFAULT_COMMAND_TIMEOUT_SECONDS,
@@ -26,6 +27,56 @@ __all__ = [
 
 
 @dataclass(frozen=True)
+class CommandObservation:
+    index: int
+    phase: Literal["start", "end"]
+    exit_code: int | None = None
+    duration_ms: int | None = None
+    timed_out: bool = False
+    skipped: bool = False
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class FileTiming:
+    at: datetime
+    duration_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class FileObservation:
+    path: str
+    operation: Literal["create", "modify", "delete"]
+    phase: Literal["start", "end", "moment"]
+    error_code: str | None = None
+    lines_added: int | None = None
+    lines_removed: int | None = None
+    timing: FileTiming | None = None
+
+
+@dataclass(frozen=True)
+class MapCommandCallback:
+    callback: Callable[[CommandObservation], None]
+
+    def __call__(self, observation: CommandObservation) -> None:
+        self.callback(observation)
+
+
+@dataclass(frozen=True)
+class MapFileCallback:
+    callback: Callable[[FileObservation], None]
+    moment_factory: Callable[[str], Callable[[FileObservation], None] | None] | None = None
+
+    def __call__(self, observation: FileObservation) -> None:
+        self.callback(observation)
+
+    def for_moment(self, path: str) -> Callable[[FileObservation], None] | None:
+        if self.moment_factory is not None:
+            return self.moment_factory(path)
+        return self
+
+
+@dataclass(frozen=True)
 class SandboxRunOptions:
     """Execution options for sandbox runs beyond the 4-param port signature."""
 
@@ -34,6 +85,8 @@ class SandboxRunOptions:
     on_progress: Callable[[dict[str, Any]], None] | None = None
     progress_interval_seconds: float = 15.0
     cancel_event: Any = None
+    on_command: Callable[[CommandObservation], None] | None = None
+    on_file: Callable[[FileObservation], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -97,7 +150,7 @@ class FileTooLargeError(RepositoryError):
 
     def __init__(self, path: str, ref: str, max_bytes: int) -> None:
         super().__init__(
-            f"File '{path}' at ref '{ref}' exceeds maximum size of {max_bytes} bytes",
+            f"File '{safe_path_label(path)}' exceeds maximum size of {max_bytes} bytes",
             path=path,
             ref=ref,
         )
@@ -109,10 +162,22 @@ class FileNotFoundInRepository(RepositoryError):
 
     def __init__(self, path: str, ref: str) -> None:
         super().__init__(
-            f"File '{path}' not found at ref '{ref}'",
+            f"File '{safe_path_label(path)}' not found",
             path=path,
             ref=ref,
         )
+
+
+def safe_command_name(value: str) -> str:
+    from asf.tools.map_label_policy import load_label_policy
+
+    return load_label_policy({}).command(value)
+
+
+def safe_path_label(value: str) -> str:
+    from asf.tools.map_label_policy import load_label_policy
+
+    return load_label_policy({}).file(value, None)
 
 
 @dataclass(frozen=True)
@@ -140,13 +205,26 @@ class SandboxFailure:
         if self.errno is not None:
             details["errno"] = self.errno
         if self.command_name is not None:
-            details["commandName"] = self.command_name
+            details["commandName"] = safe_command_name(self.command_name)
         if self.cwd is not None:
-            details["cwd"] = str(self.cwd)
+            details["cwd"] = safe_path_label(str(self.cwd))
             details["cwdExists"] = self.cwd.is_dir()
         if self.elapsed_ms is not None:
             details["elapsedMs"] = self.elapsed_ms
         return details
+
+
+def _safe_sandbox_message(
+    message: str, command: CommandSpec | None, cwd: object, details: dict[str, Any] | None
+) -> str:
+    if isinstance(cwd, str) and cwd:
+        message = message.replace(cwd, safe_path_label(cwd))
+    command_name = details.get("commandName") if details is not None else None
+    names = (command_name, command.argv[0] if command and command.argv else None)
+    for name in names:
+        if isinstance(name, str) and name:
+            message = message.replace(name, safe_command_name(name))
+    return message
 
 
 class SandboxError(Exception):
@@ -160,10 +238,18 @@ class SandboxError(Exception):
         details: dict[str, Any] | None = None,
         failure: SandboxFailure | None = None,
     ) -> None:
-        super().__init__(message)
+        raw_cwd = details.get("cwd") if details is not None else None
+        if failure is not None and failure.cwd is not None:
+            raw_cwd = str(failure.cwd)
+        super().__init__(_safe_sandbox_message(message, command, raw_cwd, details))
         self.command = command
         if details is not None:
             self.details: dict[str, Any] = dict(details)
+            if isinstance(raw_cwd, str):
+                self.details["cwd"] = safe_path_label(raw_cwd)
+            name = self.details.get("commandName")
+            if isinstance(name, str):
+                self.details["commandName"] = safe_command_name(name)
         elif failure is not None:
             self.details = failure.details()
         else:
@@ -174,7 +260,7 @@ def missing_working_directory(root: Path, command: CommandSpec) -> SandboxError:
     """The spawn working directory is gone — a distinct start failure."""
     name = command.argv[0] if command.argv else None
     return SandboxError(
-        f"Working directory does not exist: {root} "
+        f"Working directory does not exist: {safe_path_label(str(root))} "
         "(it may have been moved or removed; one possible cause is "
         "antivirus software)",
         command=command,
@@ -186,9 +272,9 @@ def spawn_failure(
     error: OSError, command: CommandSpec, root: Path, elapsed_ms: int
 ) -> SandboxError:
     """A process that could not be started, with the OS cause attached."""
-    name = command.argv[0] if command.argv else ""
+    name = safe_command_name(command.argv[0] if command.argv else "")
     return SandboxError(
-        f"Could not run command {name!r}: {error}",
+        f"Could not run command {name!r}: {type(error).__name__}",
         command=command,
         failure=SandboxFailure(
             "start",
@@ -203,7 +289,7 @@ def spawn_failure(
 
 def capture_failure(command: CommandSpec, root: Path, elapsed_ms: int) -> SandboxError:
     """A started process whose output pipes could not be read."""
-    name = command.argv[0] if command.argv else ""
+    name = safe_command_name(command.argv[0] if command.argv else "")
     return SandboxError(
         f"Could not capture output of {name!r}",
         command=command,
@@ -230,7 +316,7 @@ class CommandTimeoutError(SandboxError):
     """Raised when a command exceeds its timeout."""
 
     def __init__(self, command: CommandSpec) -> None:
-        name = command.argv[0] if command.argv else ""
+        name = safe_command_name(command.argv[0] if command.argv else "")
         super().__init__(
             f"Command timed out after {command.timeout_seconds}s: {name}",
             command=command,

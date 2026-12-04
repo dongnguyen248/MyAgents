@@ -46,7 +46,7 @@ from asf.api.service.review_state import (
     project_approval_fields,
     review_status,
 )
-from asf.api.service.status_fallback import engine_status, waiting_fallthrough
+from asf.api.service.status_fallback import engine_status, stalled_reason, waiting_fallthrough
 from asf.approval.errors import ApprovalError
 from asf.contracts.models import ActivityEvent
 from asf.orchestrator.ci_push_state import run_traceability_fields
@@ -515,11 +515,7 @@ class QueriesMixin(QueueMixin):
         if self._is_stalled(run, status):
             waiting["kind"] = "STALLED"
             waiting["suggestedActions"] = ["adopt", "cancel"]
-            waiting["reason"] = (
-                "Step in flight longer than the watchdog limit"
-                if run.in_flight is not None
-                else "No drive is advancing this run"
-            )
+            waiting["reason"] = stalled_reason(run, self._driver_info.get(run.id))
             return waiting
         # RUNNING and none of the waits above: a step is in flight
         # or the run is between ticks of an active drive.

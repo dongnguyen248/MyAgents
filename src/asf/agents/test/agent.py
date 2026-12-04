@@ -45,6 +45,7 @@ from asf.tools.ports import (
     SandboxPort,
     SandboxResult,
     SandboxRunOptions,
+    safe_command_name,
 )
 
 MAX_COMMANDS = 20
@@ -187,7 +188,9 @@ def _sandbox_details(error: SandboxError, *, phase: str) -> dict[str, Any]:
     details.setdefault("phase", phase)
     details.setdefault("exceptionType", type(error).__name__)
     if error.command is not None and error.command.argv:
-        details.setdefault("commandName", error.command.argv[0])
+        details["commandName"] = safe_command_name(error.command.argv[0])
+    elif isinstance(details.get("commandName"), str):
+        details["commandName"] = safe_command_name(details["commandName"])
     return details
 
 
@@ -205,10 +208,18 @@ def _timeout_failure(error: BaseException) -> AgentExecutionError:
     )
 
 
+def _sandbox_message(error: SandboxError) -> str:
+    message = str(error)
+    if error.command is not None and error.command.argv and error.command.argv[0]:
+        command = error.command.argv[0]
+        message = message.replace(command, safe_command_name(command))
+    return _redact(message)
+
+
 def _apply_failure(error: SandboxApplyError) -> AgentExecutionError:
     return AgentExecutionError(
         "SANDBOX_APPLY_FAILED",
-        _redact(str(error)),
+        _sandbox_message(error),
         AgentErrorOptions(retryable=False, details=_sandbox_details(error, phase="start")),
     )
 
@@ -217,7 +228,7 @@ def _sandbox_failure(error: BaseException) -> AgentExecutionError:
     if isinstance(error, SandboxError):
         return AgentExecutionError(
             "SANDBOX_ERROR",
-            _redact(str(error)),
+            _sandbox_message(error),
             AgentErrorOptions(details=_sandbox_details(error, phase="start")),
         )
     return AgentExecutionError(

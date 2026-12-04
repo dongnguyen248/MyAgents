@@ -59,7 +59,9 @@ function FeedRowItem({
         className={entry.spanId === selectedSpanId ? 'lm-row selected' : 'lm-row'}
         onClick={() => onSelect(entry)}
       >
-        <span className={`lm-symbol ${entry.status}`}>{statusSymbol(entry.status)}</span>
+        <span className={`lm-symbol ${entry.outcomeUnknown ? 'unknown' : entry.status}`}>
+          {entry.outcomeUnknown ? '? Unknown' : statusSymbol(entry.status)}
+        </span>
         <span className="lm-dot" style={{ background: agentColor(entry.agentId) }} />
         <span className="lm-row-label">{entry.label}</span>
         {row.times > 1 && <span className="lm-fold">+{row.times - 1}</span>}

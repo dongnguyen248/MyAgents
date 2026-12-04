@@ -61,6 +61,15 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("jwt_token", re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")),
 ]
 
+_LABEL_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "sensitive_label",
+        re.compile(
+            r"(?i)(?:^|[._/-])(?:secret|password|token|api[_-]?key)(?:[._/-][A-Za-z0-9_-]+)+"
+        ),
+    ),
+]
+
 
 _MATCH_PREVIEW_CHARS = 50
 _MIN_AWS_SECRET_DISTINCT_CHARS = 8
@@ -112,6 +121,7 @@ def scan_secrets(
     file_path: str,
     *,
     exclude_patterns: list[re.Pattern[str]] | None = None,
+    strict_labels: bool = False,
 ) -> list[SecretMatch]:
     """Scan content for potential secrets.
 
@@ -119,11 +129,14 @@ def scan_secrets(
         content: The file content to scan.
         file_path: Path of the file (for reporting).
         exclude_patterns: Optional list of regex patterns to exclude from matches.
+        strict_labels: Also reject suspicious credential-like map labels.
 
     Returns:
         List of SecretMatch objects for detected secrets.
     """
-    context = _ScanContext(file_path=file_path, exclude_patterns=exclude_patterns)
+    context = _ScanContext(
+        file_path=file_path, exclude_patterns=exclude_patterns, strict_labels=strict_labels
+    )
     matches: list[SecretMatch] = []
     for line_num, line in enumerate(content.splitlines(), 1):
         matches.extend(_line_matches(line, line_num, context))
@@ -134,11 +147,15 @@ def scan_secrets(
 class _ScanContext:
     file_path: str
     exclude_patterns: list[re.Pattern[str]] | None
+    strict_labels: bool = False
 
 
 def _line_matches(line: str, line_num: int, context: _ScanContext) -> list[SecretMatch]:
     matches: list[SecretMatch] = []
-    for pattern_name, pattern in SECRET_PATTERNS:
+    patterns = (
+        [*SECRET_PATTERNS, *_LABEL_SECRET_PATTERNS] if context.strict_labels else SECRET_PATTERNS
+    )
+    for pattern_name, pattern in patterns:
         for match in pattern.finditer(line):
             matched = match.group(0)
             if _excluded(matched, context.exclude_patterns):

@@ -10,6 +10,52 @@ import type { MapCounters, MapEvent, MapStationId, MapStatus } from '../types/ma
 const PERCENT_WHOLE = 100;
 const MS_PER_SECOND = 1000;
 const DEFAULT_FEED_LIMIT = 16;
+const MAX_SEEN_EVENT_IDS = 1000;
+const TERMINAL_RUN_STATUSES = new Set([
+  'COMPLETED',
+  'COMPLETED_WITH_WARNINGS',
+  'FAILED',
+  'CANCELLED',
+  'BLOCKED',
+]);
+
+const MAP_METADATA_FIELDS = [
+  'linesAdded',
+  'linesRemoved',
+  'progress',
+  'testsPassed',
+  'testsFailed',
+  'testsSkipped',
+  'testsTotal',
+  'commandIndex',
+  'commandTotal',
+  'timeoutSeconds',
+] as const;
+type MapMetadataField = (typeof MAP_METADATA_FIELDS)[number];
+type MapMetadata = Partial<Record<MapMetadataField, number>>;
+type MapMetadataTimes = Partial<Record<MapMetadataField, string>>;
+
+function mergeMapMetadata(
+  current: MapMetadata,
+  previousTimes: MapMetadataTimes,
+  event: MapEvent,
+): { values: MapMetadata; times: MapMetadataTimes } {
+  const values: MapMetadata = {};
+  const times = { ...previousTimes };
+  for (const field of MAP_METADATA_FIELDS) {
+    const oldValue = current[field];
+    if (oldValue !== undefined) {
+      values[field] = oldValue;
+    }
+    const value = event[field];
+    const previous = times[field];
+    if (value != null && (!previous || Date.parse(event.ts) >= Date.parse(previous))) {
+      values[field] = value;
+      times[field] = event.ts;
+    }
+  }
+  return { values, times };
+}
 
 const SPOKE_BASE_WIDTH = 1.5;
 const SPOKE_MAX_BONUS = 4;
@@ -20,7 +66,7 @@ export function spokeWidth(total: number): number {
   return SPOKE_BASE_WIDTH + bonus;
 }
 
-export interface MapEntry {
+export interface MapEntry extends MapMetadata {
   spanId: string;
   type: MapEvent['type'];
   station: MapStationId;
@@ -36,10 +82,14 @@ export interface MapEntry {
   errorCode: string | null;
   promptTokens: number;
   completionTokens: number;
+  action?: MapEvent['action'];
+  outcomeUnknown?: boolean;
+  metadataTimes?: MapMetadataTimes;
 }
 
 export interface BoardState {
   entries: MapEntry[];
+  seenEventIds?: string[];
 }
 
 export interface StationCount {
@@ -95,7 +145,31 @@ export function emptyBoard(): BoardState {
   return { entries: [] };
 }
 
+export function telemetryWarning(
+  dropped: number | null,
+  droppedProtected: number | null,
+  paused: boolean,
+): string | null {
+  if (dropped === null || droppedProtected === null) {
+    return paused
+      ? 'Telemetry unavailable; drop counts unknown.'
+      : 'Telemetry incomplete; drop counts unknown.';
+  }
+  if (!paused && dropped === 0 && droppedProtected === 0) {
+    return null;
+  }
+  let message = paused ? 'Telemetry paused; log incomplete' : 'Log incomplete';
+  if (droppedProtected > 0) {
+    message += '; endings or errors may be missing';
+  }
+  if (dropped > 0) {
+    message += ` (${dropped} events dropped)`;
+  }
+  return `${message}.`;
+}
+
 function entryFrom(event: MapEvent): MapEntry {
+  const metadata = mergeMapMetadata({}, {}, event);
   return {
     spanId: event.spanId,
     type: event.type,
@@ -106,16 +180,21 @@ function entryFrom(event: MapEvent): MapEntry {
     label: event.label,
     status: event.status,
     startedAt: event.ts,
-    endedAt: event.phase === 'moment' ? event.ts : null,
+    endedAt: event.phase === 'start' ? null : event.ts,
     durationMs: event.durationMs ?? null,
     model: event.model ?? null,
     errorCode: event.errorCode ?? null,
     promptTokens: event.promptTokens ?? 0,
     completionTokens: event.completionTokens ?? 0,
+    action: event.action,
+    outcomeUnknown: event.outcomeUnknown === true,
+    ...metadata.values,
+    metadataTimes: metadata.times,
   };
 }
 
 function closeEntry(entry: MapEntry, event: MapEvent): MapEntry {
+  const metadata = mergeMapMetadata(entry, entry.metadataTimes ?? {}, event);
   return {
     ...entry,
     status: event.status,
@@ -126,18 +205,64 @@ function closeEntry(entry: MapEntry, event: MapEvent): MapEntry {
     errorCode: event.errorCode ?? entry.errorCode,
     promptTokens: event.promptTokens ?? entry.promptTokens,
     completionTokens: event.completionTokens ?? entry.completionTokens,
+    action: event.action ?? entry.action,
+    outcomeUnknown: event.outcomeUnknown === true,
+    ...metadata.values,
+    metadataTimes: metadata.times,
   };
 }
 
-export function applyMapEvent(board: BoardState, event: MapEvent): BoardState {
+function shouldIgnoreUnknownEnd(board: BoardState, event: MapEvent): boolean {
+  if (event.outcomeUnknown !== true) {
+    return false;
+  }
+  const entry = board.entries.find((candidate) => candidate.spanId === event.spanId);
+  return entry !== undefined && entry.endedAt !== null && !entry.outcomeUnknown;
+}
+
+function closeOpenEntries(board: BoardState, at: string): BoardState {
+  return {
+    ...board,
+    entries: board.entries.map((entry) => {
+      if (entry.endedAt !== null) {
+        return entry;
+      }
+      return { ...entry, status: 'blocked', endedAt: at, outcomeUnknown: true };
+    }),
+  };
+}
+
+export function reconcileTerminalSnapshot(
+  board: BoardState,
+  status: string,
+  at: string,
+): BoardState {
+  if (!TERMINAL_RUN_STATUSES.has(status)) {
+    return board;
+  }
+  return closeOpenEntries(board, at);
+}
+
+function applyKnownEvent(board: BoardState, event: MapEvent): BoardState {
+  if (event.metadataUpdate === true) {
+    const index = board.entries.findIndex((entry) => entry.spanId === event.spanId);
+    if (index === -1) {
+      return board;
+    }
+    const entries = board.entries.slice();
+    const entry = entries[index];
+    const metadata = mergeMapMetadata(entry, entry.metadataTimes ?? {}, event);
+    entries[index] = { ...entry, ...metadata.values, metadataTimes: metadata.times };
+    return { ...board, entries };
+  }
   if (event.phase === 'end') {
     const index = board.entries.findIndex((e) => e.spanId === event.spanId);
     if (index === -1) {
-      return { entries: [...board.entries, entryFrom(event)] };
+      return { ...board, entries: [...board.entries, entryFrom(event)] };
     }
     const entries = board.entries.slice();
     entries[index] = closeEntry(entries[index], event);
-    return { entries };
+    return { ...board, entries };
   }
   if (event.phase === 'start') {
     const exists = board.entries.some((e) => e.spanId === event.spanId);
@@ -145,7 +270,22 @@ export function applyMapEvent(board: BoardState, event: MapEvent): BoardState {
       return board;
     }
   }
-  return { entries: [...board.entries, entryFrom(event)] };
+  return { ...board, entries: [...board.entries, entryFrom(event)] };
+}
+
+export function applyMapEvent(board: BoardState, event: MapEvent): BoardState {
+  const seen = board.seenEventIds ?? [];
+  if (seen.includes(event.id)) {
+    return board;
+  }
+  if (shouldIgnoreUnknownEnd(board, event)) {
+    return board;
+  }
+  let next = applyKnownEvent(board, event);
+  if (event.type === 'run' && event.phase === 'moment' && event.status !== 'running') {
+    next = closeOpenEntries(next, event.ts);
+  }
+  return { ...next, seenEventIds: [...seen.slice(-(MAX_SEEN_EVENT_IDS - 1)), event.id] };
 }
 
 export function applyMapEvents(board: BoardState, events: MapEvent[]): BoardState {
@@ -276,7 +416,7 @@ export function stationCounts(board: BoardState, counters?: MapCounters | null):
     if (entry.status === 'running') {
       current.running += 1;
     }
-    if (entry.status === 'error' || entry.status === 'blocked') {
+    if (!entry.outcomeUnknown && (entry.status === 'error' || entry.status === 'blocked')) {
       current.faults += 1;
     }
     counts[entry.station] = current;
@@ -341,7 +481,7 @@ export function agentStates(board: BoardState): AgentState[] {
     current.lastLabel = entry.label;
     if (entry.status === 'running') {
       current.status = 'running';
-    } else if (entry.status === 'error' || entry.status === 'blocked') {
+    } else if (!entry.outcomeUnknown && (entry.status === 'error' || entry.status === 'blocked')) {
       current.status = 'failed';
     }
     byAgent.set(entry.agentId, current);
@@ -358,6 +498,26 @@ export function budgetPercent(usedTokens: number, limitTokens: number | null): n
     return null;
   }
   return Math.min(PERCENT_WHOLE, Math.round((usedTokens / limitTokens) * PERCENT_WHOLE));
+}
+
+const TOKENS_PER_K = 1000;
+
+export function formatBudgetText(
+  usedTokens: number,
+  limitTokens: number | null,
+  partial?: boolean | null,
+): string {
+  if (partial) {
+    return '?';
+  }
+  const percent = budgetPercent(usedTokens, limitTokens);
+  if (percent !== null) {
+    return `${percent}%`;
+  }
+  if (usedTokens >= TOKENS_PER_K) {
+    return `${(usedTokens / TOKENS_PER_K).toFixed(1)}k`;
+  }
+  return `${usedTokens}`;
 }
 
 export function formatDuration(durationMs: number | null): string {

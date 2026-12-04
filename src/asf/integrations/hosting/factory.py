@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from asf.integrations.hosting.github import GitHubProvider
 from asf.integrations.hosting.gitlab import GitLabProvider
@@ -28,6 +28,15 @@ from asf.integrations.hosting.ports import HostingError, HostingProvider
 __all__ = ["build_provider", "DEFAULT_TOKEN_ENVS"]
 
 DEFAULT_TOKEN_ENVS = {"gitlab": "ASF_GITLAB_TOKEN", "github": "ASF_GITHUB_TOKEN"}
+
+
+def _parse_repository_url(url: str) -> SplitResult:
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise HostingError("Repository URL is not a valid http(s) URL")
+    if parsed.username or parsed.password:
+        raise HostingError("Repository URL must not embed credentials")
+    return parsed
 
 
 def build_provider(
@@ -45,16 +54,12 @@ def build_provider(
     url = str(repository.get("url") or "").strip()
     if not url:
         return None
-    parsed = urlsplit(url)
-    if parsed.scheme not in ("https", "http") or not parsed.hostname:
-        raise HostingError(
-            f"Repository URL is not a valid http(s) URL: {url!r}",
-        )
+    parsed = _parse_repository_url(url)
     path = parsed.path.strip("/")
     if path.endswith(".git"):
         path = path[: -len(".git")]
     if not path:
-        raise HostingError(f"Repository URL has no project path: {url!r}")
+        raise HostingError("Repository URL has no project path")
 
     env = os.environ if environ is None else environ
     token_env = str(repository.get("tokenEnv") or DEFAULT_TOKEN_ENVS[provider_name])
@@ -76,7 +81,7 @@ def build_provider(
     segments = path.split("/")
     if len(segments) != 2:
         raise HostingError(
-            f"GitHub repository URL must look like <host>/<owner>/<repo>: {url!r}",
+            "GitHub repository URL must look like <host>/<owner>/<repo>",
         )
     api_base = "https://api.github.com" if parsed.hostname == "github.com" else f"{origin}/api/v3"
     return GitHubProvider(api_base, segments[0], segments[1], token, transport)

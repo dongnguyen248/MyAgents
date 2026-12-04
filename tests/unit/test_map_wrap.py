@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 import unittest
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from asf.contracts.map_events import MapEvent
 from asf.contracts.models import AgentRequest
@@ -11,14 +16,21 @@ from asf.integrations.hosting.http import HttpResponse
 from asf.integrations.hosting.ports import HostingError
 from asf.models.map_tap import map_call_context, set_default_map_tap
 from asf.tools.changeset import ChangeSet, FileChange
+from asf.tools.local import LocalSandbox
+from asf.tools.local_process import _notify_command
+from asf.tools.map_file_trust import MapFileLabels, RunFileTrust
+from asf.tools.map_label_policy import MapHostLabels, load_label_policy
 from asf.tools.map_wrap import MapRepository, MapSandbox, MapTransport
 from asf.tools.ports import (
+    CommandObservation,
     CommandResult,
     CommandSpec,
     FileNotFoundInRepository,
     SandboxError,
     SandboxResult,
+    SandboxRunOptions,
 )
+from tests.unit.map_delivery_helpers import wait_for_map_delivery
 
 SECRET = "SECRET-VALUE-12345"
 STARTED = datetime(2026, 11, 23, 9, 0, 0, tzinfo=UTC)
@@ -42,13 +54,32 @@ def changes() -> ChangeSet:
 
 class CollectingTap:
     def __init__(self) -> None:
-        self.events: list[MapEvent] = []
+        self._events: list[MapEvent] = []
 
     def emit(self, event: MapEvent) -> None:
-        self.events.append(event)
+        self._events.append(event)
+
+    @property
+    def events(self) -> list[MapEvent]:
+        wait_for_map_delivery()
+        return self._events
 
     def dumped(self) -> str:
         return json.dumps([event.to_contract() for event in self.events])
+
+    def wait_for_events(self, count: int) -> None:
+        deadline = time.monotonic() + 2
+        while len(self.events) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    def wait_for_shell(self, count: int) -> list[MapEvent]:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            events = [event for event in self.events if event.station == "shell"]
+            if len(events) >= count:
+                return events
+            time.sleep(0.01)
+        return [event for event in self.events if event.station == "shell"]
 
 
 class RaisingTap:
@@ -106,7 +137,33 @@ class MapWrapTests(unittest.TestCase):
     def tearDown(self) -> None:
         set_default_map_tap(None)
 
-    def test_repository_pulses_carry_two_level_paths_only(self) -> None:
+    def test_slow_tap_does_not_delay_repository_read(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        class SlowTap:
+            def emit(self, event: MapEvent) -> None:
+                entered.set()
+                release.wait(timeout=3)
+
+        set_default_map_tap(SlowTap())
+
+        def read() -> None:
+            with map_call_context(make_request(), STARTED):
+                MapRepository(FakeRepository()).read_file("src/example.py", "main")
+            finished.set()
+
+        worker = threading.Thread(target=read, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(timeout=2))
+            self.assertTrue(finished.wait(timeout=0.25))
+        finally:
+            release.set()
+            worker.join(timeout=3)
+
+    def test_repository_pulses_hide_paths_without_a_trusted_tree(self) -> None:
         repo = MapRepository(FakeRepository())
         with map_call_context(make_request(), STARTED):
             content = repo.read_file(r"E:\develops\secret-proj\src\TokenStore.cs", "main")
@@ -114,7 +171,7 @@ class MapWrapTests(unittest.TestCase):
         self.assertEqual(content, "content")
         self.assertEqual(tree, ("src/a.py",))
         labels = [event.label for event in self.tap.events]
-        self.assertEqual(labels, ["src/TokenStore.cs", "src/TokenStore.cs", "asf/api", "asf/api"])
+        self.assertEqual(labels, ["file", "file", "file", "file"])
         self.assertNotIn("develops", self.tap.dumped())
         self.assertNotIn("secret-proj", self.tap.dumped())
         first = self.tap.events[0]
@@ -123,6 +180,17 @@ class MapWrapTests(unittest.TestCase):
         self.assertEqual(first.parent_id, "req-1")
         self.assertEqual(first.agent_id, "agent-test")
 
+    def test_repository_displays_a_committed_file_after_tree_is_ready(self) -> None:
+        trust = RunFileTrust()
+        labels = MapFileLabels(load_label_policy({}), trust, lambda: "run-1", lambda: None)
+        repo = MapRepository(FakeRepository(), labels=labels)
+        with (
+            patch.object(trust, "snapshot", return_value=frozenset({"src/example.py"})),
+            map_call_context(make_request(), STARTED),
+        ):
+            repo.read_file("src/example.py", "main")
+        self.assertEqual([event.label for event in self.tap.events], ["src/example.py"] * 2)
+
     def test_repository_error_pulses_and_propagates(self) -> None:
         repo = MapRepository(FakeRepository())
         with map_call_context(make_request(), STARTED), self.assertRaises(FileNotFoundInRepository):
@@ -130,6 +198,301 @@ class MapWrapTests(unittest.TestCase):
         end = self.tap.events[-1]
         self.assertEqual(end.status, "error")
         self.assertEqual(end.error_code, "FileNotFoundInRepository")
+
+    def test_repository_action_is_preserved_in_both_pulses(self) -> None:
+        repo = MapRepository(FakeRepository())
+        with map_call_context(make_request(), STARTED):
+            repo.read_file("src/example.py", "main")
+            repo.list_tree("main", "src")
+        self.assertEqual(
+            [event.action for event in self.tap.events], ["read", "read", "list", "list"]
+        )
+
+    def test_file_changes_emit_sequential_spans_and_numeric_counts(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "edit.py").write_text("old\nkept\n", encoding="utf-8")
+            (root / "remove.py").write_text("removed\n", encoding="utf-8")
+            change_set = ChangeSet(
+                changes=[
+                    FileChange(path="create.py", operation="create", content="one\ntwo\n"),
+                    FileChange(path="edit.py", operation="modify", content="new\nkept\n"),
+                    FileChange(path="remove.py", operation="delete"),
+                ]
+            )
+            with map_call_context(make_request(), STARTED):
+                result = MapSandbox(LocalSandbox(root)).run_with_options(
+                    [], change_set, "main", SandboxRunOptions()
+                )
+        self.tap.wait_for_events(9)
+        self.assertEqual(result.commands, ())
+        pulses = [event for event in self.tap.events if event.phase != "moment"]
+        self.assertEqual(
+            [event.action for event in pulses], ["create"] * 2 + ["modify"] * 2 + ["delete"] * 2
+        )
+        self.assertEqual([event.phase for event in pulses], ["start", "end"] * 3)
+        counts = {
+            event.action: (event.lines_added, event.lines_removed)
+            for event in self.tap.events
+            if event.metadata_update
+        }
+        self.assertEqual(counts, {"create": (2, 0), "modify": (1, 1), "delete": (0, 1)})
+        self.assertNotIn("removed", self.tap.dumped())
+
+    def test_file_observer_failures_do_not_change_application(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                patch("asf.tools.changeset_apply.ChangeObserver.start", side_effect=RuntimeError),
+                patch("asf.tools.changeset_apply.ChangeObserver.end", side_effect=RuntimeError),
+                map_call_context(make_request(), STARTED),
+            ):
+                result = MapSandbox(LocalSandbox(root)).run_with_options(
+                    [], changes(), "main", SandboxRunOptions()
+                )
+            self.assertEqual((root / "a.py").read_text(encoding="utf-8"), "x")
+        self.assertEqual(result.commands, ())
+
+    def test_file_events_never_include_untrusted_path_or_content(self) -> None:
+        change_set = ChangeSet(
+            changes=[FileChange(path=f"{SECRET}.py", operation="create", content=SECRET)]
+        )
+        with TemporaryDirectory() as directory:
+            with map_call_context(make_request(), STARTED):
+                MapSandbox(LocalSandbox(Path(directory))).run_with_options(
+                    [], change_set, "main", SandboxRunOptions()
+                )
+            self.tap.wait_for_events(3)
+        self.assertEqual(len(self.tap.events), 3)
+        self.assertNotIn(SECRET, self.tap.dumped())
+
+    def test_file_apply_failure_emits_safe_error_and_preserves_exception(self) -> None:
+        with TemporaryDirectory() as directory:
+            sandbox = MapSandbox(LocalSandbox(Path(directory)))
+            with (
+                patch.object(Path, "write_bytes", side_effect=OSError(SECRET)),
+                map_call_context(make_request(), STARTED),
+                self.assertRaises(SandboxError) as caught,
+            ):
+                sandbox.run_with_options([], changes(), "main", SandboxRunOptions())
+            self.assertNotIn(SECRET, str(caught.exception))
+            self.tap.wait_for_events(2)
+        self.assertEqual([event.phase for event in self.tap.events], ["start", "end"])
+        self.assertEqual(self.tap.events[-1].error_code, "SandboxApplyError")
+        self.assertNotIn(SECRET, self.tap.dumped())
+
+    def test_file_validation_failure_emits_safe_error(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.py").write_text("original", encoding="utf-8")
+            with map_call_context(make_request(), STARTED), self.assertRaises(SandboxError):
+                MapSandbox(LocalSandbox(root)).run_with_options(
+                    [], changes(), "main", SandboxRunOptions()
+                )
+            self.tap.wait_for_events(2)
+            self.assertEqual((root / "a.py").read_text(encoding="utf-8"), "original")
+        self.assertEqual([event.action for event in self.tap.events], ["create", "create"])
+        self.assertEqual(self.tap.events[-1].status, "error")
+        self.assertEqual(self.tap.events[-1].error_code, "SandboxApplyError")
+
+    def test_scanner_failure_replaces_path_and_command_labels(self) -> None:
+        result = SandboxResult(
+            commands=(CommandResult(exit_code=0, stdout="", stderr="", duration_ms=1),)
+        )
+        repo = MapRepository(FakeRepository())
+        sandbox = MapSandbox(FakeSandbox(result=result))
+        with (
+            patch(
+                "asf.agents._shared.security.scan_secrets",
+                side_effect=RuntimeError("scanner failed"),
+            ),
+            map_call_context(make_request(), STARTED),
+        ):
+            repo.read_file("src/example.py", "main")
+            sandbox.run([CommandSpec(argv=("python",))], changes(), "main")
+        self.assertEqual(
+            [event.label for event in self.tap.events],
+            ["file (.py)", "file (.py)", "command", "command"],
+        )
+
+    def test_test_commands_are_identified_without_exposing_arguments(self) -> None:
+        commands = [
+            CommandSpec(argv=("pytest",)),
+            CommandSpec(argv=("python", "-m", "pytest")),
+            CommandSpec(argv=("npm", "test")),
+            CommandSpec(argv=("go", "test")),
+            CommandSpec(argv=("ruff", "check")),
+        ]
+        result = SandboxResult(
+            commands=tuple(
+                CommandResult(exit_code=0, stdout="", stderr="", duration_ms=1) for _ in commands
+            )
+        )
+        with map_call_context(make_request(), STARTED):
+            MapSandbox(FakeSandbox(result=result)).run(commands, changes(), "main")
+        starts = [event for event in self.tap.events if event.phase == "start"]
+        self.assertEqual(
+            [event.action for event in starts], ["test", "test", "test", "test", "run"]
+        )
+        self.assertEqual([event.command_index for event in starts], [1, 2, 3, 4, 5])
+        self.assertTrue(all(event.command_total == len(commands) for event in starts))
+
+    def test_test_classification_requires_the_runner_test_command(self) -> None:
+        commands = [
+            CommandSpec(argv=("npm", "run", "test")),
+            CommandSpec(argv=("pnpm", "test")),
+            CommandSpec(argv=("yarn", "test")),
+            CommandSpec(argv=("mvn", "clean", "test")),
+            CommandSpec(argv=("gradle", "test")),
+            CommandSpec(argv=("vitest",)),
+            CommandSpec(argv=("jest",)),
+            CommandSpec(argv=("go", "build", "test")),
+            CommandSpec(argv=("npm", "exec", "tool", "test")),
+        ]
+        result = SandboxResult(
+            commands=tuple(
+                CommandResult(exit_code=0, stdout="", stderr="", duration_ms=1) for _ in commands
+            )
+        )
+        with map_call_context(make_request(), STARTED):
+            MapSandbox(FakeSandbox(result=result)).run(commands, changes(), "main")
+        starts = [event for event in self.tap.events if event.phase == "start"]
+        self.assertEqual([event.action for event in starts], ["test"] * 7 + ["run", "run"])
+
+    def test_options_emit_start_before_command_runs(self) -> None:
+        outcome = CommandResult(exit_code=0, stdout=SECRET, stderr="", duration_ms=1)
+
+        def execute(*args: object, **kwargs: object) -> CommandResult:
+            events = self.tap.wait_for_shell(1)
+            self.assertEqual([event.phase for event in events], ["start"])
+            return outcome
+
+        with TemporaryDirectory() as directory:
+            sandbox = LocalSandbox(Path(directory))
+            with (
+                patch.object(sandbox, "_run_one", side_effect=execute),
+                map_call_context(make_request(), STARTED),
+            ):
+                result = MapSandbox(sandbox).run_with_options(
+                    [CommandSpec(argv=("pytest",))], changes(), "main", SandboxRunOptions()
+                )
+        self.assertEqual(result.commands, (outcome,))
+        events = self.tap.wait_for_shell(2)
+        self.assertEqual([event.action for event in events], ["test", "test"])
+        self.assertNotIn(SECRET, self.tap.dumped())
+
+    def test_failing_command_observer_preserves_result(self) -> None:
+        def failing_observer(observation: CommandObservation) -> None:
+            raise RuntimeError("observer failed")
+
+        outcome = CommandResult(exit_code=0, stdout="", stderr="", duration_ms=1)
+        with TemporaryDirectory() as directory:
+            sandbox = LocalSandbox(Path(directory))
+            with (
+                patch.object(sandbox, "_run_one", return_value=outcome),
+                map_call_context(make_request(), STARTED),
+            ):
+                options = SandboxRunOptions(on_command=failing_observer)
+                result = MapSandbox(sandbox).run_with_options(
+                    [CommandSpec(argv=("pytest",))], changes(), "main", options
+                )
+        self.assertEqual(result.commands, (outcome,))
+        events = self.tap.wait_for_shell(2)
+        self.assertEqual([event.phase for event in events], ["start", "end"])
+
+    def test_completion_reporting_failure_preserves_result(self) -> None:
+        outcome = CommandResult(exit_code=0, stdout="", stderr="", duration_ms=1)
+        with TemporaryDirectory() as directory:
+            sandbox = LocalSandbox(Path(directory))
+            with (
+                patch.object(sandbox, "_run_one", return_value=outcome),
+                patch("asf.tools.map_wrap.CommandObservation", side_effect=RuntimeError),
+                map_call_context(make_request(), STARTED),
+            ):
+                result = MapSandbox(sandbox).run_with_options(
+                    [CommandSpec(argv=("pytest",))], changes(), "main", SandboxRunOptions()
+                )
+        self.assertEqual(result.commands, (outcome,))
+
+    def test_completion_closes_span_when_end_notification_is_dropped(self) -> None:
+        outcome = CommandResult(exit_code=3, stdout="", stderr="", duration_ms=1)
+
+        def drop_end(options: SandboxRunOptions, observation: CommandObservation) -> None:
+            if observation.phase == "start":
+                _notify_command(options, observation)
+
+        with TemporaryDirectory() as directory:
+            sandbox = LocalSandbox(Path(directory))
+            with (
+                patch.object(sandbox, "_run_one", return_value=outcome),
+                patch("asf.tools.local_process._notify_command", side_effect=drop_end),
+                map_call_context(make_request(), STARTED),
+            ):
+                result = MapSandbox(sandbox).run_with_options(
+                    [CommandSpec(argv=("pytest",))], changes(), "main", SandboxRunOptions()
+                )
+        events = self.tap.wait_for_shell(2)
+        self.assertEqual(result.commands, (outcome,))
+        self.assertEqual([event.phase for event in events], ["start", "end"])
+        self.assertEqual(events[-1].error_code, "EXIT_3")
+
+    def test_slow_original_observer_does_not_delay_map_events(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        def observer(observation: CommandObservation) -> None:
+            entered.set()
+            release.wait(5)
+
+        outcome = CommandResult(exit_code=0, stdout="", stderr="", duration_ms=1)
+        try:
+            with TemporaryDirectory() as directory:
+                sandbox = LocalSandbox(Path(directory))
+                with (
+                    patch.object(sandbox, "_run_one", return_value=outcome),
+                    map_call_context(make_request(), STARTED),
+                ):
+                    MapSandbox(sandbox).run_with_options(
+                        [CommandSpec(argv=("pytest",))],
+                        changes(),
+                        "main",
+                        SandboxRunOptions(on_command=observer),
+                    )
+                self.assertTrue(entered.wait(2))
+                events = self.tap.wait_for_shell(2)
+                self.assertEqual([event.phase for event in events], ["start", "end"])
+        finally:
+            release.set()
+
+    def test_slow_command_observer_does_not_block_execution(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def observer(observation: CommandObservation) -> None:
+            entered.set()
+            release.wait(5)
+
+        outcome = CommandResult(exit_code=0, stdout="", stderr="", duration_ms=1)
+        with TemporaryDirectory() as directory:
+            sandbox = LocalSandbox(Path(directory))
+            options = SandboxRunOptions(on_command=observer)
+
+            def execute() -> None:
+                sandbox.run_with_options(
+                    [CommandSpec(argv=("pytest",))], changes(), "main", options
+                )
+                finished.set()
+
+            with patch.object(sandbox, "_run_one", return_value=outcome):
+                thread = threading.Thread(target=execute)
+                thread.start()
+                try:
+                    self.assertTrue(entered.wait(2))
+                    self.assertTrue(finished.wait(1))
+                finally:
+                    release.set()
+                    thread.join(5)
 
     def test_sandbox_pulses_use_command_names_never_arguments(self) -> None:
         result = SandboxResult(
@@ -150,7 +513,7 @@ class MapWrapTests(unittest.TestCase):
         self.assertIs(outcome, result)
         starts = [e for e in self.tap.events if e.phase == "start"]
         ends = [e for e in self.tap.events if e.phase == "end"]
-        self.assertEqual([e.label for e in starts], ["python", "npm", "dotnet"])
+        self.assertEqual([e.label for e in starts], ["python", "npm", "command"])
         self.assertEqual([e.status for e in ends], ["ok", "error", "blocked"])
         self.assertEqual(ends[1].error_code, "EXIT_3")
         self.assertEqual(ends[0].duration_ms, 120)
@@ -181,8 +544,8 @@ class MapWrapTests(unittest.TestCase):
                 ("end", "python"),
                 ("start", "npm"),
                 ("end", "npm"),
-                ("start", "dotnet"),
-                ("end", "dotnet"),
+                ("start", "command"),
+                ("end", "command"),
             ],
         )
         open_spans = 0
@@ -206,7 +569,8 @@ class MapWrapTests(unittest.TestCase):
         self.assertEqual(ends[0].error_code, "SandboxError")
 
     def test_transport_pulses_use_host_only(self) -> None:
-        transport = MapTransport(FakeTransport())
+        labels = MapHostLabels(load_label_policy({}), lambda: frozenset({"gitlab.local"}))
+        transport = MapTransport(FakeTransport(), labels=labels)
         url = f"https://alice-wonderland:rabbit-hole-9@gitlab.local:8443/api/v4/x?token={SECRET}"
         with map_call_context(make_request(), STARTED):
             response = transport("GET", url, {"Authorization": f"Bearer {SECRET}"}, None)
@@ -215,6 +579,13 @@ class MapWrapTests(unittest.TestCase):
         dumped = self.tap.dumped()
         for leaked in (SECRET, "alice-wonderland", "rabbit-hole-9", "token=", "Bearer"):
             self.assertNotIn(leaked, dumped)
+
+    def test_transport_hides_untrusted_hosts(self) -> None:
+        labels = MapHostLabels(load_label_policy({}), lambda: frozenset({"gitlab.local"}))
+        transport = MapTransport(FakeTransport(), labels=labels)
+        with map_call_context(make_request(), STARTED):
+            transport("GET", "https://private-name.example/path", {}, None)
+        self.assertEqual([event.label for event in self.tap.events], ["host", "host"])
 
     def test_transport_http_error_and_exception(self) -> None:
         transport = MapTransport(FakeTransport(status=502))

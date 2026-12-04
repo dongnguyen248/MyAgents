@@ -42,6 +42,22 @@ def _drive_stop_reason(status: str) -> str:
     return {"ESCALATED": "escalated", "WAITING_RETRY": "retry_wait"}.get(status, "terminal")
 
 
+def run_drive_worker(service: Any, run_id: str) -> None:
+    """Execute one drive with crash bookkeeping and slot release."""
+    try:
+        service._drive(run_id)
+    except Exception as error:
+        drive_logger.exception("Drive worker failed unexpectedly for run %s", run_id)
+        service._note_drive_stop(run_id, "error", error_type=type(error).__name__, record=True)
+    finally:
+        service._invalidate_runs_cache()
+        service._apply_requested_cancel(run_id)
+        service._advance_split_chain(run_id)
+        with service._drive_condition:
+            service._drive_active.discard(run_id)
+            service._drive_condition.notify_all()
+
+
 def _adoptable(
     run: WorkflowExecution,
     drive_active: set[str],
@@ -133,21 +149,7 @@ class DriverMixin(QueueMixin):
                 )
 
     def _drive_worker(self, run_id: str) -> None:
-        try:
-            self._drive(run_id)
-        finally:
-            self._invalidate_runs_cache()
-            # A cancel requested just as the drive parked (e.g. the run
-            # reached an approval gate in the same moment) must not be lost
-            # with the drive, and a split part that just completed is what
-            # starts the next part. Both happen before the slot is released,
-            # so a waiter that saw this drive finish also sees what it set
-            # in motion.
-            self._apply_requested_cancel(run_id)
-            self._advance_split_chain(run_id)
-            with self._drive_condition:
-                self._drive_active.discard(run_id)
-                self._drive_condition.notify_all()
+        run_drive_worker(self, run_id)
 
     def _adopt_orphans(self) -> None:
         """Re-drive runs that should be moving but nobody is driving.

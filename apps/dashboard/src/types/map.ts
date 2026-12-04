@@ -15,6 +15,18 @@ export type MapStationId =
 export type MapEventType = 'agent' | 'model' | 'step' | 'gate' | 'run' | 'tool';
 export type MapPhase = 'start' | 'end' | 'moment';
 export type MapStatus = 'running' | 'ok' | 'error' | 'blocked';
+export type MapAction =
+  | 'read'
+  | 'list'
+  | 'create'
+  | 'modify'
+  | 'delete'
+  | 'run'
+  | 'test'
+  | 'think'
+  | 'fetch'
+  | 'gate'
+  | 'commit';
 
 export interface MapEvent {
   id: string;
@@ -38,6 +50,21 @@ export interface MapEvent {
   attempt?: number | null;
   promptChars?: number | null;
   errorCode?: string | null;
+  action?: MapAction | null;
+  linesAdded?: number | null;
+  linesRemoved?: number | null;
+  progress?: number | null;
+  testsPassed?: number | null;
+  testsFailed?: number | null;
+  testsSkipped?: number | null;
+  testsTotal?: number | null;
+  commandIndex?: number | null;
+  commandTotal?: number | null;
+  timeoutSeconds?: number | null;
+  metadataUpdate?: boolean | null;
+  droppedEvents?: number | null;
+  droppedProtectedEvents?: number | null;
+  outcomeUnknown?: boolean | null;
 }
 
 export interface MapBudget {
@@ -45,6 +72,7 @@ export interface MapBudget {
   limitTokens: number | null;
   usedCalls: number;
   limitCalls: number | null;
+  partial?: boolean | null;
 }
 
 export interface MapCounters {
@@ -62,8 +90,13 @@ export interface MapSnapshot {
   runId: string;
   status: string;
   tracked: boolean;
+  partial?: boolean | null;
+  reason?: string | null;
   budget: MapBudget;
   counters: MapCounters;
   hosting: MapHosting | null;
   events: MapEvent[];
+  droppedEvents?: number | null;
+  droppedProtectedEvents?: number | null;
+  telemetryPaused?: boolean | null;
 }

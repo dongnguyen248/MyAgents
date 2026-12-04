@@ -11,6 +11,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from asf.tools.ports import safe_command_name
+
 _MODE_INHERIT = "inherit"
 _MODE_BACKEND = "backend"
 _MISSING_MODULE_RE = re.compile(r"No module named ['\"]([^'\"]+)['\"]")
@@ -98,21 +100,21 @@ def _validate_interpreter_path(raw: str, project_id: str) -> str:
     cleaned = raw.strip()
     if cleaned.startswith(("\\\\", "//")):
         raise ValueError(
-            f"Project {project_id}: configuration.sandboxPython {raw!r} must not be a UNC path",
+            f"Project {project_id}: configuration.sandboxPython must not be a UNC path",
         )
     candidate = Path(cleaned)
     if candidate.is_symlink():
         raise ValueError(
-            f"Project {project_id}: configuration.sandboxPython {raw!r} must not be a symlink",
+            f"Project {project_id}: configuration.sandboxPython must not be a symlink",
         )
     if not candidate.is_absolute() or candidate.is_dir() or not candidate.is_file():
         raise ValueError(
-            f"Project {project_id}: configuration.sandboxPython {raw!r} "
+            f"Project {project_id}: configuration.sandboxPython "
             "must be an existing absolute interpreter path",
         )
     if os.name != "nt" and not os.access(candidate, os.X_OK):
         raise ValueError(
-            f"Project {project_id}: configuration.sandboxPython {raw!r} must be executable",
+            f"Project {project_id}: configuration.sandboxPython must be executable",
         )
     return os.path.normpath(str(candidate))
 
@@ -183,7 +185,7 @@ def _which_outside_cwd(cmd: str, env: Mapping[str, str], cwd: Path | None) -> st
     safe_path = _filtered_path(env.get(path_key, ""), cwd)
     resolved = shutil.which(cmd, path=safe_path) if safe_path else None
     if resolved and cwd is not None and _is_within(Path(resolved), cwd):
-        raise ValueError(f"Refusing to execute {cmd!r} from working directory {resolved}")
+        raise ValueError(f"Refusing to execute {safe_command_name(cmd)!r} from working directory")
     return resolved
 
 

@@ -12,11 +12,14 @@ import {
   emptyBoard,
   feedItems,
   feedRows,
+  formatBudgetText,
   isModelFlashing,
   modelChanges,
+  reconcileTerminalSnapshot,
   runningAgents,
   spokeWidth,
   stationCounts,
+  telemetryWarning,
 } from '../src/lib/mapBoard.ts';
 import type { MapEvent } from '../src/types/map.ts';
 
@@ -34,6 +37,110 @@ function event(partial: Partial<MapEvent>): MapEvent {
     ...partial,
   };
 }
+
+test('telemetry warnings distinguish paused delivery and protected losses', () => {
+  assert.equal(telemetryWarning(0, 0, false), null);
+  assert.equal(telemetryWarning(3, 0, false), 'Log incomplete (3 events dropped).');
+  assert.equal(
+    telemetryWarning(3, 1, false),
+    'Log incomplete; endings or errors may be missing (3 events dropped).',
+  );
+  assert.equal(
+    telemetryWarning(3, 1, true),
+    'Telemetry paused; log incomplete; endings or errors may be missing (3 events dropped).',
+  );
+  assert.equal(telemetryWarning(null, null, false), 'Telemetry incomplete; drop counts unknown.');
+  assert.equal(telemetryWarning(null, null, true), 'Telemetry unavailable; drop counts unknown.');
+});
+
+test('terminal runs reconcile open spans without recording a fault', () => {
+  const start = event({ id: 'start', spanId: 'target' });
+  const terminal = event({
+    id: 'terminal',
+    spanId: 'run',
+    type: 'run',
+    station: 'core',
+    phase: 'moment',
+    status: 'ok',
+    ts: '2026-11-23T09:00:02Z',
+  });
+  const board = applyMapEvents(emptyBoard(), [start, terminal, terminal]);
+  assert.equal(board.entries[0].status, 'blocked');
+  assert.equal(board.entries[0].outcomeUnknown, true);
+  assert.equal(board.entries[0].endedAt, terminal.ts);
+  assert.equal(stationCounts(board).model?.faults, 0);
+});
+
+test('a late real end replaces an unknown completion and counts real blocked errors', () => {
+  const start = event({ id: 'start', spanId: 'target' });
+  const unknown = event({
+    id: 'target:end:unknown',
+    spanId: 'target',
+    phase: 'end',
+    status: 'blocked',
+    outcomeUnknown: true,
+    ts: '2026-11-23T09:00:02Z',
+  });
+  const end = event({ id: 'end', spanId: 'target', phase: 'end', status: 'blocked' });
+  const board = applyMapEvents(emptyBoard(), [start, unknown, unknown, end]);
+  assert.equal(board.entries.length, 1);
+  assert.equal(board.entries[0].outcomeUnknown, false);
+  assert.equal(board.entries[0].status, 'blocked');
+  assert.equal(stationCounts(board).model?.faults, 1);
+});
+
+test('terminal snapshot closes an open span even when the lifecycle event is missing', () => {
+  const board = applyMapEvent(emptyBoard(), event({ id: 'start', spanId: 'target' }));
+  const at = '2026-11-23T09:00:02Z';
+  const closed = reconcileTerminalSnapshot(board, 'COMPLETED', at);
+  assert.equal(closed.entries[0].outcomeUnknown, true);
+  assert.equal(closed.entries[0].endedAt, at);
+  assert.equal(stationCounts(closed).model?.faults, 0);
+  assert.equal(reconcileTerminalSnapshot(board, 'RUNNING', at), board);
+});
+
+test('metadata moments update a finished span without changing its status or time', () => {
+  const start = event({ id: 'start', spanId: 'target' });
+  const end = event({
+    id: 'end',
+    spanId: 'target',
+    phase: 'end',
+    status: 'error',
+    durationMs: 42,
+  });
+  const update = event({
+    id: 'update',
+    spanId: 'target',
+    phase: 'moment',
+    metadataUpdate: true,
+    linesAdded: 2,
+    linesRemoved: 1,
+    ts: '2026-11-23T09:00:02Z',
+  });
+  const older = event({
+    id: 'older',
+    spanId: 'target',
+    phase: 'moment',
+    metadataUpdate: true,
+    linesAdded: 9,
+    ts: '2026-11-23T09:00:01Z',
+  });
+  const orphan = event({ id: 'orphan', spanId: 'missing', phase: 'moment', metadataUpdate: true });
+  const board = applyMapEvents(emptyBoard(), [start, end, update, update, older, orphan]);
+  assert.equal(board.entries.length, 1);
+  assert.equal(board.entries[0].status, 'error');
+  assert.equal(board.entries[0].durationMs, 42);
+  assert.equal(board.entries[0].linesAdded, 2);
+  assert.equal(board.entries[0].linesRemoved, 1);
+  assert.equal(stationCounts(board).model?.faults, 1);
+});
+
+test('legacy independent moments remain visible even without a prior span', () => {
+  const moment = event({ id: 'legacy', phase: 'moment', status: 'error' });
+  const board = applyMapEvents(emptyBoard(), [moment, moment]);
+  assert.equal(board.entries.length, 1);
+  assert.equal(stationCounts(board).model?.faults, 1);
+});
 
 test('a start and its end fold into one closed entry', () => {
   const board = applyMapEvents(emptyBoard(), [
@@ -199,6 +306,12 @@ test('budgetPercent is null without a limit and capped at 100', () => {
   assert.equal(budgetPercent(500, null), null);
   assert.equal(budgetPercent(500, 1000), 50);
   assert.equal(budgetPercent(1500, 1000), 100);
+});
+
+test('formatBudgetText shows ? for partial runs instead of a percentage', () => {
+  assert.equal(formatBudgetText(500, 1000, true), '?');
+  assert.equal(formatBudgetText(500, 1000, false), '50%');
+  assert.equal(formatBudgetText(1500, null, false), '1.5k');
 });
 
 test('stationCounts prefers hub counters over the visible entries', () => {

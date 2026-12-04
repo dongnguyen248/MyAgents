@@ -27,7 +27,8 @@ def test_modify_with_content_for_missing_file_applies_as_create(
         relabels = apply_changeset(tmp_path, changes, allow_relabel=True)
     assert relabels == (AppliedRelabel("docs/decisions.md", "modify", "create"),)
     assert (tmp_path / "docs" / "decisions.md").read_text(encoding="utf-8") == "v2\n"
-    assert "docs/decisions.md" in caplog.text
+    assert "docs/decisions.md" not in caplog.text
+    assert "file (.md)" in caplog.text
     assert "applying as create" in caplog.text
 
 
@@ -41,14 +42,14 @@ def test_modify_without_content_is_rejected_before_the_sandbox() -> None:
 
 def test_delete_of_missing_file_fails_naming_the_path(tmp_path: Path) -> None:
     changes = _changeset(FileChange(path="docs/decisions.md", operation="delete", content=None))
-    with pytest.raises(SandboxError, match="Cannot delete missing file: docs/decisions.md"):
+    with pytest.raises(SandboxError, match=r"Cannot delete missing file: file \(.md\)"):
         apply_changeset(tmp_path, changes, allow_relabel=True)
 
 
 def test_create_of_existing_file_still_fails(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text("base\n", encoding="utf-8")
     changes = _changeset(FileChange(path="app.py", operation="create", content="new\n"))
-    with pytest.raises(SandboxError, match="Cannot create existing file: app.py"):
+    with pytest.raises(SandboxError, match=r"Cannot create existing file: file \(.py\)"):
         apply_changeset(tmp_path, changes, allow_relabel=True)
 
 
@@ -65,7 +66,7 @@ def test_invalid_set_leaves_the_folder_untouched(tmp_path: Path) -> None:
         FileChange(path="new.py", operation="create", content="x\n"),
         FileChange(path="ghost.py", operation="delete", content=None),
     )
-    with pytest.raises(SandboxError, match="Cannot delete missing file: ghost.py"):
+    with pytest.raises(SandboxError, match=r"Cannot delete missing file: file \(.py\)"):
         apply_changeset(tmp_path, changes, allow_relabel=True)
     assert not (tmp_path / "new.py").exists()
 
@@ -82,7 +83,7 @@ def test_modify_with_content_for_missing_file_fails_without_relabel(tmp_path: Pa
     # changeset cannot silently create a file in the user's folder.
     changes = _changeset(FileChange(path="docs/decisions.md", operation="modify", content="v2\n"))
     with pytest.raises(
-        SandboxError, match="apply failed: cannot modify missing file docs/decisions.md"
+        SandboxError, match=r"apply failed: cannot modify missing file file \(.md\)"
     ):
         apply_changeset(tmp_path, changes, allow_relabel=False)
     assert not (tmp_path / "docs" / "decisions.md").exists()
@@ -91,7 +92,7 @@ def test_modify_with_content_for_missing_file_fails_without_relabel(tmp_path: Pa
 def test_local_sandbox_is_strict_by_default(tmp_path: Path) -> None:
     changes = _changeset(FileChange(path="docs/decisions.md", operation="modify", content="v2\n"))
     with pytest.raises(
-        SandboxError, match="apply failed: cannot modify missing file docs/decisions.md"
+        SandboxError, match=r"apply failed: cannot modify missing file file \(.md\)"
     ):
         LocalSandbox(tmp_path).run([], changes, "main")
     assert not (tmp_path / "docs" / "decisions.md").exists()
@@ -114,5 +115,5 @@ def test_in_memory_sandbox_mirrors_the_relabel() -> None:
 def test_in_memory_sandbox_delete_of_missing_file_still_fails() -> None:
     sandbox = InMemorySandbox(InMemoryRepository())
     changes = _changeset(FileChange(path="docs/decisions.md", operation="delete", content=None))
-    with pytest.raises(SandboxError, match="Cannot delete missing file: docs/decisions.md"):
+    with pytest.raises(SandboxError, match=r"Cannot delete missing file: file \(.md\)"):
         sandbox.run([], changes, "main")

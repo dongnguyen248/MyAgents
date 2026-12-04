@@ -14,6 +14,7 @@ from asf.tools.ports import (
     SandboxApplyError,
     SandboxError,
     SandboxResult,
+    safe_path_label,
 )
 
 __all__ = [
@@ -39,6 +40,10 @@ class _FileTree:
         if len(content.encode("utf-8")) > max_bytes:
             raise FileTooLargeError(path, ref="", max_bytes=max_bytes)
         return content
+
+
+def _file_apply_error(message: str, path: str) -> SandboxApplyError:
+    return SandboxApplyError(f"{message}: {safe_path_label(path)}")
 
 
 class InMemoryRepository:
@@ -137,7 +142,7 @@ def _apply_modify(
         return
     if change.path not in working_files:
         raise SandboxApplyError(
-            f"apply failed: cannot modify missing file {change.path}", command=None
+            f"apply failed: cannot modify missing file {safe_path_label(change.path)}", command=None
         )
     if change.content is None:
         raise SandboxError("modify operation requires content", command=None)
@@ -179,7 +184,7 @@ class InMemorySandbox:
         for fc in changes.changes:
             if fc.operation == "create":
                 if fc.path in working_files:
-                    raise SandboxApplyError(f"Cannot create existing file: {fc.path}", command=None)
+                    raise _file_apply_error("Cannot create existing file", fc.path)
                 if fc.content is None:
                     raise SandboxError("create operation requires content", command=None)
                 working_files[fc.path] = fc.content
@@ -187,7 +192,7 @@ class InMemorySandbox:
                 _apply_modify(working_files, fc, relabels)
             elif fc.operation == "delete":
                 if fc.path not in working_files:
-                    raise SandboxApplyError(f"Cannot delete missing file: {fc.path}", command=None)
+                    raise _file_apply_error("Cannot delete missing file", fc.path)
                 del working_files[fc.path]
 
         # Run commands (simulated - just returns recorded results)
