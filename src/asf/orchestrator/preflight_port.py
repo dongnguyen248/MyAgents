@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import socket
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -21,11 +22,25 @@ from asf.orchestrator.sandbox_preflight import (
 from asf.tools.changeset import ChangeSet
 from asf.tools.ports import CommandSpec, SandboxPort
 
+LOGGER = logging.getLogger(__name__)
+
 PREFLIGHT_CACHE_TTL_SECONDS = 300.0
+# Escalation reasons that mean "the machine is not ready", not "the work
+# failed": the operator fixes the environment and retests, there is no
+# fix budget to spend and no artifact to approve.
+PREFLIGHT_ENV_REASONS = ("ENV_FAILURE", "PROVIDER_UNREACHABLE")
+# The provider never answered: nothing ran, so there is no fix budget to
+# spend — the operator starts the endpoint and retests.
+PROVIDER_UNREACHABLE = "PROVIDER_UNREACHABLE"
 _MAX_LOCK_BYTES = 8 * 1024 * 1024
 _PIP_INSTALL_HINT = 'Run: pip install -e ".[dev,api,mariadb]" -c requirements.lock'
 _SANDBOX_PYTHON_HINT = "Or set configuration.sandboxPython to the project venv Python."
 _PROVIDER_HINT = "Start the configured model provider or update baseUrl in Model Settings."
+# A provider that is restarting, or busy warming a browser, refuses or
+# stalls a single connect attempt; a few seconds of retries separate
+# "not up yet" from "not there".
+_PROVIDER_TIMEOUT_SECONDS = 2.0
+_PROVIDER_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0)
 
 
 @dataclass(frozen=True)
@@ -37,6 +52,7 @@ class PreflightRequest:
     project_profile: Mapping[str, Any]
     test_commands: Sequence[Any]
     model_base_url: str | None = None
+    model_agent: str | None = None
     bypass_cache: bool = False
 
 
@@ -107,18 +123,12 @@ def _interpreter_source(profile: Mapping[str, Any]) -> str:
     return "sandboxPython"
 
 
-def _resolve_base_url(request: PreflightRequest, model_settings: Any) -> str:
-    if request.model_base_url:
-        return request.model_base_url.strip()
-    if model_settings is None or not hasattr(model_settings, "current"):
-        return ""
-    current = model_settings.current()
-    if not isinstance(current, Mapping):
-        return ""
-    provider = str(current.get("provider") or "").strip().lower()
+def _base_url_of(settings: Mapping[str, Any]) -> str:
+    """The endpoint a settings mapping points the gateway at."""
+    provider = str(settings.get("provider") or "").strip().lower()
     if not provider or provider == "scripted":
         return ""
-    base = str(current.get("baseUrl") or "").strip()
+    base = str(settings.get("baseUrl") or "").strip()
     if base:
         return base
     from asf.api.configured_gateway import DEFAULT_BASE_URLS
@@ -126,25 +136,71 @@ def _resolve_base_url(request: PreflightRequest, model_settings: Any) -> str:
     return str(DEFAULT_BASE_URLS.get(provider, ""))
 
 
-def _check_provider(base_url: str, timeout: float = 1.5) -> PreflightResult:
+def _resolve_base_url(request: PreflightRequest, model_settings: Any) -> str:
+    """The endpoint the run's first agent will call.
+
+    Dispatch resolves every call through ``effective_settings(agent)``:
+    a per-agent connection profile wins over the shared settings. The
+    preflight checks the same endpoint, so a stale shared baseUrl (an
+    old local proxy, say) cannot block a run whose agent is configured
+    to a live one.
+    """
+    if request.model_base_url:
+        return request.model_base_url.strip()
+    if model_settings is None:
+        return ""
+    effective = getattr(model_settings, "effective_settings", None)
+    if request.model_agent and callable(effective):
+        resolved = _base_url_of(effective(request.model_agent))
+        if resolved:
+            return resolved
+    current = getattr(model_settings, "current", None)
+    if not callable(current):
+        return ""
+    settings = current()
+    if not isinstance(settings, Mapping):
+        return ""
+    return _base_url_of(settings)
+
+
+def _connect(host: str, port: int, timeout: float | None = None) -> OSError | None:
+    """One TCP connect: the error it raised, or None when it answered."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout or _PROVIDER_TIMEOUT_SECONDS):
+            return None
+    except OSError as error:
+        return error
+
+
+def _check_provider(base_url: str, timeout: float | None = None) -> PreflightResult:
     parsed = urlparse(base_url)
     host = parsed.hostname
     if not host:
         return PreflightResult(ok=True)
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    host_port = f"{host}:{port}"
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
+    last: OSError | None = None
+    for delay in (0.0, *_PROVIDER_RETRY_DELAYS):
+        if delay:
+            time.sleep(delay)
+        last = _connect(host, port, timeout)
+        if last is None:
             return PreflightResult(ok=True)
-    except OSError:
-        msg = f"Model provider unreachable at {host_port}"
-        return PreflightResult(
-            ok=False,
-            reason="PROVIDER_UNREACHABLE",
-            message=redact_text(msg),
-            host_port=host_port,
-            suggested_actions=(_PROVIDER_HINT,),
-        )
+    host_port = f"{host}:{port}"
+    attempts = len(_PROVIDER_RETRY_DELAYS) + 1
+    LOGGER.warning(
+        "preflight: model provider %s unreachable after %d TCP attempts (last: %s)",
+        host_port,
+        attempts,
+        last,
+    )
+    msg = f"Model provider unreachable at {host_port} ({attempts} attempts): {last}"
+    return PreflightResult(
+        ok=False,
+        reason=PROVIDER_UNREACHABLE,
+        message=redact_text(msg),
+        host_port=host_port,
+        suggested_actions=(_PROVIDER_HINT,),
+    )
 
 
 class SandboxProviderPreflight:
@@ -288,6 +344,19 @@ def record_preflight_escalation(engine: Any, run_id: str, res: PreflightResult) 
         )
 
 
+def _pending_agent_type(service: Any, run: Any) -> str | None:
+    """The agent type the run will dispatch first, when the service can name it."""
+    step_fn = getattr(service, "_step_for_stage", None)
+    if not callable(step_fn):
+        return None
+    try:
+        step = step_fn(run, run.state.stage)
+    except Exception:  # noqa: BLE001 - an unreadable definition must not block dispatch
+        return None
+    agent_type = getattr(step, "agent_type", None)
+    return str(agent_type) if agent_type else None
+
+
 def run_driver_preflight(service: Any, run_id: str) -> bool:
     """Run sandbox/provider preflight before the first model-calling dispatch."""
     preflight = getattr(service, "_preflight", None)
@@ -307,6 +376,7 @@ def run_driver_preflight(service: Any, run_id: str) -> bool:
             project_id=run.project_id,
             project_profile=profile,
             test_commands=test_cmds,
+            model_agent=_pending_agent_type(service, run),
         )
     )
     if res.ok:

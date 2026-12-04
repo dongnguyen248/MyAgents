@@ -147,3 +147,27 @@ def test_escalation_waiting_without_a_cause_keeps_the_old_shape() -> None:
     assert "errorCode" not in waiting
     assert "errorMessage" not in waiting
     assert "providerMessage" not in waiting
+
+
+def test_provider_unreachable_escalation_offers_retest_not_a_fix_budget() -> None:
+    run = _escalated_run(
+        {
+            "reason": "PROVIDER_UNREACHABLE",
+            "hostPort": "127.0.0.1:18610",
+            "suggestedActions": ["Start the configured model provider."],
+        }
+    )
+    waiting = escalation_waiting(run, _step(), {}, {"used": 0, "max": 3})
+    assert waiting["budget"] is None
+    assert waiting["suggestedActions"] == ["retest", "cancel"]
+    assert waiting["hostPort"] == "127.0.0.1:18610"
+    assert waiting["reason"].endswith("fix the environment, then Retest")
+
+
+def test_env_failure_escalation_keeps_its_own_stop() -> None:
+    """Missing modules still offer Resume/Replace: only a dead provider retests."""
+    run = _escalated_run({"reason": "ENV_FAILURE", "missingModules": ["fastapi"]})
+    waiting = escalation_waiting(run, _step(), {}, {"used": 0, "max": 3})
+    assert waiting["budget"] == {"used": 0, "max": 3}
+    assert "retest" not in waiting["suggestedActions"]
+    assert waiting["missingModules"] == ["fastapi"]

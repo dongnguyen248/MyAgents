@@ -13,6 +13,7 @@ import {
   prioritizeRun,
   recoverWorkflow,
   resumeEscalation,
+  retestEscalation,
 } from '../../features/workflow-monitoring';
 import { Card } from '../common/Layout';
 
@@ -64,6 +65,9 @@ export function OperatorControls({
       switch (action.id) {
         case 'resume-escalation':
           await resumeEscalation(workflow.id, reason.trim());
+          break;
+        case 'retest-escalation':
+          await retestEscalation(workflow.id, reason.trim());
           break;
         case 'fail-run':
           await failWorkflow(workflow.id, reason.trim());
