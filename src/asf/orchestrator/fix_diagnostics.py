@@ -121,11 +121,12 @@ def _normalized_test_commands(raw: Any) -> tuple[tuple[str, ...], ...] | None:
         return None
     cmds: list[tuple[str, ...]] = []
     for entry in raw:
-        if not isinstance(entry, (list, tuple)) or not entry:
+        argv = entry.get("argv") if isinstance(entry, Mapping) else entry
+        if not isinstance(argv, (list, tuple)) or not argv:
             return None
-        if not all(isinstance(part, str) and part for part in entry):
+        if not all(isinstance(part, str) and part for part in argv):
             return None
-        cmds.append(tuple(entry))
+        cmds.append(tuple(argv))
     return tuple(cmds)
 
 

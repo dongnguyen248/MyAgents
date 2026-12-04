@@ -7,7 +7,7 @@ import socket
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -16,6 +16,7 @@ from asf.agents._shared.security import redact_text
 from asf.orchestrator.sandbox_preflight import (
     _missing_modules_from,
     _uses_pytest,
+    argv_commands,
 )
 from asf.tools.changeset import ChangeSet
 from asf.tools.ports import CommandSpec, SandboxPort
@@ -34,7 +35,7 @@ class PreflightRequest:
     run_id: str
     project_id: str
     project_profile: Mapping[str, Any]
-    test_commands: Sequence[Sequence[str]]
+    test_commands: Sequence[Any]
     model_base_url: str | None = None
     bypass_cache: bool = False
 
@@ -176,13 +177,14 @@ class SandboxProviderPreflight:
             self._cache.pop(key, None)
 
     def check(self, request: PreflightRequest) -> PreflightResult:
+        request = replace(request, test_commands=argv_commands(request.test_commands))
         base_url = _resolve_base_url(request, self._model_settings)
         cache_key = (
             request.project_id,
             _configured_interpreter_key(request.project_profile),
             _lock_fingerprint(request.project_profile),
             base_url,
-            tuple(tuple(command) for command in request.test_commands),
+            tuple(request.test_commands),
         )
         now = self._clock()
         if not request.bypass_cache and cache_key[2]:

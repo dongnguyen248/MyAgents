@@ -342,11 +342,12 @@ def test_commands_of(profile: Mapping[str, Any]) -> tuple[str, ...]:
     raw = configuration.get("testCommands") if isinstance(configuration, Mapping) else None
     if not isinstance(raw, list):
         return ()
-    return tuple(
-        " ".join(item)
-        for item in raw
-        if isinstance(item, list) and all(isinstance(part, str) for part in item)
-    )
+    lines: list[str] = []
+    for entry in raw:
+        item = entry.get("argv") if isinstance(entry, Mapping) else entry
+        if isinstance(item, list) and item and all(isinstance(part, str) for part in item):
+            lines.append(" ".join(item))
+    return tuple(lines)
 
 
 def _operation_counts(changes: ChangeSet) -> str:

@@ -30,6 +30,7 @@ from asf.api.hosting_tokens import HostingTokens
 from asf.api.scheduler import RunScheduler
 from asf.api.service.project_rules_view import project_rule_fields, project_rule_fields_from_data
 from asf.api.service.queue import RunQueue
+from asf.api.service.status_fallback import valid_test_commands as _valid_test_commands
 from asf.configuration.project import ProjectProfile, keep_changes_on_failure_of, workspace_mode_of
 from asf.contracts.models import ActivityEvent
 from asf.orchestrator.engine import Orchestrator
@@ -228,28 +229,6 @@ def _parse_iso(value: Any) -> datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None else None
-
-
-def _valid_test_commands(raw: Any) -> list[list[str]]:
-    """Normalize a profile's ``configuration.testCommands`` value.
-
-    Returns the commands as a list of argv lists, or an empty list when
-    the value is not a non-empty list of non-empty string lists (the
-    test agent reports malformed commands itself when a run uses them;
-    the view layer just refuses to echo nonsense).
-    """
-    if not isinstance(raw, list) or not raw:
-        return []
-    commands: list[list[str]] = []
-    for argv in raw:
-        if (
-            not isinstance(argv, list)
-            or not argv
-            or not all(isinstance(arg, str) and arg for arg in argv)
-        ):
-            return []
-        commands.append([str(arg) for arg in argv])
-    return commands
 
 
 def _camelize(key: str) -> str:
