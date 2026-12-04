@@ -117,7 +117,7 @@ function budgetDisplay(live: LiveMapData): { percent: number | null; text: strin
   };
 }
 
-function MapLayout({
+function MapMainColumn({
   live,
   selection,
   runId,
@@ -128,20 +128,34 @@ function MapLayout({
 }) {
   const budget = budgetDisplay(live);
   return (
+    <div className="lm-map-card">
+      <Card title="Map" flush>
+        <MapCanvas
+          board={live.board}
+          counters={live.counters}
+          pulses={live.pulses}
+          budgetPercent={budget.percent}
+          budgetText={budget.text}
+          runStatus={live.runStatus}
+        />
+      </Card>
+      <CommandLogCard live={live} selection={selection} runId={runId} />
+    </div>
+  );
+}
+
+function MapLayout({
+  live,
+  selection,
+  runId,
+}: {
+  live: LiveMapData;
+  selection: MapSelection;
+  runId: string;
+}) {
+  return (
     <div className="grid lm-layout">
-      <div className="lm-map-card">
-        <Card title="Map" flush>
-          <MapCanvas
-            board={live.board}
-            counters={live.counters}
-            pulses={live.pulses}
-            budgetPercent={budget.percent}
-            budgetText={budget.text}
-            runStatus={live.runStatus}
-          />
-        </Card>
-        <CommandLogCard live={live} selection={selection} runId={runId} />
-      </div>
+      <MapMainColumn live={live} selection={selection} runId={runId} />
       <SideStack
         board={live.board}
         hosting={live.hosting}

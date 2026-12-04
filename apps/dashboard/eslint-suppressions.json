@@ -143,12 +143,6 @@
     }
   },
   "src/lib/operatorActions.ts": {
-    "max-lines-per-function": {
-      "count": 1
-    },
-    "max-statements-per-line": {
-      "count": 1
-    },
     "no-magic-numbers": {
       "count": 2
     }
