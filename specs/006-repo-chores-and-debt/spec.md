@@ -24,3 +24,6 @@
 
 ### Chore 5 - Run `gitleaks` Secrets Scan Locally (Priority: P2)
 - `gitleaks git --redact .` could not run in the sandbox environment. Run in an environment with `gitleaks` v8.30.1+ installed (CI runs it on Ubuntu).
+
+### Chore 9 - Existing Ruff Format Violations (Priority: P2)
+- Format `src/asf/agents/test/stages.py`, `tests/unit/test_test_commands_timeout_b1.py`, `tests/unit/test_test_progress_cancel_b6.py`, `tests/unit/test_timeout_escalation_b2.py`, and `tests/unit/test_timeout_taxonomy_b7.py`. Verify with `ruff format --check src tests harness` without mixing this cleanup into spec 014.
