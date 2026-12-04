@@ -279,9 +279,6 @@ class FactoryService(QueriesMixin, CommandsMixin, DriverMixin, DiscoveryWatchMix
         workspace_view: Callable[[str, str], dict[str, Any] | None] | None = None,
         stall_seconds: float = 900,
     ) -> None:
-        # Watchdog: a step in flight longer than this (or a run
-        # nobody is driving and nothing has touched for a minute)
-        # is reported to operators as STALLED.
         self._stall_seconds = stall_seconds
         # Per-run drive bookkeeping kept in RAM for the workflow
         # view and diagnostics: when a drive last ticked the run

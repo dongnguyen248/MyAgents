@@ -17,6 +17,8 @@ class Trigger(StrEnum):
     CANCEL = "CANCEL"
     BLOCK = "BLOCK"
     COMPLETE_WITH_WARNINGS = "COMPLETE_WITH_WARNINGS"
+    CI_FIX = "CI_FIX"
+    RETRIGGER = "RETRIGGER"
 
 
 class StageKind(StrEnum):

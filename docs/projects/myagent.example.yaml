@@ -33,10 +33,10 @@ configuration:
       - BLOCKER
       - MAJOR
   testCommands:
-    - argv: ["python", "-m", "pytest", "-q", "tests/unit", "--timeout=60"]
+    - argv: ["python", "-m", "pytest", "-q", "-m", "not slow", "-x", "-n", "auto", "--dist", "loadscope", "--timeout=60"]
       timeoutSeconds: 300
       stage: gate
-    - argv: ["python", "-m", "pytest", "-q", "-n", "auto", "--dist", "loadscope"]
+    - argv: ["python", "-m", "pytest", "-q", "-m", "slow", "-n", "auto", "--dist", "loadscope"]
       timeoutSeconds: 900
       stage: full
     - argv: ["npm", "--prefix", "apps/dashboard", "test"]
@@ -47,6 +47,16 @@ configuration:
     "src/asf/api/**": ["tests/unit/test_api_service.py"]
     "apps/dashboard/**": ["tests/unit/test_test_stop_waiting.py"]
   sandboxPython: .venv/Scripts/python.exe
+  ci:
+    maxCiFixAttempts: 2
+    maxCiRetriggers: 2
+    allowRetrigger: false
+    autoFixPipelineConfig: false
+    protectedPaths:
+      - ".github/workflows/**"
+      - ".gitlab-ci.yml"
+      - "Jenkinsfile"
+      - "**/Dockerfile*"
   stackRoots:
     python:
       - src/

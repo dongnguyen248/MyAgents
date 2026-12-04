@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from asf.integrations.hosting.ci_logs import (
+    CI_LOG_TAIL_BYTES,
+    extract_log_excerpt,
+    github_failed_jobs,
+)
 from asf.integrations.hosting.ci_status import (
     normalize_github_check_runs,
     normalize_github_combined_status,
@@ -30,6 +35,7 @@ from asf.integrations.hosting.http import JsonHttpClient, Transport
 from asf.integrations.hosting.ports import (
     ChangeRequestRef,
     CommitCheck,
+    FailedJob,
     HostingError,
     PipelineRef,
     PushResult,
@@ -211,6 +217,18 @@ class GitHubProvider:
             f"{self._repo_path}/commits/{ref}/status",
         )
         return normalize_github_combined_status(ref, combined)
+
+    def failed_jobs(self, *, branch: str, commit_sha: str) -> tuple[FailedJob, ...]:
+        """Return up to MAX_CI_FAILED_JOBS failed GitHub Actions jobs for ``commit_sha``."""
+        del branch
+        return github_failed_jobs(self._http, self._repo_path, commit_sha, _GH_FAIL_CONCLUSIONS)
+
+    def job_log_tail(self, *, job_id: str, max_bytes: int = CI_LOG_TAIL_BYTES) -> str:
+        """Fetch and redact bounded log tail for one GitHub Actions job."""
+        text = self._http.request_text(
+            "GET", f"{self._repo_path}/actions/jobs/{job_id}/logs", max_bytes=max_bytes
+        )
+        return extract_log_excerpt(text, max_bytes)
 
     def _parse_check_runs_page(
         self,

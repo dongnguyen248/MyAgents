@@ -24,11 +24,15 @@ function QueuedRow({ entry }: { entry: QueueEntry }) {
 }
 
 function ActiveRow({ run }: { run: QueueActiveRun }) {
+  const held = typeof run.heldSeconds === 'number' ? `${Math.round(run.heldSeconds)}s` : null;
   return (
     <li className="list-row">
       <span className="badge badge-info">driving</span>
       <Link to={`/tasks/${run.taskId}`}>{run.title || run.taskId}</Link>
-      {run.agentType && <span className="muted small">{run.agentType} agent</span>}
+      {run.stage && <span className="chip">{run.stage}</span>}
+      {run.activity && <span className="muted small">{run.activity}</span>}
+      {held && <span className="muted small">{held}</span>}
+      {run.longHeld && <span className="badge badge-warn">long held</span>}
     </li>
   );
 }

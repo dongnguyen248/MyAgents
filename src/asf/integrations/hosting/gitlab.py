@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from asf.integrations.hosting.ci_logs import (
+    CI_LOG_TAIL_BYTES,
+    MAX_CI_FAILED_JOBS,
+    extract_log_excerpt,
+)
 from asf.integrations.hosting.ci_status import scrub_hosting_error
 from asf.integrations.hosting.git_push import (
     dry_run_push,
@@ -26,6 +31,7 @@ from asf.integrations.hosting.http import JsonHttpClient, Transport
 from asf.integrations.hosting.ports import (
     ChangeRequestRef,
     CommitCheck,
+    FailedJob,
     HostingError,
     PipelineRef,
     PushResult,
@@ -246,6 +252,26 @@ class GitLabProvider:
             return (CommitCheck(name="pipeline", status=status, url=url),)
         return tuple(checks)
 
+    def failed_jobs(self, *, branch: str, commit_sha: str) -> tuple[FailedJob, ...]:
+        """Return up to MAX_CI_FAILED_JOBS failed GitLab jobs for ``commit_sha``."""
+        del branch
+        query = urlencode({"sha": commit_sha, "order_by": "id", "sort": "desc", "per_page": 1})
+        pipelines = self._http.request("GET", f"/projects/{self._project}/pipelines?{query}")
+        latest = pipelines[0] if isinstance(pipelines, list) and pipelines else None
+        if not isinstance(latest, dict) or "id" not in latest:
+            return ()
+        jobs = self._paginated_items(
+            f"/projects/{self._project}/pipelines/{latest['id']}/jobs?scope[]=failed"
+        )
+        return tuple(_gitlab_job_to_failed(j) for j in jobs[:MAX_CI_FAILED_JOBS])
+
+    def job_log_tail(self, *, job_id: str, max_bytes: int = CI_LOG_TAIL_BYTES) -> str:
+        """Fetch and redact bounded trace tail for one GitLab CI job."""
+        text = self._http.request_text(
+            "GET", f"/projects/{self._project}/jobs/{job_id}/trace", max_bytes=max_bytes
+        )
+        return extract_log_excerpt(text, max_bytes)
+
     def _merge_requests(self, branch: str, *, state: str) -> list[dict[str, Any]]:
         query = urlencode(
             {
@@ -323,3 +349,16 @@ def _gitlab_status_to_check(item: dict[str, Any]) -> CommitCheck:
     url = str(item.get("target_url") or "")
     status = _PIPELINE_MAP.get(str(item.get("status")), "UNKNOWN")
     return CommitCheck(name=name, status=status, url=url)
+
+
+def _gitlab_job_to_failed(job: dict[str, Any]) -> FailedJob:
+    return FailedJob(
+        id=str(job.get("id") or ""),
+        name=str(job.get("name") or "job"),
+        stage=str(job.get("stage") or ""),
+        status="FAIL",
+        url=str(job.get("web_url") or ""),
+        started_at=str(job.get("started_at") or ""),
+        finished_at=str(job.get("finished_at") or ""),
+        failure_reason=str(job.get("failure_reason") or "failed"),
+    )

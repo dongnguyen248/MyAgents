@@ -1,0 +1,21 @@
+{
+  "total_count": 1,
+  "jobs": [
+    {
+      "id": 7001,
+      "run_id": 90012345,
+      "name": "unit-tests",
+      "status": "completed",
+      "conclusion": "failure",
+      "html_url": "https://github.com/example-org/example-repo/actions/runs/90012345/job/7001",
+      "steps": [
+        {
+          "name": "Run pytest",
+          "status": "completed",
+          "conclusion": "failure",
+          "number": 4
+        }
+      ]
+    }
+  ]
+}

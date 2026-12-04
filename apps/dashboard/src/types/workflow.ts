@@ -125,6 +125,7 @@ export interface WorkflowWaiting {
     | 'NONE';
   since: string;
   reason?: string | null;
+  lastStopReason?: string | null;
   retryAt?: string | null;
   budget?: { used: number; max: number } | null;
   suggestedActions: string[];
@@ -157,6 +158,34 @@ export interface WorkflowWaiting {
   interpreterSource?: string | null;
   /** For PROVIDER_UNREACHABLE: unreachable model provider host:port. */
   hostPort?: string | null;
+  /** For CI_ESCALATED: structured CI failure report with bounded redacted logs. */
+  ciReport?: CiReportView | null;
+}
+
+export interface CiFailedJob {
+  id: string;
+  name: string;
+  stage?: string;
+  status?: string;
+  url?: string;
+  failureReason?: string;
+  logTail?: string;
+}
+
+export interface CiReportView {
+  commitSha: string;
+  pipelineUrl: string;
+  classification: 'CODE' | 'INFRA' | 'FLAKY' | 'ENV' | 'CONFIG' | 'UNKNOWN' | string;
+  classificationReason?: string;
+  evidence: string[];
+  logsUnavailable?: boolean;
+  checks?: { name?: string; status?: string; conclusion?: string }[];
+  failedJobs?: CiFailedJob[];
+}
+
+export interface CiHistoryEntry extends CiReportView {
+  timestamp?: string;
+  suggestedActions?: string[];
 }
 
 export interface SandboxDiagnostics {
@@ -316,6 +345,14 @@ export interface TestProgress {
   tail?: string;
 }
 
+export interface TestSelectionInfo {
+  mode: 'scoped' | 'full' | string;
+  reasons: string[];
+  selectedFiles: string[];
+  scopedWithoutFull?: boolean;
+  warnings?: string[];
+}
+
 export interface Workflow {
   id: string;
   taskId: string;
@@ -339,6 +376,8 @@ export interface Workflow {
   currentActivity?: WorkflowCurrentActivity | null;
   waiting?: WorkflowWaiting;
   testProgress?: TestProgress;
+  testSelection?: TestSelectionInfo;
+  ciHistory?: CiHistoryEntry[];
   /** Set only while the run waits for a drive slot (see GET /queue). */
   queue?: QueueEntry | null;
   driver?: WorkflowDriver;

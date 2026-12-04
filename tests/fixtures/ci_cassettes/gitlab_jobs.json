@@ -1,0 +1,10 @@
+[
+  {
+    "id": 8801,
+    "name": "pytest",
+    "stage": "test",
+    "status": "failed",
+    "web_url": "https://gitlab.example.com/group/project/-/jobs/8801",
+    "failure_reason": "script_failure"
+  }
+]

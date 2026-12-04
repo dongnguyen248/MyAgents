@@ -512,6 +512,7 @@ export const mockApi: FactoryApi = {
   },
 
   getQueue: () => delay(runQueue.snapshot()),
+  prioritizeRun: () => delay(runQueue.snapshot()),
 
   listWorkflows: () => delay(workflowStore.map((w) => runQueue.decorate(withLiveActivity(w)))),
   getWorkflow: (id) => {
@@ -691,6 +692,24 @@ export const mockApi: FactoryApi = {
   },
 
   retestEscalation: (runId) => {
+    const workflow = workflowStore.find((w) => w.id === runId);
+    if (!workflow) {
+      return Promise.reject(new Error(`Run '${runId}' not found`));
+    }
+    workflow.status = 'RUNNING';
+    return delay(workflow);
+  },
+
+  retriggerCiEscalation: (runId) => {
+    const workflow = workflowStore.find((w) => w.id === runId);
+    if (!workflow) {
+      return Promise.reject(new Error(`Run '${runId}' not found`));
+    }
+    workflow.status = 'RUNNING';
+    return delay(workflow);
+  },
+
+  sendCiToFix: (runId) => {
     const workflow = workflowStore.find((w) => w.id === runId);
     if (!workflow) {
       return Promise.reject(new Error(`Run '${runId}' not found`));

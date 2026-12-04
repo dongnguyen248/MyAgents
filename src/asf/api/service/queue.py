@@ -143,6 +143,16 @@ class RunQueue:
         with self._lock:
             return self._entries.pop(run_id, None) is not None
 
+    def prioritize(self, run_id: str) -> bool:
+        """Promote a queued run to the front of the resume lane."""
+        with self._lock:
+            entry = self._entries.get(run_id)
+            if entry is None:
+                return False
+            min_seq = min((e.sequence for e in self._entries.values()), default=entry.sequence)
+            self._entries[run_id] = replace(entry, lane=LANE_RESUME, sequence=min_seq - 1)
+            return True
+
     def pop_ready(self, ready: Callable[[QueueEntry], bool] | None = None) -> QueueEntry | None:
         """Removes and returns the first entry ``ready`` accepts (lane order)."""
         with self._lock:
@@ -376,16 +386,15 @@ class QueueMixin:
 
     def list_queue(self) -> dict[str, Any]:
         """The whole admission queue: capacity, what is driving, what waits."""
-        runs = {run.id: run for run in self._runs()}
-        with self._drive_condition:
-            active_ids = list(self._drive_active)
-        queued = [item for item in self._queue.snapshot() if self._worth_driving(runs, item)]
-        return {
-            "capacity": self._max_concurrent_runs,
-            "active": [self._active_entry(run_id, runs.get(run_id)) for run_id in active_ids],
-            "queued": queued,
-            "queuedCount": len(queued),
-        }
+        from asf.api.service.slot_control import build_queue_snapshot
+
+        return build_queue_snapshot(self)
+
+    def prioritize_queued_run(self, run_id: str) -> dict[str, Any]:
+        """Move a queued run to the head of the admission queue."""
+        from asf.api.service.slot_control import prioritize_queued_run
+
+        return prioritize_queued_run(self, run_id)
 
     def _worth_driving(
         self, runs: Mapping[str, WorkflowExecution], item: Mapping[str, Any]
@@ -401,40 +410,20 @@ class QueueMixin:
 
     def _queue_waiting(self, run: WorkflowExecution) -> dict[str, Any]:
         """The waiting block for a run that has not been handed a slot."""
-        entry = self._queue.entry(run.id)
-        position = self._queue.position_of(run.id)
-        if entry is None:
-            reason = "Waiting for a drive slot"
-            waiting: dict[str, Any] = {
-                "kind": "QUEUED",
-                "since": self._scheduler_clock().isoformat(),
-                "reason": reason,
-                "retryAt": None,
-                "budget": None,
-                "suggestedActions": ["cancel"],
-            }
-            return waiting
-        reason = (
-            f"Waiting for a drive slot — position {position} in the {entry.lane} lane "
-            f"({self._max_concurrent_runs} runs at a time)"
-        )
-        return {
-            "kind": "QUEUED",
-            "since": entry.enqueued_at.isoformat(),
-            "reason": reason,
-            "retryAt": None,
-            "budget": None,
-            "suggestedActions": ["cancel"],
-        }
+        from asf.api.service.slot_control import build_queue_waiting
 
-    def _active_entry(self, run_id: str, run: WorkflowExecution | None) -> dict[str, Any]:
-        return {
-            "runId": run_id,
-            "taskId": "" if run is None else run.task_id,
-            "projectId": "" if run is None else run.project_id,
-            "title": "" if run is None else self._task_title(run),
-            "agentType": self._next_agent_type(run),
-        }
+        return build_queue_waiting(self, run)
+
+    def _active_entry(
+        self,
+        run_id: str,
+        run: WorkflowExecution | None,
+        *,
+        is_test: bool = False,
+    ) -> dict[str, Any]:
+        from asf.api.service.slot_control import active_slot_entry
+
+        return active_slot_entry(self, run_id, run, is_test=is_test)
 
     def _release_slot(self, run_id: str) -> None:
         """Drops a run from the queue and lets the next task claim the slot."""
@@ -486,7 +475,10 @@ class QueueMixin:
             if len(self._drive_active) < self._max_concurrent_runs:
                 entry = self._queue.pop_ready()
                 if entry is not None:
+                    from asf.api.service.slot_control import record_drive_claimed
+
                     self._drive_active.add(entry.run_id)
+                    record_drive_claimed(self, entry.run_id)
                     return entry.run_id
             if self._drive_stopped:
                 return None
@@ -497,8 +489,11 @@ def run_claimed_manual(service: Any, run_id: str, action: Callable[[], Any]) -> 
     """Atomically take over a queued or idle run for manual execution."""
     with service._drive_condition:
         service._drive_condition.wait_for(lambda: run_id not in service._drive_active)
+        from asf.api.service.slot_control import record_drive_claimed, record_drive_released
+
         was_queued = service._queue.remove(run_id)
         service._drive_active.add(run_id)
+        record_drive_claimed(service, run_id)
     try:
         action()
     finally:
@@ -507,6 +502,7 @@ def run_claimed_manual(service: Any, run_id: str, action: Callable[[], Any]) -> 
         service._advance_split_chain(run_id)
         with service._drive_condition:
             service._drive_active.discard(run_id)
+            record_drive_released(service, run_id)
             service._drive_condition.notify_all()
     if was_queued:
         service._drive_in_background(run_id)

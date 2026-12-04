@@ -42,11 +42,14 @@ from asf.api.service.queue import QueueMixin
 from asf.api.service.review_state import (
     ai_review_waiting,
     approval_view_fields,
+    ci_history_field,
     escalation_waiting,
     project_approval_fields,
     review_status,
+    test_progress_field,
+    test_selection_field,
 )
-from asf.api.service.status_fallback import engine_status, stalled_reason, waiting_fallthrough
+from asf.api.service.status_fallback import engine_status
 from asf.approval.errors import ApprovalError
 from asf.contracts.models import ActivityEvent
 from asf.orchestrator.ci_push_state import run_traceability_fields
@@ -72,6 +75,7 @@ class QueriesMixin(QueueMixin):
     _runs: Callable[[], list[WorkflowExecution]]
     _stall_seconds: float
     _drive_active: set[str]
+    _queue: Any
     _driver_info: dict[str, dict[str, Any]]
     _skip_approvals_of: Callable[[WorkflowExecution], list[str]]
     _stage_kind: Callable[[WorkflowExecution, str], str | None]
@@ -440,15 +444,16 @@ class QueriesMixin(QueueMixin):
         return now if now is not None else run.updated_at
 
     def _is_stalled(self, run: WorkflowExecution, status: str) -> bool:
-        """A RUNNING run nobody is moving: a step in flight past the
-        watchdog limit, or no step in flight, no drive alive and no
-        change for a minute (an orphan the adoption loop has not
-        picked up yet, or one it gave up on)."""
+        """A RUNNING run nobody is moving (never QUEUED or active in test pool)."""
+        from asf.api.service.slot_control import is_test_or_queued
+
         if status != "RUNNING":
             return False
         age = (self._service_now(run) - run.updated_at).total_seconds()
         if run.in_flight is not None:
             return age > self._stall_seconds
+        if is_test_or_queued(self, run.id):
+            return False
         return run.id not in self._drive_active and age > 60
 
     def _waiting(self, run: WorkflowExecution, status: str) -> dict[str, Any]:
@@ -512,15 +517,9 @@ class QueriesMixin(QueueMixin):
             waiting["reason"] = "Step failed; waiting to retry"
             waiting["suggestedActions"] = ["cancel"]
             return waiting
-        if self._is_stalled(run, status):
-            waiting["kind"] = "STALLED"
-            waiting["suggestedActions"] = ["adopt", "cancel"]
-            waiting["reason"] = stalled_reason(run, self._driver_info.get(run.id))
-            return waiting
-        # RUNNING and none of the waits above: a step is in flight
-        # or the run is between ticks of an active drive.
-        waiting["kind"], waiting["suggestedActions"] = waiting_fallthrough(status)
-        return waiting
+        from asf.api.service.slot_control import waiting_running_or_stalled
+
+        return waiting_running_or_stalled(self, run, status, waiting)
 
     def _driver_view(self, run_id: str) -> dict[str, Any]:
         info = self._driver_info.get(run_id, {})
@@ -935,7 +934,9 @@ class QueriesMixin(QueueMixin):
             "skippedApprovals": self._skip_approvals_of(run),
             "currentActivity": self._current_activity(run, steps, detail=detail),
             **self._admission_fields(run, status),
-            **_test_progress_field(run, status),
+            **test_progress_field(run, status),
+            **test_selection_field(run),
+            **ci_history_field(run),
             "driver": self._driver_view(run.id),
             "workspace": self._workspace_info(run),
             **run_traceability_fields(run),
@@ -1279,13 +1280,3 @@ class QueriesMixin(QueueMixin):
             "quality": dict(_EMPTY_OVERVIEW["quality"]),
             "agents": [],
         }
-
-
-def _test_progress_field(run: WorkflowExecution, status: str) -> dict[str, Any]:
-    if status != "RUNNING" or run.state.stage != "TESTING":
-        return {}
-    for obs in reversed(run.observations):
-        ev = obs.event
-        if ev is not None and ev.event_type == "TEST_PROGRESS" and ev.metadata:
-            return {"testProgress": dict(ev.metadata)}
-    return {}

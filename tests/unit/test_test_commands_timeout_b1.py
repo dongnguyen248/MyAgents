@@ -160,9 +160,7 @@ def test_test_agent_forwards_step_timeout_to_sandbox() -> None:
         version="1",
         content={
             "text": "Code",
-            "changeSet": {
-                "changes": [{"path": "a.py", "operation": "create", "content": "x=1\n"}]
-            },
+            "changeSet": {"changes": [{"path": "a.py", "operation": "create", "content": "x=1\n"}]},
         },
         created_by="implement",
         created_at="2026-01-01T00:00:00Z",

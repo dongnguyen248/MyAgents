@@ -19,6 +19,10 @@ export const resumeEscalation = (id: string, reason: string, guidance?: string) 
   api.resumeEscalation(id, reason, guidance);
 export const retestEscalation = (id: string, reason?: string) =>
   api.retestEscalation(id, reason);
+export const retriggerCiEscalation = (id: string, reason: string) =>
+  api.retriggerCiEscalation(id, reason);
+export const sendCiToFix = (id: string, reason: string) =>
+  api.sendCiToFix(id, reason);
 export const fetchSandboxDiagnostics = (projectId: string) =>
   api.fetchSandboxDiagnostics(projectId);
 
@@ -45,6 +49,7 @@ export const recoverWorkflow = (id: string, reason: string, retryInterrupted: bo
 
 /** (Re)start a run's background driver. */
 export const driveWorkflow = (id: string) => api.driveRun(id);
+export const prioritizeRun = (id: string) => api.prioritizeRun(id);
 
 /** Fail an escalated or stalled run under operator control. */
 export const failWorkflow = (id: string, reason: string) => api.failRun(id, reason);

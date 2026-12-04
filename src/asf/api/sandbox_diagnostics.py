@@ -120,17 +120,63 @@ def collect_sandbox_diagnostics(service: Any, project_id: str) -> dict[str, Any]
     repo = profile.get("repository")
     repo_path = str(repo.get("path") or "") if isinstance(repo, Mapping) else ""
     version, modules = _probe_interpreter(interpreter, repo_path) if interpreter else ("", {})
+    cmd_diags, cmd_warnings = _test_command_diagnostics(cfg)
+    warnings = _build_warnings(interpreter, repo_path) + cmd_warnings
     return {
         "projectId": project_id,
         "configuration": _safe_config(cfg),
+        "testCommands": cmd_diags,
         "interpreter": redact_text(interpreter),
         "interpreterSource": source,
         "pythonVersion": version,
         "pathPython": redact_text(path_py),
         "modules": modules,
-        "warnings": _build_warnings(interpreter, repo_path),
+        "warnings": warnings,
         "platform": os.name,
     }
+
+
+def _test_command_diagnostics(cfg: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    from asf.agents.test.agent import checked_test_commands
+    from asf.agents.test.stages import is_pytest_argv
+
+    raw = cfg.get("testCommands") if isinstance(cfg, Mapping) else None
+    if not isinstance(raw, list) or not raw:
+        return [], []
+    try:
+        specs = checked_test_commands(raw)
+    except ValueError:
+        return [], []
+    entries: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for raw_item, spec in zip(raw, specs, strict=True):
+        entry = {
+            "argv": [redact_text(a) for a in spec.argv],
+            "effectiveTimeoutSeconds": spec.timeout_seconds,
+            "stage": spec.stage,
+        }
+        entries.append(entry)
+        if isinstance(raw_item, list) and is_pytest_argv(spec.argv):
+            _append_timeout_warning(warnings, spec.argv)
+    return entries, warnings
+
+
+def _append_timeout_warning(warnings: list[str], argv: tuple[str, ...]) -> None:
+    if not _looks_like_full_pytest(argv):
+        return
+    cmd_str = redact_text(" ".join(argv))
+    warnings.append(
+        f"Command '{cmd_str}' may exceed default 300s timeout; configure stage/timeoutSeconds."
+    )
+
+
+def _looks_like_full_pytest(argv: tuple[str, ...]) -> bool:
+    start = 3 if len(argv) >= 3 and argv[1:3] == ("-m", "pytest") else 1
+    args = argv[start:]
+    if any(a in ("-m", "-x", "--exitfirst", "-k") or a.startswith(("-m=", "-k=")) for a in args):
+        return False
+    has_target = any(not a.startswith("-") for a in args)
+    return not has_target
 
 
 def _check_operator_auth(request: Request, service: Any) -> JSONResponse | None:

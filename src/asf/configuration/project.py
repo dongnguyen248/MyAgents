@@ -111,6 +111,30 @@ def teams_webhook_env_of(configuration: Mapping[str, Any]) -> str | None:
     return raw
 
 
+class CiFeedbackSettings(ConfigModel):
+    max_ci_fix_attempts: int = Field(default=2, ge=0, le=10)
+    max_ci_retriggers: int = Field(default=2, ge=0, le=10)
+    protected_paths: list[str] = Field(
+        default_factory=lambda: [
+            ".github/workflows/**",
+            ".gitlab-ci.yml",
+            "Jenkinsfile",
+            "**/Dockerfile*",
+        ]
+    )
+    auto_fix_pipeline_config: bool = False
+    allow_retrigger: bool = False
+
+
+def _validate_project_ci_config(configuration: dict[str, Any]) -> None:
+    raw_ci = configuration.get("ci")
+    if raw_ci is None:
+        return
+    if not isinstance(raw_ci, dict):
+        raise ValueError("configuration.ci must be an object")
+    CiFeedbackSettings.model_validate(raw_ci)
+
+
 def _validate_project_test_config(configuration: dict[str, Any]) -> None:
     from asf.agents.test.agent import checked_test_commands, checked_test_step_timeout
 
@@ -152,6 +176,7 @@ class ProjectProfile(ConfigModel):
         ci_timeout_seconds_of(self.repository)
         teams_webhook_env_of(self.configuration)
         _validate_project_test_config(self.configuration)
+        _validate_project_ci_config(self.configuration)
         return self
 
     def to_contract(self) -> dict[str, Any]:

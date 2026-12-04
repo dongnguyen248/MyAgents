@@ -1,0 +1,8 @@
+[
+  {
+    "id": 55001,
+    "sha": "0123456789abcdef0123456789abcdef01234567",
+    "status": "failed",
+    "web_url": "https://gitlab.example.com/group/project/-/pipelines/55001"
+  }
+]

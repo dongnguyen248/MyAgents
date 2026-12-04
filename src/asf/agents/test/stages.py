@@ -65,9 +65,7 @@ def prepend_failed_nodes(
 def _valid_failed_nodes(raw_nodes: Any, test_stage: str) -> list[str]:
     if test_stage != "gate" or not isinstance(raw_nodes, list):
         return []
-    return [node for node in raw_nodes if isinstance(node, str) and "::" in node][
-        :MAX_FAILED_NODES
-    ]
+    return [node for node in raw_nodes if isinstance(node, str) and "::" in node][:MAX_FAILED_NODES]
 
 
 def _pytest_base_prefix(argv: tuple[str, ...]) -> tuple[str, ...]:

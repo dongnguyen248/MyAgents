@@ -4,8 +4,9 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-__all__ = ["redact_text", "redaction_spans", "scan_secrets", "SecretMatch"]
+__all__ = ["redact_text", "redaction_spans", "sanitize_url", "scan_secrets", "SecretMatch"]
 
 
 @dataclass(frozen=True)
@@ -180,22 +181,78 @@ def _excluded(matched: str, exclude_patterns: list[re.Pattern[str]] | None) -> b
 
 
 # Redaction-only pattern: credentials embedded in a URL of any
-# scheme. scan_secrets deliberately flags only database URLs in
-# code, but a quoted message must never display URL credentials.
-_URL_CREDENTIALS = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^:\s/@]+:[^@\s]+@")
+# scheme, keeping scheme:// intact while redacting user:pass@.
+_URL_CREDENTIALS = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)([^:\s/@]+:[^@\s]+@)")
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)([?&](?:token|access_token|private_token|auth|secret|password|apikey|api_key|sig|signature|x-amz-signature)=)([^&\s]+)"
+)
+_URL_SPAN_RE = re.compile(r"https?://[^\s<>'\"`]+")
+_SENSITIVE_QUERY_KEYS = frozenset(
+    {
+        "token",
+        "access_token",
+        "private_token",
+        "auth",
+        "secret",
+        "password",
+        "apikey",
+        "api_key",
+        "sig",
+        "signature",
+        "x-amz-signature",
+        "x-amz-credential",
+        "x-amz-security-token",
+        "code",
+    }
+)
+_PRESIGNED_HOST_SUFFIXES = (
+    "blob.core.windows.net",
+    "s3.amazonaws.com",
+    "actions.githubusercontent.com",
+)
 
 
-def redaction_spans(text: str) -> list[tuple[int, int]]:
-    """Return sorted, merged (start, end) spans of plausible secrets in ``text``."""
-    spans: list[tuple[int, int]] = []
-    for pattern_name, pattern in SECRET_PATTERNS:
-        for match in pattern.finditer(text):
-            if pattern_name == "aws_secret_access_key" and not _is_plausible_aws_secret(
-                match.group(0)
-            ):
-                continue
-            spans.append((match.start(), match.end()))
-    spans.extend((m.start(), m.end()) for m in _URL_CREDENTIALS.finditer(text))
+def sanitize_url(raw_url: str) -> str:
+    """Keep scheme+host+path, strip userinfo and sensitive/presigned query params."""
+    text = raw_url.strip()
+    if not text:
+        return ""
+    parsed = urlsplit(text)
+    if not parsed.scheme or not parsed.netloc:
+        return redact_text(text)
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    query = _clean_query(parsed.query, host.strip("[]").lower())
+    return redact_text(urlunsplit((parsed.scheme, netloc, parsed.path, query, "")))
+
+
+def _clean_query(raw_query: str, host: str) -> str:
+    if not raw_query:
+        return ""
+    if any(host.endswith(suffix) for suffix in _PRESIGNED_HOST_SUFFIXES):
+        return ""
+    pairs = parse_qsl(raw_query, keep_blank_values=True)
+    if any(k.lower() in ("x-amz-signature", "sig", "sv") for k, _ in pairs):
+        return ""
+    kept = [(k, v) for k, v in pairs if k.lower() not in _SENSITIVE_QUERY_KEYS]
+    return urlencode(kept)
+
+
+def _inside_url_path(text: str, start: int, end: int) -> bool:
+    for m in _URL_SPAN_RE.finditer(text):
+        if start < m.start() or end > m.end():
+            continue
+        q_idx = text.find("?", m.start(), m.end())
+        path_end = q_idx if q_idx != -1 else m.end()
+        scheme_end = text.find("://", m.start(), m.end()) + 3
+        if scheme_end <= start and end <= path_end:
+            return "@" not in text[start:end]
+    return False
+
+
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     spans.sort()
     merged: list[tuple[int, int]] = []
     for start, end in spans:
@@ -204,6 +261,22 @@ def redaction_spans(text: str) -> list[tuple[int, int]]:
         else:
             merged.append((start, end))
     return merged
+
+
+def redaction_spans(text: str) -> list[tuple[int, int]]:
+    """Return sorted, merged (start, end) spans of plausible secrets in ``text``."""
+    spans: list[tuple[int, int]] = []
+    for pattern_name, pattern in SECRET_PATTERNS:
+        for match in pattern.finditer(text):
+            if pattern_name == "aws_secret_access_key" and (
+                not _is_plausible_aws_secret(match.group(0))
+                or _inside_url_path(text, match.start(), match.end())
+            ):
+                continue
+            spans.append((match.start(), match.end()))
+    spans.extend((m.start(2), m.end(2)) for m in _URL_CREDENTIALS.finditer(text))
+    spans.extend((m.start(2), m.end(2)) for m in _SENSITIVE_QUERY_RE.finditer(text))
+    return _merge_spans(spans)
 
 
 def redact_text(text: str) -> str:

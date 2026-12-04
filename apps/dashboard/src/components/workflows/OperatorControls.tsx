@@ -10,6 +10,7 @@ import {
   driveWorkflow,
   failWorkflow,
   pauseWorkflow,
+  prioritizeRun,
   recoverWorkflow,
   resumeEscalation,
 } from '../../features/workflow-monitoring';
@@ -75,6 +76,9 @@ export function OperatorControls({
           break;
         case 'restart-driver':
           await driveWorkflow(workflow.id);
+          break;
+        case 'prioritize':
+          await prioritizeRun(workflow.id);
           break;
         case 'pause':
           await pauseWorkflow(workflow.id);

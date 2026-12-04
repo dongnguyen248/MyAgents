@@ -184,12 +184,34 @@ def _build_resumed_run(
     )
 
 
+def _prepare_resumed_run(
+    engine: Orchestrator, source: WorkflowExecution, stage: str, new_run_id: str
+) -> WorkflowExecution:
+    from asf.orchestrator.resume_compat import describe_resume_diffs, validate_resume_compatibility
+
+    validate_resume_compatibility(source, engine._definition, engine._graph, stage)
+    diffs = describe_resume_diffs(source, engine._definition, engine._settings())
+    run = _build_resumed_run(engine, source, stage, new_run_id)
+    if diffs:
+        run.recovery_notes.append(f"Definition/policy changes applied: {'; '.join(diffs)}")
+    engine._event(
+        run,
+        "WORKFLOW_RESUMED",
+        f"Resumed from failed run {source.id}",
+        metadata={
+            "beforeArtifactIds": list(run.artifact_history.keys()),
+            "definitionDiffs": diffs,
+        },
+    )
+    return run
+
+
 def resume_failed_execution(engine: Orchestrator, run_id: str) -> WorkflowExecution:
     """Fork a FAILED run into a new execution that re-runs the failed step."""
     if run_id in engine._active:
         raise ValueError("A running dispatch cannot be resumed")
-    source = engine._load(run_id)
-    if kind_of(engine._graph, source.state.stage) != StageKind.FAILED:
+    source = engine._load_raw(run_id)
+    if source.state.stage != "FAILED":
         raise ValueError(
             f"Run '{run_id}' has not failed (stage {source.state.stage}); "
             "only a failed run can be resumed",
@@ -200,13 +222,7 @@ def resume_failed_execution(engine: Orchestrator, run_id: str) -> WorkflowExecut
     new_run_id = engine._new_id()
     if not new_run_id.strip() or new_run_id in engine._runs:
         raise ValueError("Run ID must be nonblank and unique")
-    run = _build_resumed_run(engine, source, stage, new_run_id)
-    engine._event(
-        run,
-        "WORKFLOW_RESUMED",
-        f"Resumed from failed run {source.id}",
-        metadata={"beforeArtifactIds": list(run.artifact_history.keys())},
-    )
+    run = _prepare_resumed_run(engine, source, stage, new_run_id)
     if engine._store:
         with engine._store.transaction():
             engine._store.create_execution(run)

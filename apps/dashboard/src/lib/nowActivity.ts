@@ -211,6 +211,9 @@ export function quietHint(activity: WorkflowCurrentActivity, nowMs: number): str
   if (gapMs < NOW_QUIET_HINT_MS) {
     return null;
   }
+  if (phase === 'RUNNING_TESTS') {
+    return `No activity for ${gapText(gapMs)} — waiting for next test heartbeat.`;
+  }
   return `No activity for ${gapText(gapMs)} — long model calls can take a while.`;
 }
 

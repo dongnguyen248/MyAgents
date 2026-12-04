@@ -10,7 +10,14 @@ import type { Workflow, WorkflowWaiting } from '../types/workflow';
  */
 
 export type EscalationButtonId =
-  'resume' | 'approve' | 'skip_tests' | 'replace_test_commands' | 'recheck_ci' | 'cancel';
+  | 'resume'
+  | 'approve'
+  | 'skip_tests'
+  | 'replace_test_commands'
+  | 'recheck_ci'
+  | 'retrigger_ci'
+  | 'send_to_fix'
+  | 'cancel';
 
 const KNOWN_BUTTONS: readonly string[] = [
   'resume',
@@ -18,10 +25,17 @@ const KNOWN_BUTTONS: readonly string[] = [
   'skip_tests',
   'replace_test_commands',
   'recheck_ci',
+  'retrigger_ci',
+  'send_to_fix',
   'cancel',
 ];
 
-const CI_ESCALATION_BUTTONS: readonly string[] = ['recheck_ci', 'cancel'];
+const CI_ESCALATION_BUTTONS: readonly string[] = [
+  'recheck_ci',
+  'retrigger_ci',
+  'send_to_fix',
+  'cancel',
+];
 
 export function escalationButtonsFor(
   waiting: WorkflowWaiting | undefined | null,

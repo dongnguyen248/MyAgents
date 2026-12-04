@@ -218,7 +218,9 @@ def _evaluate_ci_gate(
     )
     if gate.status != "PASS":
         run.integration_steps["ciGate"] = "FAILED"
-        engine._fail(run, gate.code or ERR_CI_FAILED, gate.message, "INTEGRATION")
+        from asf.orchestrator.ci_feedback import handle_ci_gate_failure
+
+        handle_ci_gate_failure(engine, run, ctx, gate)
         return None
     run.ci_verified_commit_sha = gate.commit_sha
     run.integration_steps["ciGate"] = "PASSED"

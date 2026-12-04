@@ -25,6 +25,13 @@ from asf.api.service import (
 )
 from asf.api.service.queue import QueueMixin, run_claimed_manual
 from asf.api.service.review_state import is_human_wait
+from asf.api.service.slot_control import (
+    finalize_drive,
+    has_active_test,
+    is_test_or_queued,
+    maybe_handoff_test_step,
+    record_drive_released,
+)
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.ports import ConcurrentModificationError
@@ -55,6 +62,7 @@ def run_drive_worker(service: Any, run_id: str) -> None:
         service._advance_split_chain(run_id)
         with service._drive_condition:
             service._drive_active.discard(run_id)
+            record_drive_released(service, run_id)
             service._drive_condition.notify_all()
 
 
@@ -107,6 +115,7 @@ class DriverMixin(QueueMixin):
     _max_concurrent_runs: int
     _drive_condition: threading.Condition
     _drive_active: set[str]
+    _queue: Any
     _drive_stopped: bool
     _driver_info: dict[str, dict[str, Any]]
     _adopt_attempts: dict[str, int]
@@ -172,6 +181,8 @@ class DriverMixin(QueueMixin):
                 self._adopt_attempts[run_id] = 0
             step = self._step_for_stage(run, run.state.stage)
             status = self._workflow_status(run)
+            if is_test_or_queued(self, run_id):
+                continue
             if not _adoptable(run, self._drive_active, step, status):
                 continue
             attempts = self._adopt_attempts.get(run_id, 0)
@@ -206,7 +217,7 @@ class DriverMixin(QueueMixin):
         """Block until every queued/running drive finishes."""
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._drive_condition:
-            while self._drive_active or self._queue:
+            while self._drive_active or has_active_test(self) or self._queue:
                 remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
                 if remaining is not None and remaining <= 0:
                     return
@@ -278,7 +289,7 @@ class DriverMixin(QueueMixin):
         )
         if status not in ("RUNNING", "AI_REVIEWING") and not retry_due:
             return _drive_stop_reason(status)
-        return None
+        return "test_offloaded" if maybe_handoff_test_step(self, run.id, run) else None
 
     def _drive(self, run_id: str) -> None:
         """Advance a run automatically until it needs a human or stops.
@@ -355,17 +366,7 @@ class DriverMixin(QueueMixin):
         # A drive that never got to tick because the run was already
         # parked/terminal adds no information to the run's history;
         # error, lost-race and cancel stops are always recorded.
-        record = ticks > 0 or stop_reason in ("error", "lost_race", "cancelled")
-        if stop_reason is not None:
-            self._note_drive_stop(run_id, stop_reason, error_type=stop_error, record=record)
-        # ValueError: another thread is dispatching this run right
-        # now (a manual tick racing the drive) and the engine will
-        # not flush mid-dispatch. At-least-once delivery; retried on
-        # a later flush.
-        with suppress(RuntimeError, ValueError):
-            self._engine.flush_observations(run_id)
-        self._sync_retry_schedule(run_id)
-        self._notify_run_terminal(run_id)
+        finalize_drive(self, run_id, stop_reason, (stop_error, ticks))
 
     def _notify_run_terminal(self, run_id: str) -> None:
         """Fires the assembly's terminal hook when the run is finished.

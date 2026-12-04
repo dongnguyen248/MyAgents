@@ -51,6 +51,7 @@ from asf.agents.fix.compose import (
     check_completeness,
     check_delete_targets,
     check_non_noop_fix,
+    check_protected_ci_paths,
     compose_replacement,
     effective_existing,
     fix_metadata,
@@ -77,7 +78,7 @@ from asf.tools.ports import (
 )
 
 _MAX_PREVIOUS_ERROR_CHARS = 2000
-_REPORT_TYPES = {"CODE_REVIEW", "TEST_REPORT"}
+_REPORT_TYPES = {"CODE_REVIEW", "TEST_REPORT", "CI_REPORT"}
 
 
 _MAX_REPAIR_ATTEMPTS = 3
@@ -145,7 +146,8 @@ def _check_previous_error(request: AgentRequest) -> list[Issue]:
 def _check_report_links(request: AgentRequest) -> list[Issue]:
     reports = _reports(request)
     if not reports:
-        return [Issue("artifacts", "At least one CODE_REVIEW or TEST_REPORT is required")]
+        msg = "At least one CODE_REVIEW, TEST_REPORT, or CI_REPORT is required"
+        return [Issue("artifacts", msg)]
     codes = [artifact for artifact in request.artifacts if artifact.type == "CODE"]
     if len(codes) != 1:
         return []
@@ -277,7 +279,7 @@ class FixAgent(BaseAgent):
             CodeRequestRules(
                 agent_id=self.metadata.id,
                 required={"SPEC", "PLAN", "TASK", "CODE"},
-                optional={"CODE_REVIEW", "TEST_REPORT"},
+                optional={"CODE_REVIEW", "TEST_REPORT", "CI_REPORT"},
                 require_ref=True,
                 extra_input={"previousFixError"},
             ),
@@ -479,6 +481,7 @@ class FixAgent(BaseAgent):
             )
         if self._settings.repair_attempts > 0:
             check_non_noop_fix(run.previous_changeset, changeset)
+        check_protected_ci_paths(run.request, changeset)
         return changeset
 
     def _assemble(

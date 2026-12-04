@@ -22,6 +22,7 @@ from asf.tools.changeset import ChangeSet
 __all__ = [
     "ChangeRequestRef",
     "CommitCheck",
+    "FailedJob",
     "PipelineRef",
     "PushResult",
     "HostingError",
@@ -34,6 +35,20 @@ class CommitCheck:
     name: str
     status: str  # "PASS" | "FAIL" | "RUNNING" | "UNKNOWN"
     url: str = ""
+
+
+@dataclass(frozen=True)
+class FailedJob:
+    """Normalized failed CI job metadata for evidence collection."""
+
+    id: str
+    name: str
+    stage: str = ""
+    status: str = "FAIL"
+    url: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    failure_reason: str = ""
 
 
 @dataclass(frozen=True)

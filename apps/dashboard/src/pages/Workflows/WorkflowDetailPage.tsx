@@ -6,6 +6,8 @@ import { Card, PageHeader } from '../../components/common/Layout';
 import { WorkflowArtifacts } from '../../components/workflows/WorkflowArtifacts';
 import { WorkflowReportPanel } from '../../components/workflows/WorkflowReportPanel';
 import { EscalatedPanel } from '../../components/workflows/EscalatedPanel';
+import { CiHistoryPanel } from '../../components/workflows/CiFailureCard';
+import { SlotHoldersCard, StalledAlert } from '../../components/workflows/SlotHoldersCard';
 import { TestProgressBanner } from '../../components/workflows/TestProgressBanner';
 import { ReviewTimeline } from '../../components/workflows/ReviewTimeline';
 import { RunLabel } from '../../components/workflows/RunLabel';
@@ -108,9 +110,16 @@ export function WorkflowDetailPage() {
               title={`${workflow.taskId} · ${workflow.title}`}
               subtitle={`${workflow.projectId.toUpperCase()} · ${titleCase(workflow.type)}`}
               back={{ to: '/workflows', label: 'Workflows' }}
-              actions={<><WorkflowStatusBadge status={workflow.status} /><RunLabel workflow={workflow} /><Link className="btn" to={`/tasks/${workflow.taskId}`}>Open task</Link></>}
+              actions={<><WorkflowStatusBadge status={workflow.status} queuePosition={workflow.queue?.position} /><RunLabel workflow={workflow} /><Link className="btn" to={`/tasks/${workflow.taskId}`}>Open task</Link></>}
             />
             <WorkflowErrorBanner workflow={workflow} />
+            <StalledAlert
+              workflow={workflow}
+              onAdopted={detail.reload}
+              onCancel={cancel}
+              cancelBusy={cancelling}
+            />
+            <SlotHoldersCard workflow={workflow} onChanged={detail.reload} />
             <TestProgressBanner workflow={workflow} />
             <EscalatedPanel
               workflow={workflow}
@@ -118,6 +127,7 @@ export function WorkflowDetailPage() {
               onCancel={cancel}
               cancelBusy={cancelling}
             />
+            <CiHistoryPanel entries={workflow.ciHistory} />
             {['CANCELLED', 'COMPLETED', 'BLOCKED'].includes(workflow.status) && (
               <Card>
                 <div className="filters">

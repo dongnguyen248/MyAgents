@@ -328,7 +328,12 @@ class TestAgent(BaseAgent):
             commands, changes, code, step_timeout_seconds=_step_timeout_seconds(request)
         )
         _validate_results(commands, result)
-        report = _build_report(commands, result, stage=test_stage, selection=selection)
+        report = _build_report(
+            commands,
+            result,
+            stage=(test_stage, any(c.stage == "full" for c in all_commands)),
+            selection=selection,
+        )
         artifact = self._report_artifact(request, code, report)
         return report, [artifact]
 
@@ -441,9 +446,10 @@ def _build_report(
     commands: tuple[CommandSpec, ...],
     result: SandboxResult,
     *,
-    stage: str = "gate",
+    stage: str | tuple[str, bool] = "gate",
     selection: SelectionResult | None = None,
 ) -> dict[str, Any]:
+    stage_name, has_full_stage = stage if isinstance(stage, tuple) else (stage, True)
     outcomes = [
         _command_outcome(spec, item) for spec, item in zip(commands, result.commands, strict=True)
     ]
@@ -461,7 +467,7 @@ def _build_report(
         "verdict": verdict,
         "summary": summary,
     }
-    _attach_report_metadata(report, stage, selection)
+    _attach_report_metadata(report, stage_name, selection, has_full_stage=has_full_stage)
     _attach_report_extras(report, commands, result, outcomes)
     return report
 
@@ -470,12 +476,21 @@ def _attach_report_metadata(
     report: dict[str, Any],
     stage: str,
     selection: SelectionResult | None,
+    *,
+    has_full_stage: bool = True,
 ) -> None:
     if stage != "gate":
         report["stage"] = stage
     if selection is not None and selection.mode == "scoped":
         report["selection"] = "scoped"
         report["selectionReasons"] = list(selection.reasons)
+        report["selectedFiles"] = list(selection.selected_files)
+        if not has_full_stage:
+            report["scopedWithoutFull"] = True
+            report["warnings"] = [
+                "Scoped test selection ran without a configured 'full' stage; "
+                "add a 'full' stage command to prevent false passes."
+            ]
 
 
 def _attach_report_extras(

@@ -117,11 +117,12 @@ class Orchestrator:
             definition, approvals, approval_policy, (store, new_id)
         )
         self._definition = definition.model_copy(deep=True)
-        self._graph = ci_escalation_graph(build_graph(self._definition), self._definition)
+        self._graph = build_graph(self._definition)
         self._code_loop = code_loop.model_copy(deep=True) if code_loop else None
         self._budget = budget.model_copy(deep=True) if budget else None
         if self._code_loop is not None:
             self._graph = loop_graph(self._graph, self._definition, self._code_loop)
+        self._graph = ci_escalation_graph(self._graph, self._definition)
         self._registry = registry
         self._clock = clock
         self._new_id = new_id
@@ -180,12 +181,15 @@ class Orchestrator:
             "codeLoop": self._code_loop.model_dump() if self._code_loop else None,
         }
 
-    def _load(self, run_id: str, *, for_update: bool = False) -> WorkflowExecution:
-        run = (
+    def _load_raw(self, run_id: str, *, for_update: bool = False) -> WorkflowExecution:
+        return (
             self._store.get_execution(run_id, for_update=for_update)
             if self._store
             else self._runs[run_id]
         )
+
+    def _load(self, run_id: str, *, for_update: bool = False) -> WorkflowExecution:
+        run = self._load_raw(run_id, for_update=for_update)
         if run.definition != self._definition.to_contract() or (
             _comparable_settings(run.settings) != _comparable_settings(self._settings())
         ):
@@ -416,11 +420,7 @@ class Orchestrator:
         # stale: drop it and fail loudly instead of overwriting.
         with self._store.transaction() if self._store else nullcontext():
             stored = self._load(run_id)
-            if stored.in_flight != token:
-                raise ConcurrentModificationError(
-                    f"Run '{run_id}' changed hands while its dispatch"
-                    " executed; the dispatch result was discarded",
-                )
+            _verify_and_sync_claim(stored, claimed, token)
             apply_review_result(self, claimed, review_result)
             if claimed._pending_approval is not None:
                 # The deferred approval request, created here so it
@@ -572,8 +572,10 @@ class Orchestrator:
             )
             return None
         types = list(step.consumes)
-        if step.id == FIX_STEP and "TEST_REPORT" in run.artifacts:
-            types.append("TEST_REPORT")
+        if step.id == FIX_STEP:
+            from asf.orchestrator.ci_feedback import append_fix_reports
+
+            append_fix_reports(run, types)
         if step.agent_type == "review" and "TEST_REPORT" in run.artifacts:
             # A re-review after a fix can see the latest test report:
             # the review prompt tails it, and the configured
@@ -1053,39 +1055,9 @@ class Orchestrator:
         return resume_failed_execution(self, run_id)
 
     def _failed_stage(self, run: WorkflowExecution) -> str:
-        """The stage a FAILED run was in when it failed.
+        from asf.orchestrator.resume_compat import failed_stage_of
 
-        Read back from the run's own stage-change trail; the fallback is
-        the first step whose outputs were never published (the same rule
-        the dashboard uses to mark the failed step).
-        """
-        terminal = (
-            StageKind.FAILED,
-            StageKind.COMPLETED,
-            StageKind.COMPLETED_WITH_WARNINGS,
-            StageKind.CANCELLED,
-            StageKind.BLOCKED,
-            StageKind.ESCALATED,
-        )
-        for observation in reversed(run.observations):
-            event = observation.event
-            if event is None or event.event_type not in (
-                "WORKFLOW_STARTED",
-                "WORKFLOW_STAGE_CHANGED",
-            ):
-                continue
-            stage = event.metadata.get("stage")
-            if (
-                isinstance(stage, str)
-                and stage != run.state.stage
-                and kind_of(self._graph, stage) not in terminal
-            ):
-                return stage
-        produced = {artifact.type for artifact in run.artifact_history.values()}
-        for step in self._definition.steps:
-            if step.produces and not set(step.produces) <= produced:
-                return step.generated_stages()[0]
-        return self._definition.steps[-1].generated_stages()[0]
+        return failed_stage_of(self._definition, self._graph, run)
 
     def recover(
         self,
@@ -1240,6 +1212,23 @@ def _effective_step_timeout(step: WorkflowStepDef, run: WorkflowExecution) -> in
     step_cfg = project.get("testStepTimeoutSeconds")
     needed = step_cfg if type(step_cfg) is int and step_cfg > 0 else _sum_command_timeouts(project)
     return needed or None if step.timeout is None else max(step.timeout, needed)
+
+
+def _verify_and_sync_claim(
+    stored: WorkflowExecution, claimed: WorkflowExecution, token: str
+) -> None:
+    """Verify claim ownership and sync TEST_PROGRESS heartbeats committed during dispatch."""
+    if stored.in_flight != token:
+        raise ConcurrentModificationError(
+            f"Run '{stored.id}' changed hands while its dispatch"
+            " executed; the dispatch result was discarded",
+        )
+    claimed.version = stored.version
+    seen_ids = {obs.id for obs in claimed.observations}
+    for obs in stored.observations:
+        if obs.id not in seen_ids and obs.event and obs.event.event_type == "TEST_PROGRESS":
+            claimed.observations.append(obs)
+            seen_ids.add(obs.id)
 
 
 def _sum_command_timeouts(project: dict[str, Any]) -> int:

@@ -17,9 +17,7 @@ from asf.tools.ports import CommandSpec, SandboxRunOptions
 def test_local_sandbox_emits_redacted_test_progress_heartbeat(tmp_path: Path) -> None:
     events: list[dict[str, Any]] = []
     secret = "ghp_" + "0" * 36
-    script = (
-        f"import time; print('running tok={secret}', flush=True); time.sleep(0.7)"
-    )
+    script = f"import time; print('running tok={secret}', flush=True); time.sleep(0.7)"
     sandbox = LocalSandbox(
         tmp_path,
         settings=SandboxSettings(python_executable=sys.executable, python_source="explicit"),

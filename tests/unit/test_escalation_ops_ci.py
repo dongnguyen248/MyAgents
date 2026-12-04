@@ -157,7 +157,7 @@ def test_ci_escalated_waiting_and_now_activity_surface() -> None:
         {"used": 1, "max": 3},
     )
     assert waiting["kind"] == "ESCALATED"
-    assert waiting["suggestedActions"] == ["resume", "cancel"]
+    assert waiting["suggestedActions"] == ["retrigger_ci", "recheck_ci", "cancel"]
     assert waiting["budget"] is None
     assert waiting["reason"] == CI_ESCALATED_MSG
     assert waiting["escalationReason"] == "PIPELINE_UNKNOWN"

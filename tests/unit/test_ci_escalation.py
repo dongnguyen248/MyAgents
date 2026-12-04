@@ -134,7 +134,7 @@ def test_ci_escalation_graph_adds_stage_and_edges() -> None:
     assert (CI_ESCALATED_STAGE, Trigger.CANCEL, "CANCELLED") in edges
     assert (CI_ESCALATED_STAGE, Trigger.FAIL, "FAILED") in edges
     allowed = set(allowed_triggers(graph, CI_ESCALATED_STAGE))
-    assert allowed == {"RESUME", "CANCEL", "FAIL"}
+    assert allowed == {"RESUME", "RETRIGGER", "CANCEL", "FAIL"}
     assert not ({"APPROVED", "COMPLETE", "ADVANCE"} & allowed)
 
 

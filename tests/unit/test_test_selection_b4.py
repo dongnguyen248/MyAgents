@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from asf.agents.base import AgentRuntime
 from asf.agents.test.agent import TestAgent
 from asf.agents.test.selection import select_impacted_commands
@@ -148,4 +150,48 @@ def test_test_agent_records_scoped_selection_in_report(tmp_path: Path) -> None:
     assert res.status == "SUCCESS"
     assert recorded == [("pytest", "-q", test_file)]
     assert res.output["selection"] == "scoped"
+    assert res.output["selectedFiles"] == [test_file]
+    assert res.output["scopedWithoutFull"] is True
+    assert res.output["warnings"]
     assert f"changed-test:{test_file}" in res.output["selectionReasons"]
+
+
+def test_transitive_import_selection_depth_two(tmp_path: Path) -> None:
+    (tmp_path / "src" / "asf").mkdir(parents=True)
+    (tmp_path / "src" / "asf" / "leaf.py").write_text("LEAF = 1\n", encoding="utf-8")
+    (tmp_path / "src" / "asf" / "mid.py").write_text(
+        "from asf.leaf import LEAF\nMID = LEAF + 1\n", encoding="utf-8"
+    )
+    (tmp_path / "tests" / "unit").mkdir(parents=True)
+    (tmp_path / "tests" / "unit" / "test_top.py").write_text(
+        "from asf.mid import MID\ndef test_top():\n    assert MID == 2\n", encoding="utf-8"
+    )
+    commands = (CommandSpec(argv=("pytest", "-q")),)
+    changes = ChangeSet(
+        changes=[FileChange(path="src/asf/leaf.py", operation="modify", content="LEAF = 3\n")]
+    )
+    res = select_impacted_commands(commands, changes, tmp_path)
+    assert res.mode == "scoped"
+    assert res.selected_files == ("tests/unit/test_top.py",)
+
+
+@pytest.mark.parametrize(
+    "global_path",
+    [
+        "pyproject.toml",
+        "conftest.py",
+        "tests/conftest.py",
+        "requirements.txt",
+        "requirements.lock",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_global_config_changes_always_fallback_to_full_gate(
+    tmp_path: Path, global_path: str
+) -> None:
+    commands = (CommandSpec(argv=("pytest", "-q")),)
+    changes = ChangeSet(changes=[FileChange(path=global_path, operation="modify", content="x\n")])
+    res = select_impacted_commands(commands, changes, tmp_path)
+    assert res.mode == "full"
+    assert res.commands == commands
+    assert res.reasons == ("global-config-changed",)

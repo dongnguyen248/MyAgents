@@ -22,6 +22,7 @@ __all__ = [
     "ai_review_waiting",
     "approval_mode_of",
     "approval_view_fields",
+    "ci_history_field",
     "escalation_detail",
     "escalation_waiting",
     "is_human_wait",
@@ -243,7 +244,60 @@ def _finalise_actions(
     if run.state.stage == TEST_ESCALATED_STAGE:
         _test_stop_waiting(run, waiting)
     if run.state.stage == CI_ESCALATED_STAGE:
-        waiting["budget"] = None
+        _ci_stop_waiting(run, waiting)
+
+
+_CI_RAW_LOG_CAP = 4000
+
+
+def _ci_stop_waiting(run: WorkflowExecution, waiting: dict[str, Any]) -> None:
+    waiting["budget"] = None
+    actions = ["retrigger_ci", "recheck_ci"]
+    if "CODE" in run.artifacts:
+        actions.append("send_to_fix")
+    actions.append("cancel")
+    waiting["suggestedActions"] = actions
+    report = _extract_ci_report_view(run)
+    if report is not None:
+        waiting["ciReport"] = report
+
+
+def _redact_ci_jobs(raw_jobs: Any) -> list[dict[str, Any]]:
+    jobs: list[dict[str, Any]] = []
+    for raw_job in raw_jobs or []:
+        if not isinstance(raw_job, dict):
+            continue
+        job = dict(raw_job)
+        if isinstance(job.get("logTail"), str):
+            job["logTail"] = redact_text(job["logTail"])[-_CI_RAW_LOG_CAP:]
+        jobs.append(job)
+    return jobs
+
+
+def _safe_ci_evidence(report: dict[str, Any]) -> list[str]:
+    raw_evidence = report.get("evidence")
+    if not isinstance(raw_evidence, list):
+        return []
+    return [redact_text(str(e)) for e in raw_evidence]
+
+
+def _extract_ci_report_view(run: WorkflowExecution) -> dict[str, Any] | None:
+    art = run.artifacts.get("CI_REPORT")
+    content = art.content if art is not None and isinstance(art.content, dict) else None
+    report = content.get("report") if isinstance(content, dict) else None
+    if not isinstance(report, dict):
+        return None
+    raw_checks = report.get("checks")
+    return {
+        "commitSha": str(report.get("commitSha") or ""),
+        "pipelineUrl": str(report.get("pipelineUrl") or ""),
+        "classification": str(report.get("classification") or "UNKNOWN"),
+        "classificationReason": redact_text(str(report.get("classificationReason") or "")),
+        "evidence": _safe_ci_evidence(report),
+        "logsUnavailable": bool(report.get("logsUnavailable")),
+        "checks": list(raw_checks) if isinstance(raw_checks, list) else [],
+        "failedJobs": _redact_ci_jobs(report.get("failedJobs")),
+    }
 
 
 def _test_stop_waiting(run: WorkflowExecution, waiting: dict[str, Any]) -> None:
@@ -288,3 +342,38 @@ def is_human_wait(run: WorkflowExecution, step: WorkflowStepDef | None) -> bool:
         and run.state.stage == f"{step.stage}_REVIEW"
         and approval_mode_of(run, step) != "ai"
     )
+
+
+def test_progress_field(run: WorkflowExecution, status: str) -> dict[str, Any]:
+    if status != "RUNNING" or run.state.stage != "TESTING":
+        return {}
+    for obs in reversed(run.observations):
+        ev = obs.event
+        if ev is not None and ev.event_type == "TEST_PROGRESS" and ev.metadata:
+            return {"testProgress": dict(ev.metadata)}
+    return {}
+
+
+def test_selection_field(run: WorkflowExecution) -> dict[str, Any]:
+    art = run.artifacts.get("TEST_REPORT")
+    content = art.content if art is not None and isinstance(art.content, dict) else None
+    report = content.get("report") if isinstance(content, dict) else None
+    if not isinstance(report, dict) or "selection" not in report:
+        return {}
+    info: dict[str, Any] = {
+        "mode": report.get("selection"),
+        "reasons": list(report.get("selectionReasons") or []),
+        "selectedFiles": list(report.get("selectedFiles") or []),
+        "scopedWithoutFull": bool(report.get("scopedWithoutFull")),
+    }
+    if report.get("warnings"):
+        info["warnings"] = list(report["warnings"])
+    return {"testSelection": info}
+
+
+def ci_history_field(run: WorkflowExecution) -> dict[str, Any]:
+    """Return bounded CI failure history entries for workflow detail views."""
+    history = run.context.get("_ciHistory")
+    if not isinstance(history, list) or not history:
+        return {}
+    return {"ciHistory": list(history)}

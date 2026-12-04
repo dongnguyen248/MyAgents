@@ -60,6 +60,8 @@ export interface FactoryApi {
   listProjectBranches(projectId: string): Promise<ProjectBranches>;
   /** The admission queue: runs driving now and runs waiting for a slot. */
   getQueue(): Promise<QueueSnapshot>;
+  /** Promote a queued run to the front of the admission queue. */
+  prioritizeRun(runId: string): Promise<QueueSnapshot>;
 
   listWorkflows(): Promise<Workflow[]>;
   getWorkflow(id: string): Promise<Workflow | undefined>;
@@ -77,6 +79,10 @@ export interface FactoryApi {
   resumeEscalation(runId: string, reason: string, guidance?: string): Promise<Workflow>;
   /** Re-run tests/preflight for an ENV_FAILURE, PROVIDER_UNREACHABLE, or TEST_ESCALATED run without entering Fix. */
   retestEscalation(runId: string, reason?: string): Promise<Workflow>;
+  /** Retrigger CI pipeline for a CI_ESCALATED run. */
+  retriggerCiEscalation(runId: string, reason: string): Promise<Workflow>;
+  /** Route a CI_ESCALATED run to Fix agent with its CI_REPORT. */
+  sendCiToFix(runId: string, reason: string): Promise<Workflow>;
   /** Inspect live sandbox Python interpreter & module availability for a project. */
   fetchSandboxDiagnostics(projectId: string): Promise<SandboxDiagnostics>;
   /** Approve an escalated gate's artifact anyway (reason required, recorded as the decision comment). */
