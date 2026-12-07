@@ -50,6 +50,102 @@ ESLint + Prettier.
 - Scan the diff and remove every comment that does not meet the Comments criteria.
 - If any rule is violated, fix it first. Never report a task as done with a known violation.
 
+# Work tiering: S / M / L
+
+Classify the change before starting it. The tier decides how much process it gets; it never relaxes
+the gates, the security rules or the code-structure limits. This section is the only normative source:
+`docs/workflows/small-fix-prompt.md` is a fill-in prompt that points back here.
+
+A file is a **test file** when it lives under `tests/` or its name matches `test_*` or `*.test.*`;
+everything else is a **production file**, except documentation (below), which never counts towards the
+size limits. Sizes count production files and the production lines `git diff --numstat` reports as added
+plus removed over the whole change. Generated files (`dist/`, `build/`, `*.min.js`, tool-written
+snapshots) never count: group them on one PR "How" line. Lockfiles are the exception: changing a version
+in `requirements.lock` or `apps/dashboard/package-lock.json` is at least tier M, while regenerating one
+with no version change is tier S.
+
+| Tier | Production size | Typical change | Process |
+|---|---|---|---|
+| **S** | at most 3 files and at most 50 lines | A bug with a known root cause; no public behaviour, schema or API change | Fix directly: no spec, plan or tasks |
+| **M** | 4 to 8 files and at most 300 lines | A small feature, or a bug that needs investigation and one design decision | `/speckit-specify` (problem, expected behaviour, 3-5 acceptance criteria, out of scope) -> `/speckit-plan` -> implement. Skip clarify, checklist and analyze; `tasks.md` only past 5 steps |
+| **L** | more than 8 files, more than 300 lines, or any change the triggers put at L | A new feature, an architecture change, a schema or API change, anything security-related | Full Spec Kit: constitution -> specify -> clarify -> plan -> tasks -> analyze -> implement by checkpoint |
+
+Documentation means a file under `docs/` or the root `README.md`. A change that only touches
+documentation is tier S however large and is exempt from test first; in a mixed change documentation does
+not count towards the size and the rest sets the tier. Other Markdown is not documentation: the
+instruction text an agent loads (`src/asf/agents/*/prompts/`, `skills/*/SKILL.md`, `.agents/skills/`)
+follows the prompt trigger below. Separately, `AGENTS.md`, `.specify/memory/constitution.md`,
+`.github/workflows/ci.yml` and any file that defines a gate or its baseline
+(`.code-structure-baseline.json`, `.bandit`, the lint and type settings in `pyproject.toml`) are normative
+and need the owner's approval before merge, whatever the tier; loosening a baseline or a gate is never
+tier S.
+
+Test first at every tier: write the test that reproduces the defect or encodes the acceptance criterion
+and see it fail before fixing. At tier L it is the first task in `tasks.md`; elsewhere a change with no
+such test states why in the PR "Verification".
+
+## Upgrade triggers (mandatory)
+
+A change touching one of these reaches at least the tier named, however small.
+
+At least tier M:
+
+- ChangeSet validation, stage graph, code-loop policy, sandbox port: `src/asf/agents/_shared/codegen.py`,
+  `src/asf/orchestrator/code_loop.py`, `src/asf/tools/ports.py`;
+- sandbox command execution, environment filtering, worktrees: `src/asf/tools/local.py`
+  (`build_sandbox_env`, `LocalSandbox`) and `src/asf/tools/worktree.py` (`GitWorktreeWorkspace`, `run_git`);
+- model gateway or provider layer: `src/asf/models/`, `src/asf/api/configured_gateway.py`,
+  `src/asf/agents/_shared/model_call.py`, `src/asf/integrations/openai_compatible.py`,
+  `src/asf/integrations/gemini.py`, `src/asf/integrations/retry.py`,
+  `src/asf/integrations/conversational_prompt.py`;
+- an agent prompt or the contract it must satisfy: `src/asf/agents/*/prompts.py`,
+  `src/asf/agents/*/prompts/`, `src/asf/agents/_shared/parsing.py`,
+  `src/asf/agents/_shared/reply_text.py`, `src/asf/agents/_shared/repair.py` — only the
+  golden tests (`tests/golden/`) notice a drift;
+- quality routing or escalation: `src/asf/orchestrator/quality_routing.py`.
+
+Tier L:
+
+- redaction, secret scanning, denied paths: `src/asf/agents/_shared/security.py`, `src/asf/agents/_shared/paths.py`;
+- artifact or project schema, including a regenerated contract: `contracts/schemas/`,
+  `src/asf/configuration/project.py`, `src/asf/configuration/loader.py`;
+- the shape of a public endpoint: a changed route or a changed request/response, e.g. `src/asf/api/llm_routes.py`,
+  `src/asf/api/map_routes.py`, `src/asf/api/skill_routes.py`, `src/asf/api/escalation_routes.py`;
+- loading, comparing or resuming a saved run: `src/asf/orchestrator/resume_compat.py`, `_comparable_settings`
+  in `src/asf/orchestrator/engine.py`, the store migrations in `src/asf/storage/mariadb.py` — reverting the
+  code does not undo a wrong answer;
+- the harness improvement loop (`docs/architecture/harness2.md`, "3. Design decisions"): offline,
+  human-gated, patch plus report, never self-modifying.
+
+Elsewhere in a shared module (`src/asf/agents/_shared/`, `src/asf/common/`, `src/asf/contracts/`) a change
+keeps its own tier, usually S, but runs all of `pytest`.
+
+The triggers do not list every way up: several plausible root causes, a new dependency, a user or agent
+visible behaviour change, or no reproducing test within a few minutes also mean at least tier M. When two
+tiers both fit, take the higher one; an agent MUST NOT lower its own tier, only the owner decides that.
+Quick check: "if this is wrong, how long until someone notices and can undo it?" Minutes, with a test that
+catches it: S. Only after several runs, or only by rolling back data: L.
+
+## Tier S: the short loop
+
+- a. Read the related code, confirm the root cause, state it in one or two sentences.
+- b. Write the test that reproduces the bug and watch it FAIL before the fix; a documentation-only change skips this step.
+- c. Fix the minimum: no refactor, no behaviour change beyond the bug, no new dependency, and the limits of this document still hold.
+- d. Gates: the commands of the `python` job in `.github/workflows/ci.yml` (lint, format, type check, bandit, the code-structure check), the `pytest` tests related to the change, or the whole suite when it touches a shared module, the `secrets-scan` job, and the `dashboard` job for any non-`.md` file under `apps/dashboard/`, plus the scans in "Security rules" -> "12. Testing and CI"; run `windows-smoke` when the sandbox or worktree code changes. A documentation-only change still runs the secret scan when gitleaks is installed and checks that every path it references exists.
+- e. Create or switch your own branch (`fix/<short-slug>` by convention) and check `git branch --show-current` before committing; never on the default branch, and no numbered `NNN-` branch for tier S.
+- f. Stop clause: on an upgrade trigger, STOP and report, and propose the higher tier.
+
+## Tier M: the short Spec Kit loop
+
+1. `/speckit-specify`: problem, expected behaviour, 3-5 acceptance criteria, out of scope.
+2. `/speckit-plan`: survey the real code first and name the files the change touches.
+3. Implement test first, then the gates from tier S step d.
+4. `tasks.md` only when the plan exceeds 5 steps.
+
+`/speckit-implement` needs a `tasks.md`, so tier S uses the prompt template instead of Spec Kit. Agents
+that expose these commands with dots (`/speckit.specify`) mean the same commands as the hyphenated ones.
+
+
 # Pull Request / Merge Request description
 
 Applies to any PR (GitHub) or MR (GitLab) an AI agent writes, in any
