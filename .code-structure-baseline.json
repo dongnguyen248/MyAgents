@@ -1151,7 +1151,7 @@
   {
    "file": "src/asf/orchestrator/engine.py",
    "limit": 10,
-   "measured": 15,
+   "measured": 16,
    "rule": "class-methods",
    "symbol": "Orchestrator"
   },

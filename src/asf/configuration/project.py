@@ -1,20 +1,28 @@
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
 from asf.common.constants.limits import (
     DEFAULT_CI_TIMEOUT_SECONDS,
+    DEFAULT_STATIC_GATE_TIMEOUT_SECONDS,
     MAX_CI_TIMEOUT_SECONDS,
+    MAX_STATIC_GATE_TIMEOUT_SECONDS,
     MIN_CI_TIMEOUT_SECONDS,
+    MIN_STATIC_GATE_TIMEOUT_SECONDS,
 )
 from asf.configuration.platform import ConfigModel
 
 if TYPE_CHECKING:
     from asf.agents._shared.syntax_check import SyntaxGateConfig
+    from asf.orchestrator.static_gate import StaticGateConfig
+
+_logger = logging.getLogger(__name__)
 
 _ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
@@ -178,6 +186,111 @@ def syntax_gate_of(
     return SyntaxGateConfig(mode=settings.mode, exclude_paths=tuple(settings.exclude_paths))
 
 
+def _is_write_capable_formatter(argv: list[str]) -> bool:
+    if not argv:
+        return False
+    tool = Path(argv[0].replace("\\", "/")).name
+    if tool == "ruff" and "format" in argv:
+        return "--check" not in argv and "--diff" not in argv
+    return tool == "prettier" and "--write" in argv
+
+
+class StaticCheckSettings(ConfigModel):
+    name: str = Field(min_length=1)
+    argv: list[str] = Field(min_length=1)
+    timeout_seconds: int = Field(default=60, ge=5, le=600)
+    file_scoped: bool = True
+    violation_exit_codes: list[int] = Field(default_factory=lambda: [1])
+
+    @field_validator("argv")
+    @classmethod
+    def validate_argv(cls, value: list[str]) -> list[str]:
+        from asf.orchestrator.static_gate import validate_static_check_command
+        from asf.tools.ports import CommandSpec
+
+        if _is_write_capable_formatter(value):
+            _logger.warning("Write-capable static check command configured: %s", value[0])
+            return value
+        validate_static_check_command(CommandSpec(argv=tuple(value)))
+        return value
+
+    @field_validator("violation_exit_codes")
+    @classmethod
+    def validate_exit_codes(cls, value: list[int]) -> list[int]:
+        if not value or 0 in value:
+            raise ValueError("violationExitCodes must be non-empty and must not include 0")
+        return value
+
+
+class StaticGateSettings(ConfigModel):
+    mode: Literal["off", "observe", "enforce"] = "observe"
+    exclude_paths: list[str] = Field(default_factory=list)
+    protected_config_paths: list[str] = Field(default_factory=list)
+    total_timeout_seconds: int = Field(
+        default=DEFAULT_STATIC_GATE_TIMEOUT_SECONDS,
+        ge=MIN_STATIC_GATE_TIMEOUT_SECONDS,
+        le=MAX_STATIC_GATE_TIMEOUT_SECONDS,
+    )
+
+    @field_validator("protected_config_paths")
+    @classmethod
+    def validate_protected_paths(cls, value: list[str]) -> list[str]:
+        for pattern in value:
+            if pattern.startswith("!"):
+                raise ValueError("protectedConfigPaths is additive and cannot negate defaults")
+        return value
+
+
+def _validate_project_static_gate_config(configuration: dict[str, Any]) -> None:
+    raw_gate = configuration.get("staticGate")
+    if raw_gate is not None:
+        if not isinstance(raw_gate, dict):
+            raise ValueError("configuration.staticGate must be an object")
+        StaticGateSettings.model_validate(raw_gate)
+    raw_checks = configuration.get("staticChecks")
+    if raw_checks is not None:
+        if not isinstance(raw_checks, list):
+            raise ValueError("configuration.staticChecks must be a list")
+        for entry in raw_checks:
+            if not isinstance(entry, dict):
+                raise ValueError("Each staticChecks entry must be an object")
+            StaticCheckSettings.model_validate(entry)
+
+
+def static_gate_of(configuration: Mapping[str, Any]) -> StaticGateConfig:
+    """Extract validated ``StaticGateConfig`` from project ``configuration``."""
+    from asf.orchestrator.static_gate import StaticCheckSpec, StaticGateConfig
+    from asf.tools.ports import CommandSpec
+
+    raw_checks = configuration.get("staticChecks")
+    if not raw_checks:
+        return StaticGateConfig(mode="off")
+    if not isinstance(raw_checks, list):
+        raise ValueError("configuration.staticChecks must be a list")
+    raw_gate = configuration.get("staticGate")
+    gate = (
+        StaticGateSettings.model_validate(dict(raw_gate))
+        if isinstance(raw_gate, Mapping)
+        else StaticGateSettings()
+    )
+    specs = tuple(
+        StaticCheckSpec(
+            name=chk.name,
+            command=CommandSpec(argv=tuple(chk.argv), timeout_seconds=chk.timeout_seconds),
+            violation_exit_codes=tuple(chk.violation_exit_codes),
+            file_scoped=chk.file_scoped,
+        )
+        for chk in (StaticCheckSettings.model_validate(dict(e)) for e in raw_checks)
+    )
+    return StaticGateConfig(
+        mode=gate.mode,
+        checks=specs,
+        exclude_paths=tuple(gate.exclude_paths),
+        protected_config_paths=tuple(gate.protected_config_paths),
+        total_timeout_seconds=gate.total_timeout_seconds,
+    )
+
+
 class ProjectProfile(ConfigModel):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
@@ -212,6 +325,7 @@ class ProjectProfile(ConfigModel):
         _validate_project_test_config(self.configuration)
         _validate_project_ci_config(self.configuration)
         _validate_project_syntax_gate_config(self.configuration)
+        _validate_project_static_gate_config(self.configuration)
         return self
 
     def to_contract(self) -> dict[str, Any]:

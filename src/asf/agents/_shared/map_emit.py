@@ -13,7 +13,8 @@ the model call that produced the rejected output.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from asf.contracts.map_events import MapEvent, MapPhase, MapStatus, clean_label
@@ -25,6 +26,7 @@ __all__ = [
     "emit_agent_result",
     "emit_agent_start",
     "emit_output_rejected",
+    "emit_static_gate",
     "emit_syntax_gate",
     "sections_rejected_label",
 ]
@@ -151,6 +153,62 @@ def emit_syntax_gate(request: AgentRequest, stats: dict[str, Any]) -> None:
         agent_id=request.agent_id or None,
     )
     emit_safely(default_map_tap(), event)
+
+
+def _count_from(src: Mapping[str, Any], *keys: str) -> int:
+    for key in keys:
+        val = src.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+    return 0
+
+
+def _static_gate_ts(src: Mapping[str, Any]) -> datetime:
+    explicit = src.get("ts")
+    if isinstance(explicit, datetime):
+        return explicit
+    context = current_map_context()
+    if context is not None:
+        return context.started_at + timedelta(milliseconds=context.elapsed_ms)
+    return datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _static_gate_event(src: Mapping[str, Any], run_id: str, task_id: str) -> MapEvent:
+    mode = str(src.get("mode") or "enforce")
+    checked = _count_from(src, "checked")
+    passed = _count_from(src, "passed")
+    blocked = _count_from(src, "blockedReview", "blocked_review")
+    infra = _count_from(src, "infraFailures", "infra_failures")
+    skipped = _count_from(src, "skipped")
+    rid = run_id or "static-gate"
+    label = clean_label(
+        f"static gate ({mode}): checked={checked} passed={passed} "
+        f"blocked={blocked} infra={infra} skipped={skipped}"
+    )
+    return MapEvent(
+        id=f"{rid}:gate:static",
+        ts=_static_gate_ts(src),
+        run_id=rid,
+        span_id=f"{rid}:static",
+        type="gate",
+        station="gates",
+        phase="moment",
+        status="error" if blocked > 0 or infra > 0 else "ok",
+        label=label,
+        task_id=task_id or None,
+    )
+
+
+def emit_static_gate(
+    stats: Mapping[str, Any] | None = None,
+    *,
+    run_id: str = "",
+    task_id: str = "",
+    **counts: object,
+) -> None:
+    """Report a counts-only pre-review static-gate moment pulse on the gates station."""
+    src: Mapping[str, Any] = stats if stats is not None else counts
+    emit_safely(default_map_tap(), _static_gate_event(src, run_id, task_id))
 
 
 def _result_status(result: AgentResult) -> MapStatus:

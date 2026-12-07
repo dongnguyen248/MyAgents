@@ -259,3 +259,29 @@ def test_resume_failed_compat_with_null_or_wrong_type_syntax_gate(bad_value: obj
     resumed = orch2.resume_failed(failed_id)
     resumed = orch2.tick(resumed.id)
     assert resumed.state.stage == "COMPLETED"
+
+
+@pytest.mark.parametrize(
+    "context_patch",
+    [{}, {"staticGate": None}, {"staticGate": "corrupted-string"}],
+    ids=["absent", "null", "wrong-type"],
+)
+def test_resume_failed_compat_without_static_gate_and_with_null_wrong_type(
+    context_patch: dict[str, object],
+) -> None:
+    store = InMemoryStore()
+    failed_id = _make_failed_run(store)
+    stored = store.get_execution(failed_id)
+    stored.context.update(context_patch)
+    store.save_execution(stored)
+
+    orch2 = Orchestrator(
+        definition=_two_step_def(),
+        registry=_registry(test_fail=False),
+        store=store,
+        clock=lambda: NOW,
+        new_id=lambda: "run-sg-compat",
+    )
+    resumed = orch2.resume_failed(failed_id)
+    resumed = orch2.tick(resumed.id)
+    assert resumed.state.stage == "COMPLETED"

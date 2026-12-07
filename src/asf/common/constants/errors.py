@@ -68,6 +68,12 @@ ERR_REMOTE_DIVERGED: Final[str] = "REMOTE_DIVERGED"
 # Target branch protected by remote policy (detail reason)
 ERR_PROTECTED_BRANCH: Final[str] = "PROTECTED_BRANCH"
 
+# Static gate config file modified in ChangeSet (detail reason)
+ERR_STATIC_GATE_CONFIG_TAMPER: Final[str] = "STATIC_GATE_CONFIG_TAMPERED"
+
+# Pre-review static gate exceeded total timeout (detail reason)
+ERR_STATIC_GATE_TIMEOUT: Final[str] = "STATIC_GATE_TIMEOUT"
+
 # Ordered integration step keys tracked on WorkflowExecution
 INTEGRATION_STEP_KEYS: Final[tuple[str, ...]] = (
     "test",

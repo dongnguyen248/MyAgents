@@ -41,7 +41,6 @@ from asf.orchestrator.code_loop import (
     ordered_task_ids,
 )
 from asf.orchestrator.execution import Observation, WorkflowExecution, request_feedback
-from asf.orchestrator.fix_diagnostics import handle_repeated_fix_changeset
 from asf.orchestrator.ports import (
     ConcurrentModificationError,
     EventPublisher,
@@ -51,6 +50,10 @@ from asf.orchestrator.ports import (
 from asf.orchestrator.quality_routing import apply_quality_result
 from asf.orchestrator.registry import AgentRegistry
 from asf.orchestrator.run_report import finalize_terminal_run
+from asf.orchestrator.static_gate_runner import (
+    prepare_code_publication,
+    run_pre_review_static_gate,
+)
 from asf.state_machine.graph import build_graph
 from asf.state_machine.machine import InvalidTransition, RunState, allowed_triggers, apply
 from asf.state_machine.status import kind_of, run_status, task_status
@@ -64,6 +67,12 @@ from asf.tools.local_process import (
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
 _LOOP_STAGES = {FIX_STAGE, REWORK_STAGE, ESCALATED_STAGE}
+type _IntegrationState = tuple[
+    Callable[[WorkflowExecution], IntegrationContext | None] | None,
+    Callable[[WorkflowExecution], bool | None] | None,
+    Any,
+    dict[str, Any],
+]
 
 
 def _comparable_settings(settings: dict[str, Any]) -> dict[str, Any]:
@@ -133,9 +142,7 @@ class Orchestrator:
         self._store = store
         self._actions = dict(actions or {})
         self._telemetry: tuple[EventPublisher | None, MetricsRecorder | None] = (events, metrics)
-        resolver_t = Callable[[WorkflowExecution], IntegrationContext | None] | None
-        reporter_t = Callable[[WorkflowExecution], bool | None] | None
-        self._integration: tuple[resolver_t, reporter_t] = (None, None)
+        self._integration: _IntegrationState = (None, None, None, {})
 
     @property
     def _events(self) -> EventPublisher | None:
@@ -163,6 +170,14 @@ class Orchestrator:
     def _teams_reporter(self) -> Callable[[WorkflowExecution], bool | None] | None:
         return self._integration[1]
 
+    @property
+    def _static_sandbox(self) -> Any:
+        return self._integration[2]
+
+    @property
+    def _base_ref_cache(self) -> dict[str, Any]:
+        return self._integration[3]
+
     def configure_integration(
         self,
         *,
@@ -170,7 +185,16 @@ class Orchestrator:
         teams_reporter: Callable[[WorkflowExecution], bool | None] | None = None,
     ) -> None:
         """Configure post-test Git/CI integration and terminal Teams reporting."""
-        self._integration = (resolver, teams_reporter)
+        self._integration = (resolver, teams_reporter, self._integration[2], self._integration[3])
+
+    def configure_static_gate(self, sandbox: Any) -> None:
+        """Configure the SandboxPort used by the pre-review static gate."""
+        self._integration = (
+            self._integration[0],
+            self._integration[1],
+            sandbox,
+            self._integration[3],
+        )
 
     def _settings(self) -> dict[str, Any]:
         # (see _comparable_settings for the load-time comparison)
@@ -731,17 +755,14 @@ class Orchestrator:
                 requested_by="orchestrator",
                 metadata={"runId": run.id, "stepId": step.id},
             )
-        if self._code_loop is not None and step.agent_type in ("implement", "fix"):
-            if not self._linked_output(run, step, result):
-                return
-            if handle_repeated_fix_changeset(self, run, step.agent_type, result):
-                return
-            run.artifacts.pop("CODE_REVIEW", None)
-            run.artifacts.pop("TEST_REPORT", None)
+        if not prepare_code_publication(self, run, step, result):
+            return
         self._publish_artifacts(run, result)
         run.feedback = []
         run.retry_attempts = 0
         next_state = apply(self._graph, run.state, Trigger.COMPLETE)
+        if not run_pre_review_static_gate(self, run, step, result):
+            return
         if not maybe_run_post_test_integration(self, run, next_state, skipped=skipped):
             return
         run.state = next_state

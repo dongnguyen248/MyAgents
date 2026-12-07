@@ -149,11 +149,22 @@ def _skill_names(project: dict[str, Any]) -> list[str]:
     return [" ".join(skill.split()) for skill in skills if isinstance(skill, str) and skill.strip()]
 
 
+def _static_gate_passed_note(request: AgentRequest, code: Any) -> dict[str, Any] | None:
+    passed = request.context.get("_staticGatePassed")
+    if (
+        isinstance(passed, Mapping)
+        and passed.get("codeArtifactId") == code.id
+        and passed.get("codeVersion") == code.version
+    ):
+        return {"checks": list(passed.get("checks") or [])}
+    return None
+
+
 def _payload(
     request: AgentRequest, project: dict[str, Any], report_tail_lines: int
 ) -> dict[str, Any]:
     code = artifact_of(request, "CODE")
-    return {
+    payload: dict[str, Any] = {
         "taskItemId": request.input["taskItemId"],
         "language": request.input.get("language"),
         "project": {
@@ -174,6 +185,10 @@ def _payload(
         "taskItem": task_item(artifact_of(request, "TASK"), request.input["taskItemId"]),
         "changeSet": code_changeset(code).model_dump(mode="json", exclude_none=True),
     }
+    passed_note = _static_gate_passed_note(request, code)
+    if passed_note is not None:
+        payload["staticGatePassed"] = passed_note
+    return payload
 
 
 def render_review_markdown(review: ReviewContent, code_id: str, code_version: str) -> str:

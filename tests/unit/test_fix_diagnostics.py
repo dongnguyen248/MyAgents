@@ -784,3 +784,20 @@ def test_failure_signature_returns_none_for_non_pytest_truncated_or_unknown() ->
         is None
     )
     assert failure_signature(_rep(["pytest", "-q"], "generic unrecognized error")) is None
+
+
+def test_static_violation_signature_and_unchanged_static_failure() -> None:
+    import asf.orchestrator.fix_diagnostics as fd
+    from asf.orchestrator.static_gate import StaticViolation
+
+    sig_fn = getattr(fd, "static_violation_signature", None)
+    unchanged_fn = getattr(fd, "is_unchanged_static_failure", None)
+    assert sig_fn is not None, "static_violation_signature is not implemented"
+    assert unchanged_fn is not None, "is_unchanged_static_failure is not implemented"
+    v1 = StaticViolation("ruff", "src/a.py", 1, 1, "F401", "`os` unused")
+    v2 = StaticViolation("ruff", "src/a.py", 2, 1, "F401", "`os` unused")
+    v3 = StaticViolation("ruff", "src/b.py", 1, 1, "E501", "line too long")
+    assert sig_fn((v1,)) == sig_fn((v2,))
+    assert sig_fn((v1,)) != sig_fn((v3,))
+    assert unchanged_fn((v1,), (v2,)) is True
+    assert unchanged_fn((v1,), (v3,)) is False

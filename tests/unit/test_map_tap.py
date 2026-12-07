@@ -597,3 +597,28 @@ class SyntaxGateMapEventTests(unittest.TestCase):
         gate_events = [e for e in tap.events if e.type == "gate" and e.station == "gates"]
         self.assertGreaterEqual(len(gate_events), 1)
         self.assertNotIn("def f()", gate_events[0].label)
+
+
+class StaticGateEmitTests(unittest.TestCase):
+    def test_emit_static_gate_emits_counts_only_gate_pulse(self) -> None:
+        from asf.agents._shared import map_emit
+
+        emit_fn = getattr(map_emit, "emit_static_gate", None)
+        self.assertIsNotNone(emit_fn, "emit_static_gate is not implemented")
+        tap = RecordingTap()
+        set_default_map_tap(tap)
+        try:
+            emit_fn(
+                mode="enforce",
+                checked=1,
+                passed=1,
+                blocked_review=0,
+                infra_failures=0,
+                skipped=0,
+            )
+        finally:
+            set_default_map_tap(None)
+        gate_events = [e for e in tap.events if e.type == "gate" and e.station == "gates"]
+        self.assertEqual(len(gate_events), 1)
+        self.assertEqual(gate_events[0].phase, "moment")
+        self.assertIn("checked=1", gate_events[0].label)

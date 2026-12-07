@@ -187,11 +187,16 @@ def _build_resumed_run(
 def _prepare_resumed_run(
     engine: Orchestrator, source: WorkflowExecution, stage: str, new_run_id: str
 ) -> WorkflowExecution:
+    from asf.common.constants.errors import ERR_STATIC_GATE_CONFIG_TAMPER
     from asf.orchestrator.resume_compat import describe_resume_diffs, validate_resume_compatibility
 
     validate_resume_compatibility(source, engine._definition, engine._graph, stage)
     diffs = describe_resume_diffs(source, engine._definition, engine._settings())
     run = _build_resumed_run(engine, source, stage, new_run_id)
+    if any(err.code == ERR_STATIC_GATE_CONFIG_TAMPER for err in source.errors):
+        run.artifacts.pop("CODE", None)
+        run.context.pop("_staticGatePassed", None)
+        run.context.pop("_lastStaticViolations", None)
     if diffs:
         run.recovery_notes.append(f"Definition/policy changes applied: {'; '.join(diffs)}")
     engine._event(

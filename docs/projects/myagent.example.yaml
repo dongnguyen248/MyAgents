@@ -50,6 +50,28 @@ configuration:
   syntaxGate:
     mode: enforce
     excludePaths: []
+  # Optional Pre-Review Static Gate (disabled when staticChecks is omitted):
+  # staticGate:
+  #   mode: observe # off | observe | enforce (defaults to observe when staticChecks declared)
+  #   excludePaths:
+  #     - "generated/**"
+  #   protectedConfigPaths:
+  #     - "custom-lint.toml"
+  #   totalTimeoutSeconds: 120
+  # staticChecks:
+  #   - name: ruff
+  #     argv: [".venv/Scripts/python.exe", "-m", "ruff", "check", "--output-format=concise", "{files}"]
+  #     timeoutSeconds: 30
+  #     violationExitCodes: [1]
+  #   - name: mypy
+  #     argv: [".venv/Scripts/python.exe", "-m", "mypy", "{files}"]
+  #     timeoutSeconds: 45
+  #     violationExitCodes: [1]
+  #   - name: typecheck
+  #     argv: ["npx", "tsc", "--noEmit"]
+  #     timeoutSeconds: 45
+  #     fileScoped: false
+  #     violationExitCodes: [1, 2]
   ci:
     maxCiFixAttempts: 2
     maxCiRetriggers: 2

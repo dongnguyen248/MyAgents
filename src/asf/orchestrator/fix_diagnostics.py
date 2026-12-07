@@ -7,7 +7,7 @@ import hashlib
 import logging
 import re
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +27,7 @@ from asf.state_machine.triggers import Trigger
 
 if TYPE_CHECKING:
     from asf.orchestrator.engine import Orchestrator
+    from asf.orchestrator.static_gate import StaticViolation
 
 logger = logging.getLogger(__name__)
 
@@ -504,3 +505,20 @@ def handle_repeated_fix_changeset(
         "Fix repeated a previous CODE changeset — escalating (FIX_NO_PROGRESS)",
     )
     return True
+
+
+def static_violation_signature(
+    violations: Sequence[StaticViolation],
+) -> tuple[tuple[str, str | None, str, str], ...]:
+    """Return a line-number-independent signature for a sequence of static violations."""
+    return tuple(sorted((v.check_name, v.path, v.code, v.message) for v in violations))
+
+
+def is_unchanged_static_failure(
+    previous: Sequence[StaticViolation],
+    current: Sequence[StaticViolation],
+) -> bool:
+    """Return True when both violation sets are non-empty and match by signature."""
+    if not previous or not current:
+        return False
+    return static_violation_signature(previous) == static_violation_signature(current)
