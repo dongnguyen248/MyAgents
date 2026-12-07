@@ -95,6 +95,9 @@ Rules:
   enough context lines to make it unique.
 - Do not repeat the whole file for a small change — that is what
   the blocks are for.
+- When "Error context (read-only, numbered)" is shown, NEVER copy its
+  line-number prefixes (e.g. "042 | ") into SEARCH or REPLACE blocks;
+  copy raw code only.
 - For modify/delete: the file must exist at the given ref
 - For create: the file must not exist at the given ref
 - No NUL bytes, valid UTF-8 only

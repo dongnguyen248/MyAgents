@@ -112,9 +112,36 @@ def _payload(
         # Why the previous fix attempt was rejected; the system prompt
         # tells the model to correct this specific failure.
         payload["previousAttemptError"] = context.previous_error
+    if context.attempt_history:
+        payload["attemptHistory"] = list(context.attempt_history)
+    if context.error_windows:
+        label = "Error context (read-only, numbered)"
+        payload["errorContext"] = {"label": label, "windows": dict(context.error_windows)}
     if context.repo_map:
         payload["repoMap"] = context.repo_map
     payload["outputFormat"] = edit_format
     if edit_format == "blocks":
         payload["formatInstructions"] = BLOCKS_FORMAT_INSTRUCTIONS + tool_guidance
     return payload
+
+
+def compute_fix_prompt_metrics(
+    payload: dict[str, Any],
+    *,
+    raw_history_chars: int = 0,
+    compacted_rounds: int = 0,
+) -> dict[str, int]:
+    """Compute counts-only prompt size metrics before and after compaction."""
+    prompt_chars = len(json.dumps(payload, ensure_ascii=True))
+    history_chars = (
+        len(json.dumps(payload["attemptHistory"], ensure_ascii=True))
+        if "attemptHistory" in payload
+        else 0
+    )
+    uncompacted_chars = prompt_chars + max(0, raw_history_chars - history_chars)
+    return {
+        "fix_prompt_chars": prompt_chars,
+        "fix_prompt_chars_uncompacted": uncompacted_chars,
+        "fix_history_chars": history_chars,
+        "fix_history_compacted_rounds": compacted_rounds,
+    }

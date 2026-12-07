@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
@@ -41,6 +40,7 @@ from asf.orchestrator.code_loop import (
     ordered_task_ids,
 )
 from asf.orchestrator.execution import Observation, WorkflowExecution, request_feedback
+from asf.orchestrator.fix_attempt_history import prepare_fix_step_inputs
 from asf.orchestrator.ports import (
     ConcurrentModificationError,
     EventPublisher,
@@ -624,28 +624,7 @@ class Orchestrator:
                 inputs.setdefault("language", base_inputs["language"])
         _attach_test_step_inputs(step, run, inputs)
         if step.id == FIX_STEP:
-            # A re-dispatched fix (a step retry, or a run resumed after
-            # its fix attempt failed) must know WHY the last attempt was
-            # rejected. The failure travels in the run's results — which
-            # a resume fork carries over — and without it the model is
-            # re-prompted with identical context and repeats the
-            # identical invalid reply, so Resume could never succeed.
-            latest_fix = next(
-                (r for r in reversed(run.results) if r.agent_id == agent_id),
-                None,
-            )
-            if latest_fix is not None and latest_fix.status != "SUCCESS" and latest_fix.errors:
-                error = latest_fix.errors[0]
-                summary = f"{error.code}: {error.message}"
-                if error.details:
-                    summary += (
-                        " — "
-                        + json.dumps(
-                            error.details,
-                            default=str,
-                        )[:500]
-                    )
-                inputs["previousFixError"] = summary
+            prepare_fix_step_inputs(run, agent_id, inputs)
         request_metadata = self._step_request_metadata(run, step, attempt)
         effective_timeout = _effective_step_timeout(step, run)
         if effective_timeout is not None:

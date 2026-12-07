@@ -1155,3 +1155,35 @@ def test_fix_noop_changeset_is_rejected_as_repairable_error():
     assert result.status == "SUCCESS"
     assert len(gw.requests) == 2
     assert "exact same changeset" in gw.requests[1].messages[-1].content
+
+
+def test_fix_round_one_has_empty_attempt_history_and_records_prompt_metrics():
+    fixed_reply = json.dumps(
+        {
+            "changes": [
+                {
+                    "path": "src/calculator.py",
+                    "operation": "create",
+                    "content": "def add(a, b):\n    return a + b + 0\n",
+                }
+            ]
+        }
+    )
+    agent, gw = fix_agent([fixed_reply])
+    result = agent.execute(fix_request())
+    assert result.status == "SUCCESS"
+    payload = json.loads(gw.requests[0].messages[1].content)
+    assert "attemptHistory" not in payload
+    metrics = result.output.get("fixPromptMetrics")
+    assert metrics is not None
+    assert metrics["fix_history_compacted_rounds"] == 0
+    assert metrics["fix_prompt_chars"] > 0
+
+
+def test_fix_agent_rejects_invalid_attempt_history_input():
+    agent, _ = fix_agent([])
+    req = fix_request()
+    bad_req = req.model_copy(update={"input": {**req.input, "attemptHistory": "not-a-list"}})
+    result = agent.execute(bad_req)
+    assert result.status == "REJECTED"
+    assert result.errors[0].code == "VALIDATION_FAILED"

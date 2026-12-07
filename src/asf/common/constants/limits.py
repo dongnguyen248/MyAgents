@@ -84,6 +84,13 @@ DEFAULT_STATIC_GATE_TIMEOUT_SECONDS: Final[int] = 120
 MIN_STATIC_GATE_TIMEOUT_SECONDS: Final[int] = 10
 MAX_STATIC_GATE_TIMEOUT_SECONDS: Final[int] = 600
 
+# Fix-history compaction and numbered error-window bounds (chars/count/lines, fix)
+MAX_FIX_HISTORY_CHARS: Final[int] = 2000
+MAX_FIX_HISTORY_SUMMARY_FILES: Final[int] = 4
+ERROR_WINDOW_BEFORE: Final[int] = 25
+ERROR_WINDOW_AFTER: Final[int] = 25
+MAX_ERROR_WINDOWS_PER_FIX: Final[int] = 5
+
 
 def agent_input_limit(hard_cap: int, model: str | None, parameters: Mapping[str, Any]) -> int:
     """Effective char input limit: min(hard_cap, model token budget)."""

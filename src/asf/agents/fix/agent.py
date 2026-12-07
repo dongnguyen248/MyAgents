@@ -59,8 +59,14 @@ from asf.agents.fix.compose import (
     replaceable_paths,
     resolve_base_provenance,
 )
+from asf.agents.fix.history import (
+    history_and_windows,
+    metrics_from_fix_request,
+    validate_attempt_history_input,
+)
 from asf.agents.fix.prompts import FixMessageOptions, FixPrompts, build_fix_messages
 from asf.agents.implement.prompts import CodeMarkdownContext, render_code_markdown
+from asf.common.constants.workflow import QUICK_PROFILES
 from asf.contracts.models import (
     AgentMetadata,
     AgentRequest,
@@ -98,9 +104,7 @@ class FixSettings:
 
     def __post_init__(self) -> None:
         if self.edit_format not in ("blocks", "json"):
-            raise ValueError(
-                f"edit_format must be 'blocks' or 'json', got {self.edit_format!r}",
-            )
+            raise ValueError(f"edit_format must be 'blocks' or 'json', got {self.edit_format!r}")
         if not 0 <= self.repair_attempts <= _MAX_REPAIR_ATTEMPTS:
             raise ValueError(
                 f"repair_attempts must be 0..{_MAX_REPAIR_ATTEMPTS}, got {self.repair_attempts!r}",
@@ -203,11 +207,12 @@ def _check_project_context(request: AgentRequest) -> list[Issue]:
 
 
 def _check_expected_files(request: AgentRequest) -> list[Issue]:
+    allow_empty = request.context.get("workflowProfile") in QUICK_PROFILES
     try:
         expected = task_item(artifact_of(request, "TASK"), request.input["taskItemId"]).get(
             "expectedFiles"
         )
-        valid = _expected_files_valid(expected)
+        valid = _expected_files_valid(expected, allow_empty=allow_empty)
     except (TypeError, ValueError):
         valid = False
     if valid:
@@ -215,9 +220,11 @@ def _check_expected_files(request: AgentRequest) -> list[Issue]:
     return [Issue("artifacts.TASK", "Invalid expectedFiles")]
 
 
-def _expected_files_valid(expected: Any) -> bool:
-    if not isinstance(expected, list) or not expected:
+def _expected_files_valid(expected: Any, *, allow_empty: bool = False) -> bool:
+    if not isinstance(expected, list):
         return False
+    if not expected:
+        return allow_empty
     if any(not isinstance(path, str) or validate_relative_path(path) for path in expected):
         return False
     return len(expected) == len(set(expected))
@@ -282,10 +289,12 @@ class FixAgent(BaseAgent):
                 required={"SPEC", "PLAN", "TASK", "CODE"},
                 optional={"CODE_REVIEW", "TEST_REPORT", "CI_REPORT"},
                 require_ref=True,
-                extra_input={"previousFixError"},
+                extra_input={"previousFixError", "attemptHistory"},
             ),
         )
         issues.extend(_check_previous_error(request))
+        if history_err := validate_attempt_history_input(request.input.get("attemptHistory")):
+            issues.append(Issue("input.attemptHistory", history_err))
         issues.extend(_check_report_links(request))
         if not issues:
             issues.extend(_check_project_context(request))
@@ -311,6 +320,10 @@ class FixAgent(BaseAgent):
         output, artifacts = self._assemble(run, changeset, usage, repairs)
         if stats is not None:
             output["syntaxGate"] = stats.to_dict()
+        hist_in = request.input.get("attemptHistory")
+        output["fixPromptMetrics"] = metrics_from_fix_request(
+            model_request.messages[1].content, hist_in
+        )
         return output, artifacts
 
     def _gather(self, request: AgentRequest) -> _FixRun:
@@ -373,30 +386,29 @@ class FixAgent(BaseAgent):
     def _build_context(self, run: _FixRun) -> FixContext:
         spec_text = run.spec.to_contract()["content"]["text"]
         plan_text = run.plan.to_contract()["content"]["text"]
-        previous_error = run.request.input.get("previousFixError")
+        prev_err = run.request.input.get("previousFixError")
+        attempt_history, error_windows = history_and_windows(run.request, run.existing)
+        m_ref = str(run.item["milestoneRef"]) if run.item.get("milestoneRef") else None
+        title, desc = str(run.item.get("title", "")), str(run.item.get("description", ""))
+        repo_map = build_repo_map(
+            self._repository,
+            ref=run.ref,
+            expected_files=run.expected,
+            max_chars=self._settings.repo_map_max_chars,
+        )
         return FixContext(
             task_id=run.item_id,
-            spec_summary=slice_spec(
-                spec_text,
-                task_title=str(run.item.get("title", "")),
-                task_description=str(run.item.get("description", "")),
-            ),
-            plan_summary=slice_plan(
-                plan_text,
-                str(run.item["milestoneRef"]) if run.item.get("milestoneRef") else None,
-            ),
+            spec_summary=slice_spec(spec_text, task_title=title, task_description=desc),
+            plan_summary=slice_plan(plan_text, m_ref),
             task_summary=run.task.to_contract()["content"]["text"],
             expected_files=tuple(run.expected),
             existing_files=run.existing,
             review_findings=_findings(run, self._settings.report_tail_lines),
             previous_changeset=run.previous_changeset,
-            previous_error=previous_error if isinstance(previous_error, str) else None,
-            repo_map=build_repo_map(
-                self._repository,
-                ref=run.ref,
-                expected_files=run.expected,
-                max_chars=self._settings.repo_map_max_chars,
-            ),
+            previous_error=prev_err if isinstance(prev_err, str) else None,
+            repo_map=repo_map,
+            attempt_history=attempt_history,
+            error_windows=error_windows,
         )
 
     def _model_request(self, run: _FixRun) -> ModelRequest:
@@ -443,14 +455,13 @@ class FixAgent(BaseAgent):
         return replacement
 
     def _parse_blocks(self, run: _FixRun, response: ModelResponse, reply: str) -> ChangeSet:
+        paths = replaceable_paths(run.existing, run.effective_existing, run.previous_changeset)
         try:
             return parse_edit_blocks(
                 reply.strip(),
                 existing_files=run.effective_existing,
                 expected_files=run.expected,
-                replaceable_paths=replaceable_paths(
-                    run.existing, run.effective_existing, run.previous_changeset
-                ),
+                replaceable_paths=paths,
             )
         except EditBlockError as error:
             raise RepairableOutputError(
@@ -485,11 +496,7 @@ class FixAgent(BaseAgent):
         return changeset
 
     def _assemble(
-        self,
-        run: _FixRun,
-        changeset: ChangeSet,
-        usage: ModelUsage,
-        repairs: int,
+        self, run: _FixRun, changeset: ChangeSet, usage: ModelUsage, repairs: int
     ) -> tuple[dict[str, Any], list[Artifact]]:
         text = render_code_markdown(
             CodeMarkdownContext(
@@ -504,14 +511,15 @@ class FixAgent(BaseAgent):
         if len(text) > MAX_TEXT_CHARS:
             raise invalid_response("Rendered CODE exceeds the size limit")
         artifact = self._code_artifact(run, changeset, text)
+        usage_dict = {
+            "promptTokens": usage.prompt_tokens,
+            "completionTokens": usage.completion_tokens,
+        }
         return {
             "summary": "Replacement code created",
             "artifactId": artifact.id,
             "version": artifact.version,
-            "usage": {
-                "promptTokens": usage.prompt_tokens,
-                "completionTokens": usage.completion_tokens,
-            },
+            "usage": usage_dict,
             "repairs": repairs,
         }, [artifact]
 
@@ -520,22 +528,17 @@ class FixAgent(BaseAgent):
         return fingerprint(components)
 
     def _code_artifact(self, run: _FixRun, changeset: ChangeSet, text: str) -> Artifact:
+        content = {"format": "json", "changeSet": changeset.model_dump(by_alias=True), "text": text}
+        meta = {**fix_metadata(run), "harnessFingerprint": self._harness_fingerprint()}
         return Artifact(
             id=self._runtime.new_id(),
             type="CODE",
             name="CODE.json",
             version=str(int(run.code.version) + 1),
-            content={
-                "format": "json",
-                "changeSet": changeset.model_dump(by_alias=True),
-                "text": text,
-            },
+            content=content,
             created_by=self.metadata.id,
             created_at=self._runtime.clock(),
-            metadata={
-                **fix_metadata(run),
-                "harnessFingerprint": self._harness_fingerprint(),
-            },
+            metadata=meta,
         )
 
     def _compute_revision_count(self, request: AgentRequest) -> int:

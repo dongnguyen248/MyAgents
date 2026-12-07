@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
@@ -90,6 +90,8 @@ class FixContext:
     # Bounded repository map (tree + neighbour outlines); "" when
     # the assembly disabled it.
     repo_map: str = ""
+    attempt_history: tuple[str, ...] = ()
+    error_windows: dict[str, str] = field(default_factory=dict)
 
 
 def generate_changeset(

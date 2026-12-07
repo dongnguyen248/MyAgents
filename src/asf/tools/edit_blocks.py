@@ -93,7 +93,10 @@ Rules:
 - Every SEARCH text must match exactly once in its file; include
   enough context lines to make it unique.
 - Do not repeat the whole file for a small change — that is what
-  the blocks are for."""
+  the blocks are for.
+- When "Error context (read-only, numbered)" is shown, NEVER copy its
+  line-number prefixes (e.g. "042 | ") into SEARCH or REPLACE blocks;
+  copy raw code only."""
 
 
 class EditBlockError(ValueError):

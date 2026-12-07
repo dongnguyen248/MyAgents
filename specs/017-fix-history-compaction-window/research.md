@@ -1,0 +1,14 @@
+# Research Findings: Fix History Compaction & Numbered Error Window (`017`)
+
+## 1. Codebase Survey (Verified File:Line Evidence)
+
+1. **`FixContext` location**: `src/asf/agents/_shared/codegen.py:75-92` (`@dataclass(frozen=True) class FixContext`). Currently has `previous_error: str | None = None` and `repo_map: str = ""`. Adding `attempt_history: tuple[str, ...] = ()` and `error_windows: dict[str, str] = field(default_factory=dict)` preserves full backward compatibility for all existing callers.
+2. **Prompt assembly vs `compose.py`**:
+   - `src/asf/agents/fix/compose.py` handles `ChangeSet` composition and completeness checks (`effective_existing`, `compose_replacement`, `check_completeness`, `check_protected_ci_paths`).
+   - `src/asf/agents/fix/prompts.py:98-120` (`_payload`) is where `FixContext` is serialized into the `FixAgent` prompt (`baseFiles`, `artifacts`, `previousAttemptError`, `repoMap`, `formatInstructions`). Therefore, rendering `attemptHistory` and the separate `"Error context (read-only, numbered)"` block belongs in `src/asf/agents/fix/prompts.py`.
+3. **Shared numbered window helper**: `src/asf/agents/_shared/line_window.py:72-95` (`format_numbered_window(path, content, target_line, options)`) already implements PEM + `redact_text` whole-text redaction, line clamping, and line-numbered formatting (`LineWindow.rendered`). Reusing it directly avoids duplicating windowing logic across `syntax_check.py`, `static_gate.py`, and `FixAgent`.
+4. **`BLOCKS_FORMAT_INSTRUCTIONS`**: Defined in `src/asf/tools/edit_blocks.py:62-95` and appended in `src/asf/agents/fix/prompts.py:119` and `src/asf/agents/implement/prompts.py:285`. Adding a rule forbidding line-number prefixes in `SEARCH/REPLACE` blocks will update `tests/golden/prompts/fix.txt` and `tests/golden/prompts/implement.txt` (requires `ASF_UPDATE_GOLDENS=1` review in Stage B).
+5. **Agent purity boundary**: `tests/unit/test_agent_rules.py:16,181` enforces that nothing under `src/asf/agents/` imports `src/asf/orchestrator.*` (including `fix_diagnostics.py` or `static_gate_parser.py`) or calls `datetime.now`. Therefore:
+   - `src/asf/agents/fix/history.py` must be pure and self-contained under `src/asf/agents/`, using `asf.agents._shared.security.redact_text` and `asf.agents._shared.line_window.format_numbered_window`.
+   - `src/asf/orchestrator/engine.py:626-649` (`_prepare_dispatch` when `step.id == FIX_STEP`) already builds `previousFixError` from `run.results`; it can pass structured prior-attempt records (`attemptHistory`) in `request.input["attemptHistory"]` (using `fix_diagnostics.py` failure classification & signatures on the orchestrator side without `agents/` importing `orchestrator/`).
+6. **Workspace path safety**: `FixAgent` validates paths via `asf.agents._shared.paths.validate_relative_path` (`paths.py:49-87`) before reading or attaching error windows.
