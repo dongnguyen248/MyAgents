@@ -23,6 +23,7 @@ from asf.agents._shared.security import redact_text
 from asf.agents.test.agent import PYTEST_NO_TESTS_EXIT_CODE
 from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult
+from asf.orchestrator.ci_push_state import maybe_run_post_test_integration
 from asf.orchestrator.env_failure import classify_test_env_failure_details
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.fix_diagnostics import (
@@ -87,19 +88,26 @@ def _route_verdict(
     if step.agent_type == "test":
         _complete_test_pass(engine, run)
         return
-    run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+    _advance_complete_or_integrate(engine, run)
+
+
+def _advance_complete_or_integrate(engine: Orchestrator, run: WorkflowExecution) -> None:
+    next_state = apply(engine._graph, run.state, Trigger.COMPLETE)
+    if not maybe_run_post_test_integration(engine, run, next_state, skipped=False):
+        return
+    run.state = next_state
 
 
 def _complete_test_pass(engine: Orchestrator, run: WorkflowExecution) -> None:
     if run.context.pop("_pendingFullTests", None):
-        run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+        _advance_complete_or_integrate(engine, run)
         return
     if engine._next_item(run):
         return
     if _has_full_stage_commands(run):
         run.context["_pendingFullTests"] = True
         return
-    run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+    _advance_complete_or_integrate(engine, run)
 
 
 def _has_full_stage_commands(run: WorkflowExecution) -> bool:

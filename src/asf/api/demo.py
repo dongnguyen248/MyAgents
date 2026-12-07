@@ -90,6 +90,7 @@ from asf.orchestrator.code_loop import CodeLoopPolicy
 from asf.orchestrator.integration_wiring import wire_production_integration
 from asf.orchestrator.ports import ExecutionStore
 from asf.orchestrator.run_lifecycle import record_engine_event
+from asf.orchestrator.workflow_catalog import register_workflows
 from asf.storage.mariadb import MariaDbConfig, MariaDbExecutionStore
 from asf.storage.memory import InMemoryStore
 from asf.tools.journal import JournalStore
@@ -105,7 +106,7 @@ from asf.tools.local import (
 from asf.tools.ports import RepositoryPort, SandboxPort
 from asf.tools.workspace_binding import WorkspaceBindingAgent as _WorkspaceBindingAgent
 from asf.tools.worktree import GitWorktreeWorkspace
-from asf.workflow.loader import load_workflow
+from asf.workflow.loader import load_workflow, load_workflows
 
 logger = logging.getLogger(__name__)
 
@@ -742,6 +743,16 @@ def _attach_demo_preflight(
     )
 
 
+def _load_workflow_bundle(root: Path) -> tuple[Any, tuple[Any, ...]]:
+    wf_dir = root / "workflow-definitions"
+    all_workflows = load_workflows(wf_dir)
+    definition = all_workflows.get("software-development") or load_workflow(
+        wf_dir / "software-development.yaml"
+    )
+    extra = tuple(wf for wf_id, wf in all_workflows.items() if wf_id != definition.id)
+    return definition, extra
+
+
 def build_demo(
     data_dir: Path,
     *,
@@ -764,7 +775,7 @@ def build_demo(
     platform = load_platform_config(root / "config")
     projects_dir = root / "projects"
     projects = load_projects(projects_dir)
-    definition = load_workflow(root / "workflow-definitions" / "software-development.yaml")
+    definition, extra_definitions = _load_workflow_bundle(root)
 
     def clock() -> datetime:
         return datetime.now(UTC)
@@ -867,6 +878,7 @@ def build_demo(
         events=metrics if hasattr(metrics, "publish") else None,
         metrics=metrics if hasattr(metrics, "record") else None,
     )
+    register_workflows(engine, extra_definitions)
 
     def on_created(profile: ProjectProfile) -> None:
         _project_writer(projects_dir)(profile)

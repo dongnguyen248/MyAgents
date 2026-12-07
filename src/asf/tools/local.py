@@ -578,6 +578,7 @@ class RunWorkspaceOutcome:
 class _Binding:
     project_id: str
     run_id: str | None = None
+    force_direct: bool = False
 
 
 class LocalWorkspace:
@@ -706,12 +707,10 @@ class LocalWorkspace:
         return self._roots.get(project_id)
 
     def bind(
-        self,
-        project_id: str,
-        run_id: str | None = None,
+        self, project_id: str, run_id: str | None = None, *, force_direct: bool = False
     ) -> contextvars.Token[_Binding | None]:
         """Binds this execution context to a project/run; reset the token."""
-        return self._bound.set(_Binding(project_id, run_id))
+        return self._bound.set(_Binding(project_id, run_id, force_direct))
 
     def reset_binding(self, token: contextvars.Token[_Binding | None]) -> None:
         self._bound.reset(token)
@@ -738,7 +737,7 @@ class LocalWorkspace:
         plain = self._roots.get(binding.project_id)
         if plain is None:
             return None
-        if self._worktrees is None or binding.run_id is None:
+        if self._worktrees is None or binding.run_id is None or binding.force_direct:
             return plain
         if self.effective_mode(binding.project_id) != "worktree":
             if self.workspace_settings_of(binding.project_id).mode != "direct":
@@ -806,7 +805,8 @@ class LocalWorkspace:
         if binding is None or binding.run_id is None or self._journals is None:
             return None
         plain = self._roots.get(binding.project_id)
-        if plain is None or self.effective_mode(binding.project_id) != "direct":
+        is_direct = binding.force_direct or self.effective_mode(binding.project_id) == "direct"
+        if plain is None or not is_direct:
             return None
         return self._journals.get_or_create(binding.project_id, binding.run_id, plain)
 

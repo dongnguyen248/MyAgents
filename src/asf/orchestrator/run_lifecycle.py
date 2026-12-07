@@ -9,8 +9,14 @@ from typing import TYPE_CHECKING, Any
 
 from asf.approval.models import ApprovalPolicy
 from asf.approval.service import ApprovalService
+from asf.common.constants.workflow import DELIVERY_MODE_DIRECT_PUSH
 from asf.orchestrator.code_loop import _LOOP_STAGES, FIX_STEP, code_steps
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.fast_track import (
+    SyntheticSeedInput,
+    is_quick_profile,
+    seed_synthetic_artifacts,
+)
 from asf.state_machine import RunState, StageKind, Trigger, apply, kind_of
 from asf.tools.worktree_retention import branch_for_run
 from asf.workflow.definition import WorkflowDefinition
@@ -49,6 +55,27 @@ def validate_orchestrator_init(
     return approvals
 
 
+def finalize_edited_run(
+    engine: Orchestrator, run: WorkflowExecution, before: WorkflowExecution
+) -> None:
+    """Send terminal Teams report, record stage change, stamp finished_at, and persist."""
+    from asf.orchestrator.ci_push_state import send_terminal_teams_report, stamp_finished_at
+
+    if run.teams_report_status is None:
+        send_terminal_teams_report(engine, run, engine._teams_reporter)
+    if run.state.stage != before.state.stage:
+        event_type = (
+            "WORKFLOW_COMPLETED"
+            if run.state.stage in ("COMPLETED", "COMPLETED_WITH_WARNINGS")
+            else "WORKFLOW_STAGE_CHANGED"
+        )
+        engine._event(run, event_type, "Workflow stage changed")
+    stamp_finished_at(engine._graph, run, engine._now())
+    run.touch(engine._now())
+    if engine._store:
+        engine._store.save_execution(run)
+
+
 def record_engine_event(
     engine: Orchestrator,
     run_id: str,
@@ -61,11 +88,18 @@ def record_engine_event(
         engine._event(run, event_type, message, metadata=metadata)
 
 
+def _allowed_input_keys(engine: Orchestrator, req: StartExecutionRequest) -> set[str]:
+    keys = {s.id for s in engine._definition.steps}
+    if is_quick_profile(req.context):
+        keys.add("spec")
+    return keys
+
+
 def _validate_start_inputs(engine: Orchestrator, req: StartExecutionRequest) -> None:
     engine._now()
     if not req.task_id.strip() or not req.project_id.strip():
         raise ValueError("task_id and project_id must be nonblank")
-    if req.inputs is not None and set(req.inputs) - {s.id for s in engine._definition.steps}:
+    if req.inputs is not None and set(req.inputs) - _allowed_input_keys(engine, req):
         raise ValueError("Inputs contain an unknown workflow step")
     if engine._code_loop is not None and req.inputs is not None:
         steps = code_steps(engine._definition)
@@ -75,15 +109,42 @@ def _validate_start_inputs(engine: Orchestrator, req: StartExecutionRequest) -> 
                 raise ValueError("All code steps must use the same base ref")
 
 
+def _extract_requirement(inputs: Mapping[str, dict[str, Any]] | None) -> str:
+    spec = inputs.get("spec") if isinstance(inputs, Mapping) else None
+    req = spec.get("requirement") if isinstance(spec, Mapping) else None
+    return req if isinstance(req, str) else ""
+
+
+def _seed_for_request(
+    engine: Orchestrator, req: StartExecutionRequest, now: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not is_quick_profile(req.context):
+        return {}, {}
+    ctx = req.context
+    raw_title = ctx.get("title") if isinstance(ctx, Mapping) else None
+    seeded = seed_synthetic_artifacts(
+        SyntheticSeedInput(
+            task_id=req.task_id,
+            title=raw_title if isinstance(raw_title, str) else None,
+            requirement=_extract_requirement(req.inputs),
+            now=now,
+            new_id=engine._new_id,
+        )
+    )
+    return dict(seeded), {art.id: art for art in seeded.values()}
+
+
 def _new_execution(
     engine: Orchestrator, req: StartExecutionRequest, run_id: str
 ) -> WorkflowExecution:
     now = engine._now()
-    ctx = req.context
-    target_branch = (
-        ctx.get("targetBranch")
-        if isinstance(ctx, Mapping) and isinstance(ctx.get("targetBranch"), str)
-        else None
+    ctx = req.context if isinstance(req.context, Mapping) else {}
+    target_branch = ctx.get("targetBranch") if isinstance(ctx.get("targetBranch"), str) else None
+    artifacts, artifact_history = _seed_for_request(engine, req, now)
+    branch_name = (
+        None
+        if ctx.get("deliveryMode") == DELIVERY_MODE_DIRECT_PUSH
+        else branch_for_run(req.task_id, run_id)
     )
     return WorkflowExecution(
         id=run_id,
@@ -91,29 +152,44 @@ def _new_execution(
         project_id=req.project_id,
         state=apply(engine._graph, RunState.initial(), Trigger.START),
         inputs=deepcopy(dict(req.inputs or {})),
-        context=deepcopy(dict(ctx or {})),
+        context=deepcopy(dict(ctx)),
+        artifacts=artifacts,
+        artifact_history=artifact_history,
         definition=engine._definition.to_contract(),
         settings=engine._settings(),
         started_at=now,
         updated_at=now,
-        branch_name=branch_for_run(req.task_id, run_id),
+        branch_name=branch_name,
         target_branch=target_branch,
     )
 
 
+def _resolve_start_workflow(engine: Orchestrator, req: StartExecutionRequest) -> Any:
+    ctx = req.context if isinstance(req.context, Mapping) else {}
+    raw_profile = ctx.get("workflowProfile")
+    raw_delivery = ctx.get("deliveryMode")
+    profile = raw_profile if isinstance(raw_profile, str) and raw_profile else None
+    delivery = raw_delivery if isinstance(raw_delivery, str) and raw_delivery else None
+    if profile is None and delivery is None:
+        return engine._catalog.default
+    return engine._catalog.resolve(profile, delivery)
+
+
 def start_execution(engine: Orchestrator, req: StartExecutionRequest) -> WorkflowExecution:
     """Create and persist a new WorkflowExecution."""
-    _validate_start_inputs(engine, req)
-    run_id = engine._new_id()
-    if not run_id.strip() or run_id in engine._runs:
-        raise ValueError("Run ID must be nonblank and unique")
-    run = _new_execution(engine, req, run_id)
-    engine._event(run, "WORKFLOW_STARTED", "Workflow execution started")
-    if engine._store:
-        with engine._store.transaction():
-            engine._store.create_execution(run)
-    engine._runs[run_id] = run
-    return run.snapshot()
+    compiled = _resolve_start_workflow(engine, req)
+    with engine._bind_workflow(compiled):
+        _validate_start_inputs(engine, req)
+        run_id = engine._new_id()
+        if not run_id.strip() or run_id in engine._runs:
+            raise ValueError("Run ID must be nonblank and unique")
+        run = _new_execution(engine, req, run_id)
+        engine._event(run, "WORKFLOW_STARTED", "Workflow execution started")
+        if engine._store:
+            with engine._store.transaction():
+                engine._store.create_execution(run)
+        engine._runs[run_id] = run
+        return run.snapshot()
 
 
 def _failed_step_id(definition: WorkflowDefinition, stage: str) -> str | None:
@@ -223,13 +299,15 @@ def resume_failed_execution(engine: Orchestrator, run_id: str) -> WorkflowExecut
         )
     if source.in_flight is not None:
         raise ValueError("Interrupted dispatch requires explicit recover() before resume")
-    stage = engine._failed_stage(source)
-    new_run_id = engine._new_id()
-    if not new_run_id.strip() or new_run_id in engine._runs:
-        raise ValueError("Run ID must be nonblank and unique")
-    run = _prepare_resumed_run(engine, source, stage, new_run_id)
-    if engine._store:
-        with engine._store.transaction():
-            engine._store.create_execution(run)
-    engine._runs[new_run_id] = run
-    return run.snapshot()
+    compiled = engine._catalog.for_run_definition(source.definition)
+    with engine._bind_workflow(compiled):
+        stage = engine._failed_stage(source)
+        new_run_id = engine._new_id()
+        if not new_run_id.strip() or new_run_id in engine._runs:
+            raise ValueError("Run ID must be nonblank and unique")
+        run = _prepare_resumed_run(engine, source, stage, new_run_id)
+        if engine._store:
+            with engine._store.transaction():
+                engine._store.create_execution(run)
+        engine._runs[new_run_id] = run
+        return run.snapshot()

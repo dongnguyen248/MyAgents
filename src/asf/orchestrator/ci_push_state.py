@@ -16,6 +16,10 @@ from asf.common.constants.errors import (
     ERR_INTEGRATION_UNAVAILABLE,
 )
 from asf.common.constants.limits import DEFAULT_CI_TIMEOUT_SECONDS
+from asf.common.constants.workflow import (
+    DELIVERY_MODE_DIRECT_PUSH,
+    DELIVERY_MODE_PULL_REQUEST,
+)
 from asf.contracts.models import AgentResult
 from asf.integrations.hosting.ci_gate import CommitGateRequest, evaluate_commit_ci_gate
 from asf.orchestrator.execution import WorkflowExecution
@@ -28,6 +32,7 @@ from asf.tools.branch_integration import (
     push_working_branch,
     sync_working_branch_with_target,
 )
+from asf.tools.direct_push import DirectPushRequest, direct_commit_and_push
 from asf.tools.worktree import run_git
 from asf.workflow.definition import WorkflowStepDef
 
@@ -35,6 +40,7 @@ if TYPE_CHECKING:
     from asf.orchestrator.engine import Orchestrator
 
 _CI_ACTION = "run-pipeline"
+_MERGE_ACTION = "await-merge"
 _HEX_40 = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -60,6 +66,10 @@ def _ordered_item_changes(run: WorkflowExecution) -> list[dict[str, Any]]:
 def ci_push_metadata(run: WorkflowExecution, step: WorkflowStepDef, attempt: int) -> dict[str, Any]:
     """Return request metadata including branchName, SHA, and pushedAt for CI."""
     meta: dict[str, Any] = {"attempt": attempt, "runId": run.id, "stepId": step.id}
+    if step.action == _MERGE_ACTION:
+        if run.branch_name is not None:
+            meta["branchName"] = run.branch_name
+        return meta
     if step.action != _CI_ACTION:
         return meta
     if run.branch_name is not None:
@@ -371,6 +381,69 @@ def _resolve_integration_context(
     return ctx
 
 
+def _changed_paths_for_run(run: WorkflowExecution) -> tuple[str, ...]:
+    paths: list[str] = []
+    for entry in _ordered_item_changes(run):
+        raw_cs = entry.get("changeSet")
+        changes = raw_cs.get("changes") if isinstance(raw_cs, dict) else None
+        if not isinstance(changes, list):
+            continue
+        for change in changes:
+            path = change.get("path") if isinstance(change, dict) else None
+            if isinstance(path, str) and path.strip():
+                paths.append(path.strip())
+    return tuple(dict.fromkeys(paths))
+
+
+def _direct_commit_message(run: WorkflowExecution) -> str:
+    raw_title = run.context.get("title") if isinstance(run.context, dict) else None
+    title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else run.task_id
+    prefix = "fix" if run.context.get("workflowType") == "bug-fix" else "feat"
+    return f"{prefix}({run.task_id}): {title}"[:72]
+
+
+def _record_direct_push_error(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    err: BranchIntegrationError,
+) -> None:
+    if err.local_merged:
+        run.integration_steps["directCommit"] = "PASSED"
+        run.integration_steps["directPush"] = "FAILED"
+        run.pushed_commit_sha = err.pushed_commit_sha
+    else:
+        run.integration_steps["directCommit"] = "FAILED"
+    engine._fail(run, err.code, err.message, "INTEGRATION")
+
+
+def _run_direct_push_integration(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    ctx: IntegrationContext,
+) -> bool:
+    run.integration_steps["localTests"] = "PASSED"
+    if not run.target_branch:
+        engine._fail(run, ERR_CI_FAILED, "targetBranch is required for direct-push", "INTEGRATION")
+        return False
+    req = DirectPushRequest(
+        repo_path=ctx.repo_path,
+        target_branch=run.target_branch,
+        changed_paths=_changed_paths_for_run(run),
+        commit_message=_direct_commit_message(run),
+    )
+    try:
+        result = direct_commit_and_push(req)
+    except BranchIntegrationError as err:
+        _record_direct_push_error(engine, run, err)
+        return False
+    run.integration_steps["directCommit"] = "PASSED"
+    run.integration_steps["directPush"] = "PASSED"
+    run.pushed_commit_sha = result.commit_sha
+    run.last_pushed_commit_sha = result.commit_sha
+    run.pushed_at = engine._now()
+    return True
+
+
 def maybe_run_post_test_integration(
     engine: Orchestrator,
     run: WorkflowExecution,
@@ -381,11 +454,16 @@ def maybe_run_post_test_integration(
     """Fail-closed gate before COMPLETED when ``run.target_branch`` is set."""
     if skipped or kind_of(engine._graph, next_state.stage) != StageKind.COMPLETED:
         return True
+    delivery_mode = run.context.get("deliveryMode") if isinstance(run.context, dict) else None
+    if delivery_mode == DELIVERY_MODE_PULL_REQUEST:
+        return True
     if run.target_branch is None:
         return True
     ctx = _resolve_integration_context(engine, run)
     if ctx is None:
         return False
+    if delivery_mode == DELIVERY_MODE_DIRECT_PUSH:
+        return _run_direct_push_integration(engine, run, ctx)
     return run_post_test_integration(engine, run, ctx)
 
 

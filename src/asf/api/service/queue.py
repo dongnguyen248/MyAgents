@@ -30,12 +30,21 @@ it while holding its condition, which is what keeps "pop an entry" and
 
 from __future__ import annotations
 
+import functools
 import itertools
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
+
+from asf.api.service.queue_policy import (
+    busy_exclusive_projects,
+    is_exclusive_run,
+    priority_of_run,
+    priority_rank,
+)
+from asf.common.constants.workflow import DEFAULT_TASK_PRIORITY, QUEUE_REASON_WORKSPACE_BUSY
 
 if TYPE_CHECKING:
     from asf.orchestrator.engine import Orchestrator
@@ -60,6 +69,8 @@ class Admission:
     task_id: str = ""
     project_id: str = ""
     lane: str = LANE_NEW
+    priority: str = DEFAULT_TASK_PRIORITY
+    exclusive_project: bool = False
     reason: str = "capacity"
     agent_type: str | None = None
     note: str | None = None
@@ -81,12 +92,18 @@ class QueueEntry:
     note: str | None
     enqueued_at: datetime
     sequence: int
+    priority: str = DEFAULT_TASK_PRIORITY
+    exclusive_project: bool = False
     #: Re-queue attempts while it waited (diagnostics only).
     pushed_again: int = 0
 
     @property
-    def sort_key(self) -> tuple[int, int]:
-        return (_LANE_RANK.get(self.lane, len(_LANE_RANK)), self.sequence)
+    def sort_key(self) -> tuple[int, int, int]:
+        return (
+            _LANE_RANK.get(self.lane, len(_LANE_RANK)),
+            priority_rank(self.priority),
+            self.sequence,
+        )
 
     def to_contract(self, position: int, now: datetime | None = None) -> dict:
         """Dashboard shape: identity, lane, position and how long it waited."""
@@ -96,6 +113,8 @@ class QueueEntry:
             "taskId": self.task_id,
             "projectId": self.project_id,
             "lane": self.lane,
+            "priority": self.priority,
+            "exclusiveProject": self.exclusive_project,
             "reason": self.reason,
             "agentType": self.agent_type,
             "note": self.note,
@@ -137,6 +156,8 @@ class RunQueue:
             note=admission.note,
             enqueued_at=self._now(),
             sequence=next(self._sequence),
+            priority=admission.priority,
+            exclusive_project=admission.exclusive_project,
         )
 
     def remove(self, run_id: str) -> bool:
@@ -230,6 +251,8 @@ def _refresh(existing: QueueEntry, admission: Admission) -> QueueEntry:
         note=admission.note or existing.note,
         task_id=admission.task_id or existing.task_id,
         project_id=admission.project_id or existing.project_id,
+        priority=admission.priority or existing.priority,
+        exclusive_project=existing.exclusive_project or admission.exclusive_project,
         pushed_again=existing.pushed_again + 1,
     )
 
@@ -285,10 +308,16 @@ class QueueMixin:
         lane = self._lane_for(run)
         rework = run is not None and bool(run.feedback)
         reason = "rework" if rework else ("resume" if lane == LANE_RESUME else "capacity")
+        profiles = getattr(self, "_project_profiles", {})
+        exclusive = is_exclusive_run(run, profiles)
+        if exclusive and str(getattr(run, "project_id", "")) in self._busy_exclusive_projects():
+            reason = QUEUE_REASON_WORKSPACE_BUSY
         return Admission(
             task_id=str(getattr(run, "task_id", "") or ""),
             project_id=str(getattr(run, "project_id", "") or ""),
             lane=lane,
+            priority=priority_of_run(run),
+            exclusive_project=exclusive,
             reason=reason,
             agent_type=self._next_agent_type(run),
         )
@@ -461,6 +490,19 @@ class QueueMixin:
             return None
         return None if step is None else step.agent_type
 
+    def _busy_exclusive_projects(self) -> set[str]:
+        profiles = getattr(self, "_project_profiles", {})
+        return busy_exclusive_projects(
+            self._runs(),
+            set(self._drive_active),
+            self.queued_ids(),
+            profiles,
+        )
+
+    @staticmethod
+    def _is_entry_claimable(entry: QueueEntry, busy_projects: set[str]) -> bool:
+        return not (entry.exclusive_project and entry.project_id in busy_projects)
+
     def _claim_locked(self) -> str | None:
         """Waits for a slot, then claims the queue head for this worker.
 
@@ -473,7 +515,10 @@ class QueueMixin:
             if self._drive_stopped and not self._queue:
                 return None
             if len(self._drive_active) < self._max_concurrent_runs:
-                entry = self._queue.pop_ready()
+                busy = self._busy_exclusive_projects()
+                entry = self._queue.pop_ready(
+                    functools.partial(self._is_entry_claimable, busy_projects=busy)
+                )
                 if entry is not None:
                     from asf.api.service.slot_control import record_drive_claimed
 

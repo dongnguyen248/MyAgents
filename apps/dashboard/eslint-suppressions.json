@@ -55,9 +55,6 @@
     }
   },
   "src/components/tasks/TaskForm.tsx": {
-    "max-lines-per-function": {
-      "count": 1
-    },
     "max-statements-per-line": {
       "count": 1
     }

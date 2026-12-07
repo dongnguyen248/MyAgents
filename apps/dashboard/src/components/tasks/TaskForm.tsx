@@ -5,9 +5,23 @@ import {
   isBranchSelectionValid,
   type BranchLoadState,
 } from '../../lib/taskBranchSelection';
+import {
+  DELIVERY_MODE_DIRECT_PUSH,
+  DELIVERY_MODE_OPTIONS,
+  DELIVERY_MODE_PULL_REQUEST,
+  WORKFLOW_PROFILE_FULL,
+  WORKFLOW_PROFILE_OPTIONS,
+  WORKFLOW_TYPE_DEFAULT_PROFILE,
+} from '../../constants/workflow';
 import { api } from '../../services/api';
 import type { Project } from '../../types/project';
-import type { StartRunInput, TaskPriority, WorkflowType } from '../../types/task';
+import type {
+  DeliveryMode,
+  StartRunInput,
+  TaskPriority,
+  WorkflowProfile,
+  WorkflowType,
+} from '../../types/task';
 import { Card } from '../common/Layout';
 
 const slugify = (value: string): string => slugOf(value);
@@ -102,6 +116,48 @@ function WorkflowField({
         <option value="feature-development">Feature development</option>
         <option value="bug-fix">Bug fix</option>
         <option value="refactoring">Refactoring</option>
+      </select>
+    </label>
+  );
+}
+
+function WorkflowProfileField({
+  profile,
+  onProfile,
+}: {
+  profile: WorkflowProfile;
+  onProfile: (value: WorkflowProfile) => void;
+}) {
+  return (
+    <label className="field">
+      <span>Workflow profile</span>
+      <select value={profile} onChange={(e) => onProfile(e.target.value as WorkflowProfile)}>
+        {WORKFLOW_PROFILE_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function DeliveryModeField({
+  mode,
+  onMode,
+}: {
+  mode: DeliveryMode;
+  onMode: (value: DeliveryMode) => void;
+}) {
+  return (
+    <label className="field">
+      <span>Delivery mode</span>
+      <select value={mode} onChange={(e) => onMode(e.target.value as DeliveryMode)}>
+        {DELIVERY_MODE_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
       </select>
     </label>
   );
@@ -330,18 +386,41 @@ function SingleRequirement({
  * task: they are registered in one request and the backend's queue starts
  * them as drive slots free up, oldest first.
  */
-function useTaskFormState(projects: Project[]) {
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
+function useTaskWorkflowState(initialProject: Project | undefined) {
+  const [priority, setPriority] = useState<TaskPriority>('MEDIUM');
+  const [workflowType, setWorkflowType] = useState<WorkflowType>('feature-development');
+  const [workflowProfile, setWorkflowProfile] = useState<WorkflowProfile>(
+    initialProject?.defaultWorkflowProfile ?? WORKFLOW_PROFILE_FULL,
+  );
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>(
+    initialProject?.deliveryMode ?? DELIVERY_MODE_PULL_REQUEST,
+  );
+  const [skip, setSkip] = useState<Record<string, boolean>>({});
+  const changeWorkflowType = (nextType: WorkflowType) => {
+    setWorkflowType(nextType);
+    setWorkflowProfile(WORKFLOW_TYPE_DEFAULT_PROFILE[nextType]);
+  };
+  return {
+    priority,
+    setPriority,
+    workflowType,
+    setWorkflowType: changeWorkflowType,
+    workflowProfile,
+    setWorkflowProfile,
+    deliveryMode,
+    setDeliveryMode,
+    skip,
+    setSkip,
+  };
+}
+
+function useTaskTextState() {
   const [title, setTitle] = useState('');
   const [taskId, setTaskId] = useState('');
   const [idTouched, setIdTouched] = useState(false);
   const [requirement, setRequirement] = useState('');
   const [batch, setBatch] = useState(false);
   const [batchText, setBatchText] = useState('');
-  const [priority, setPriority] = useState<TaskPriority>('MEDIUM');
-  const [workflowType, setWorkflowType] = useState<WorkflowType>('feature-development');
-  const [skip, setSkip] = useState<Record<string, boolean>>({});
-  const { branchState, setTargetBranch } = useProjectBranches(projectId);
   const changeTitle = (value: string) => {
     setTitle(value);
     if (!idTouched) {
@@ -352,12 +431,23 @@ function useTaskFormState(projects: Project[]) {
     setTaskId(value);
     setIdTouched(true);
   };
-  return {
-    projectId, setProjectId, title, changeTitle, taskId, changeTaskId,
-    requirement, setRequirement, batch, setBatch, batchText, setBatchText,
-    priority, setPriority, workflowType, setWorkflowType, skip, setSkip,
-    branchState, setTargetBranch,
+  return { title, changeTitle, taskId, changeTaskId, requirement, setRequirement, batch, setBatch, batchText, setBatchText };
+}
+
+function useTaskFormState(projects: Project[]) {
+  const initialProject = projects[0];
+  const [projectId, setProjectId] = useState(initialProject?.id ?? '');
+  const text = useTaskTextState();
+  const wf = useTaskWorkflowState(initialProject);
+  const { branchState, setTargetBranch } = useProjectBranches(projectId);
+  const changeProject = (nextId: string) => {
+    setProjectId(nextId);
+    const chosen = projects.find((p) => p.id === nextId);
+    if (chosen) {
+      wf.setDeliveryMode(chosen.deliveryMode ?? DELIVERY_MODE_PULL_REQUEST);
+    }
   };
+  return { projectId, setProjectId: changeProject, ...text, ...wf, branchState, setTargetBranch };
 }
 
 function TaskFormActions({
@@ -385,14 +475,55 @@ function TaskFormActions({
   );
 }
 
+function DirectPushNotice({ branch }: { branch: string }) {
+  return (
+    <p className="alert" role="note">
+      Direct push enabled: verified changes will be committed and pushed directly to{' '}
+      <code>{branch || 'target branch'}</code> after tests pass (no feature branch, no PR).
+    </p>
+  );
+}
+
+function TaskFormBody({
+  projects,
+  s,
+  plannedCount,
+  error,
+}: {
+  projects: Project[];
+  s: ReturnType<typeof useTaskFormState>;
+  plannedCount: number;
+  error?: string;
+}) {
+  return (
+    <>
+      <div className="form-grid">
+        <ProjectPicker projects={projects} projectId={s.projectId} onProject={s.setProjectId} />
+        <TargetBranchField branchState={s.branchState} onBranch={s.setTargetBranch} />
+        <PriorityField priority={s.priority} onPriority={s.setPriority} />
+        <WorkflowField workflowType={s.workflowType} onWorkflow={s.setWorkflowType} />
+        <WorkflowProfileField profile={s.workflowProfile} onProfile={s.setWorkflowProfile} />
+        <DeliveryModeField mode={s.deliveryMode} onMode={s.setDeliveryMode} />
+      </div>
+      {s.deliveryMode === DELIVERY_MODE_DIRECT_PUSH && <DirectPushNotice branch={s.branchState.targetBranch} />}
+      <BatchToggle on={s.batch} onToggle={s.setBatch} />
+      {s.batch ? <BatchField text={s.batchText} onChange={s.setBatchText} /> : <><TitleFields title={s.title} taskId={s.taskId} onTitle={s.changeTitle} onTaskId={s.changeTaskId} /><SingleRequirement value={s.requirement} onChange={s.setRequirement} /></>}
+      {s.workflowProfile === WORKFLOW_PROFILE_FULL && <SkipApprovals skip={s.skip} onToggle={(gate, on) => s.setSkip({ ...s.skip, [gate]: on })} />}
+      {s.batch && <p className="note">{plannedCount} task(s) register together; they start as drive slots free up.</p>}
+      {error && <p className="alert" role="alert">{error}</p>}
+    </>
+  );
+}
+
 export function TaskForm({ projects, onCreate, onCancel }: Props) {
   const s = useTaskFormState(projects);
   const [error, setError] = useState<string | undefined>();
   const [submitting, setSubmitting] = useState(false);
   const defaults: BatchDefaults = {
     projectId: s.projectId, priority: s.priority, workflowType: s.workflowType,
+    workflowProfile: s.workflowProfile, deliveryMode: s.deliveryMode,
     ...(s.branchState.targetBranch ? { targetBranch: s.branchState.targetBranch } : {}),
-    skipApprovals: GATES.filter(([g]) => s.skip[g]).map(([g]) => g),
+    skipApprovals: s.workflowProfile === WORKFLOW_PROFILE_FULL ? GATES.filter(([g]) => s.skip[g]).map(([g]) => g) : [],
   };
   const single: StartRunInput = { ...defaults, taskId: s.taskId.trim(), title: s.title.trim() || undefined, requirement: s.requirement };
   const planned = plannedInputs(s.batch, s.batchText, defaults, single);
@@ -406,20 +537,7 @@ export function TaskForm({ projects, onCreate, onCancel }: Props) {
   return (
     <Card title="New task">
       <form className="form" onSubmit={submit}>
-        <div className="form-grid">
-          <ProjectPicker projects={projects} projectId={s.projectId} onProject={s.setProjectId} />
-          <TargetBranchField branchState={s.branchState} onBranch={s.setTargetBranch} />
-          <PriorityField priority={s.priority} onPriority={s.setPriority} />
-          <WorkflowField workflowType={s.workflowType} onWorkflow={s.setWorkflowType} />
-        </div>
-        <BatchToggle on={s.batch} onToggle={s.setBatch} />
-        {s.batch ? <BatchField text={s.batchText} onChange={s.setBatchText} /> : (
-          <><TitleFields title={s.title} taskId={s.taskId} onTitle={s.changeTitle} onTaskId={s.changeTaskId} />
-          <SingleRequirement value={s.requirement} onChange={s.setRequirement} /></>
-        )}
-        <SkipApprovals skip={s.skip} onToggle={(gate, on) => s.setSkip({ ...s.skip, [gate]: on })} />
-        {s.batch && <p className="note">{planned.length} task(s) register together; they start as drive slots free up.</p>}
-        {error && <p className="alert" role="alert">{error}</p>}
+        <TaskFormBody projects={projects} s={s} plannedCount={planned.length} error={error} />
         <TaskFormActions submitting={submitting} ready={ready} batch={s.batch} count={planned.length} onCancel={onCancel} />
       </form>
     </Card>

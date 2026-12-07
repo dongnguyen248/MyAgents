@@ -74,6 +74,12 @@ ERR_STATIC_GATE_CONFIG_TAMPER: Final[str] = "STATIC_GATE_CONFIG_TAMPERED"
 # Pre-review static gate exceeded total timeout (detail reason)
 ERR_STATIC_GATE_TIMEOUT: Final[str] = "STATIC_GATE_TIMEOUT"
 
+# Direct-push refused because ChangeSet produced no file changes (code, error)
+ERR_NO_CHANGES: Final[str] = "NO_CHANGES"
+
+# Sensitive credential material detected before commit/push (code, error)
+ERR_SENSITIVE_DATA_DETECTED: Final[str] = "SENSITIVE_DATA_DETECTED"
+
 # Ordered integration step keys tracked on WorkflowExecution
 INTEGRATION_STEP_KEYS: Final[tuple[str, ...]] = (
     "test",

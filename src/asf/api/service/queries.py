@@ -37,6 +37,7 @@ from asf.api.service import (
     run_selection,
 )
 from asf.api.service.agent_skill_queries import configured_agent_skills
+from asf.api.service.dispatch_validation import project_delivery_fields, workflow_dispatch_fields
 from asf.api.service.project_rules_view import project_rule_view
 from asf.api.service.queue import QueueMixin
 from asf.api.service.review_state import (
@@ -916,6 +917,7 @@ class QueriesMixin(QueueMixin):
             "title": self._task_title(run),
             "projectId": run.project_id,
             "type": self._workflow_type(run),
+            **workflow_dispatch_fields(run),
             "status": status,
             "blockedReason": run.blocked_reason,
             "branchName": run.branch_name,
@@ -1053,7 +1055,7 @@ class QueriesMixin(QueueMixin):
                     "repositoryProvider": profile["repositoryProvider"],
                     "repositoryUrl": profile["repositoryUrl"],
                     "repositoryPath": profile["repositoryPath"],
-                    "workspaceMode": profile["workspaceMode"],
+                    **project_delivery_fields(profile),
                     "keepChangesOnFailure": profile["keepChangesOnFailure"],
                     **self._hosting_token_view(project_id),
                     "testCommands": profile["testCommands"],

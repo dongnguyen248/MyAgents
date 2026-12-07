@@ -33,10 +33,19 @@ def _format_steps(steps: dict[str, str]) -> str:
 
 def _risk_line(run: WorkflowExecution) -> str:
     last_err = run.errors[-1] if run.errors else None
+    if last_err is not None and run.integration_steps.get("directCommit") == "PASSED":
+        sha = (run.pushed_commit_sha or "unknown")[:12]
+        branch = run.target_branch or "targetBranch"
+        return (
+            f"Local commit {sha} retained on {branch}; push failed. "
+            "Manager action: run 'git pull --rebase && git push' or 'git reset HEAD~1'."
+        )
     if last_err is not None and run.integration_steps.get("mergeTarget") == "PASSED":
         return "Local target branch has an unpushed merge commit; no automatic rollback performed."
     if last_err is not None:
         return f"Run ended with {last_err.code}; target branch was not modified."
+    if run.integration_steps.get("directPush") == "PASSED":
+        return "Committed and pushed directly to target branch; no rollback required."
     return "Merged and pushed cleanly; no rollback required."
 
 

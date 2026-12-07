@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from asf.common.constants.workflow import DELIVERY_MODE_DIRECT_PUSH
 from asf.contracts.models import AgentMetadata, AgentRequest, AgentResult, ValidationResult
 from asf.tools.local import LocalWorkspace
 from asf.tools.provenance import resolve_workspace_provenance, stamp_code_provenance_meta
@@ -66,11 +67,14 @@ class WorkspaceBindingAgent:
             worktrees.register_run_branch(run_id, branch_name, allow_existing=True)
 
     def execute(self, request: AgentRequest) -> AgentResult:
-        self._register_run_branch(request)
+        direct_override = request.context.get("deliveryMode") == DELIVERY_MODE_DIRECT_PUSH
+        if not direct_override:
+            self._register_run_branch(request)
         run_id = request.metadata.get("runId")
         token = self._workspace.bind(
             request.project_id,
             run_id if isinstance(run_id, str) and run_id else None,
+            force_direct=direct_override,
         )
         try:
             if self._workspace.has_local_root(request.project_id):

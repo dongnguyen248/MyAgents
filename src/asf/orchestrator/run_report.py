@@ -7,6 +7,11 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from asf.agents._shared.security import redact_text
+from asf.common.constants.workflow import (
+    DEFAULT_WORKFLOW_PROFILE,
+    QUICK_PROFILES,
+    WORKFLOW_PROFILE_QUICK,
+)
 from asf.orchestrator.execution import WorkflowExecution
 from asf.state_machine import StageKind, kind_of
 
@@ -212,6 +217,40 @@ def _what_section(run: WorkflowExecution, definition: WorkflowDefinition | None)
     }
 
 
+def _is_model_call(res: Any) -> bool:
+    if res.agent_id.startswith("action:") or res.agent_id == "agent-test":
+        return False
+    return not (isinstance(res.output, dict) and bool(res.output.get("skipped")))
+
+
+def _is_review_skipped(run: WorkflowExecution, profile: str) -> bool:
+    if profile == WORKFLOW_PROFILE_QUICK:
+        return True
+    return any(
+        res.agent_id == "agent-review"
+        and isinstance(res.output, dict)
+        and bool(res.output.get("skipped"))
+        for res in run.results
+    )
+
+
+def build_run_telemetry(run: WorkflowExecution) -> dict[str, Any]:
+    """Compute measurable efficiency telemetry for a workflow run."""
+    ctx = run.context if isinstance(run.context, dict) else {}
+    profile = str(ctx.get("workflowProfile") or DEFAULT_WORKFLOW_PROFILE)
+    delivery = ctx.get("deliveryMode")
+    end_time = run.finished_at or run.updated_at
+    duration = max(0.0, round((end_time - run.started_at).total_seconds(), 3))
+    return {
+        "workflowProfile": profile,
+        "deliveryMode": delivery if isinstance(delivery, str) else None,
+        "totalModelCalls": sum(1 for res in run.results if _is_model_call(res)),
+        "planningSkipped": profile in QUICK_PROFILES,
+        "reviewSkipped": _is_review_skipped(run, profile),
+        "durationSeconds": duration,
+    }
+
+
 def build_run_report(
     run: WorkflowExecution,
     definition: WorkflowDefinition | None = None,
@@ -228,6 +267,7 @@ def build_run_report(
         "blockedReason": run.blocked_reason,
         "generatedAt": (generated_at or run.updated_at).isoformat(),
         "finishedAt": run.finished_at.isoformat() if run.finished_at else None,
+        "telemetry": build_run_telemetry(run),
         "what": _what_section(run, definition),
         "why": _why_section(run),
         "how": {

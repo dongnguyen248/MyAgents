@@ -35,6 +35,8 @@ function runBody(input: StartRunInput) {
       ...(input.title ? { title: input.title } : {}),
       ...(input.priority ? { priority: input.priority } : {}),
       ...(input.workflowType ? { workflowType: input.workflowType } : {}),
+      ...(input.workflowProfile ? { workflowProfile: input.workflowProfile } : {}),
+      ...(input.deliveryMode ? { deliveryMode: input.deliveryMode } : {}),
       ...(input.targetBranch ? { targetBranch: input.targetBranch } : {}),
       ...(input.skipApprovals?.length ? { skipApprovals: input.skipApprovals } : {}),
     },

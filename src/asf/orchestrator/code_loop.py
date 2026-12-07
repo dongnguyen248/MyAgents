@@ -23,22 +23,46 @@ class CodeLoopPolicy(ConfigModel):
     fix_retry_policy: RetryPolicySettings | None = None
 
 
+def _find_code_step(
+    definition: WorkflowDefinition, kind: str, *, required: bool
+) -> WorkflowStepDef | None:
+    matches = [step for step in definition.steps if step.agent_type == kind]
+    if not matches and not required:
+        return None
+    if len(matches) != 1 or matches[0].requires_approval or matches[0].action is not None:
+        raise ValueError("Code loops require one plain implement, review and test agent step")
+    return matches[0]
+
+
+def _validate_code_order(
+    definition: WorkflowDefinition, result: dict[str, WorkflowStepDef]
+) -> None:
+    impl_idx = definition.steps.index(result["implement"])
+    test_idx = definition.steps.index(result["test"])
+    review_step = result.get("review")
+    if review_step is None:
+        valid = test_idx == impl_idx + 1
+    else:
+        review_idx = definition.steps.index(review_step)
+        valid = (impl_idx, review_idx, test_idx) == (impl_idx, impl_idx + 1, impl_idx + 2) or (
+            impl_idx,
+            test_idx,
+            review_idx,
+        ) == (impl_idx, impl_idx + 1, impl_idx + 2)
+    if not valid:
+        raise ValueError("Implement, review and test must be consecutive and ordered")
+
+
 def code_steps(definition: WorkflowDefinition) -> dict[str, WorkflowStepDef]:
     result: dict[str, WorkflowStepDef] = {}
-    for kind in ("implement", "review", "test"):
-        matches = [step for step in definition.steps if step.agent_type == kind]
-        if len(matches) != 1 or matches[0].requires_approval or matches[0].action is not None:
-            raise ValueError("Code loops require one plain implement, review and test agent step")
-        result[kind] = matches[0]
-    indices = [definition.steps.index(result[kind]) for kind in ("implement", "review", "test")]
-    if indices != list(range(indices[0], indices[0] + 3)):
-        raise ValueError("Implement, review and test must be consecutive and ordered")
-    for kind, produces in (
-        ("implement", ["CODE"]),
-        ("review", ["CODE_REVIEW"]),
-        ("test", ["TEST_REPORT"]),
-    ):
-        if result[kind].produces != produces:
+    for kind, required in (("implement", True), ("review", False), ("test", True)):
+        step = _find_code_step(definition, kind, required=required)
+        if step is not None:
+            result[kind] = step
+    _validate_code_order(definition, result)
+    expected = {"implement": ["CODE"], "review": ["CODE_REVIEW"], "test": ["TEST_REPORT"]}
+    for kind, step in result.items():
+        if step.produces != expected[kind]:
             raise ValueError("Code loop artifact outputs do not match the agent contracts")
     return result
 
@@ -85,7 +109,7 @@ def loop_graph(
         raise ValueError("Workflow step ID collides with the code-loop step")
     extra_stages, extra_edges = _plain_step_escalations(graph, definition, steps)
     stages = (*graph.stages, *_loop_stages(steps), *extra_stages)
-    edges = [*graph.edges, *_loop_edges(graph, steps), *extra_edges]
+    edges = [*graph.edges, *_loop_edges(graph, definition, steps), *extra_edges]
     return StageGraph(stages, tuple(edges), {**graph.max_revisions, FIX_STEP: policy.max_fixes})
 
 
@@ -98,19 +122,33 @@ def _loop_stages(steps: dict[str, WorkflowStepDef]) -> tuple[StageInfo, ...]:
     )
 
 
-def _loop_edges(graph: StageGraph, steps: dict[str, WorkflowStepDef]) -> list[Edge]:
+def _fix_complete_target(definition: WorkflowDefinition, steps: dict[str, WorkflowStepDef]) -> str:
+    review_step = steps.get("review")
+    if review_step is None:
+        return steps["test"].stage
+    review_idx = definition.steps.index(review_step)
+    test_idx = definition.steps.index(steps["test"])
+    return review_step.stage if review_idx < test_idx else steps["test"].stage
+
+
+def _loop_edges(
+    graph: StageGraph,
+    definition: WorkflowDefinition,
+    steps: dict[str, WorkflowStepDef],
+) -> list[Edge]:
     edges = [
-        Edge(steps["review"].stage, Trigger.REQUEST_CHANGES, REWORK_STAGE),
         Edge(steps["test"].stage, Trigger.REQUEST_CHANGES, REWORK_STAGE),
         Edge(REWORK_STAGE, Trigger.REVISE, FIX_STAGE, "within_limit"),
         Edge(REWORK_STAGE, Trigger.REVISE, ESCALATED_STAGE, "limit_reached"),
         Edge(FIX_STAGE, Trigger.ESCALATE, ESCALATED_STAGE),
         Edge(REWORK_STAGE, Trigger.ESCALATE, ESCALATED_STAGE),
         Edge(ESCALATED_STAGE, Trigger.RESUME, FIX_STAGE),
-        Edge(FIX_STAGE, Trigger.COMPLETE, steps["review"].stage),
+        Edge(FIX_STAGE, Trigger.COMPLETE, _fix_complete_target(definition, steps)),
         Edge(steps["test"].stage, Trigger.ADVANCE, steps["implement"].stage),
         *_test_escalation_edges(graph, steps),
     ]
+    if "review" in steps:
+        edges.insert(0, Edge(steps["review"].stage, Trigger.REQUEST_CHANGES, REWORK_STAGE))
     for stage in _LOOP_STAGES:
         edges.extend(
             [

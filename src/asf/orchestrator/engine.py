@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
@@ -18,7 +19,6 @@ from asf.orchestrator.budget import RunBudget, budget_exceeded_message, run_budg
 from asf.orchestrator.ci_escalation import (
     DEFAULT_TRANSPORT_RETRY_POLICY,
     apply_non_success,
-    ci_escalation_graph,
     compute_retry_delay_seconds,
 )
 from asf.orchestrator.ci_push_state import (
@@ -27,7 +27,6 @@ from asf.orchestrator.ci_push_state import (
     maybe_run_post_test_integration,
     record_pushed_commit,
     send_terminal_teams_report,
-    stamp_finished_at,
 )
 from asf.orchestrator.code_loop import (
     ESCALATED_STAGE,
@@ -36,10 +35,10 @@ from asf.orchestrator.code_loop import (
     REWORK_STAGE,
     CodeLoopPolicy,
     code_steps,
-    loop_graph,
     ordered_task_ids,
 )
 from asf.orchestrator.execution import Observation, WorkflowExecution, request_feedback
+from asf.orchestrator.fast_track import append_preseeded_types
 from asf.orchestrator.fix_attempt_history import prepare_fix_step_inputs
 from asf.orchestrator.ports import (
     ConcurrentModificationError,
@@ -54,7 +53,8 @@ from asf.orchestrator.static_gate_runner import (
     prepare_code_publication,
     run_pre_review_static_gate,
 )
-from asf.state_machine.graph import build_graph
+from asf.orchestrator.workflow_catalog import CompiledWorkflow, WorkflowCatalog
+from asf.state_machine.graph import StageGraph
 from asf.state_machine.machine import InvalidTransition, RunState, allowed_triggers, apply
 from asf.state_machine.status import kind_of, run_status, task_status
 from asf.state_machine.triggers import StageKind, Trigger
@@ -125,13 +125,12 @@ class Orchestrator:
         approvals = validate_orchestrator_init(
             definition, approvals, approval_policy, (store, new_id)
         )
-        self._definition = definition.model_copy(deep=True)
-        self._graph = build_graph(self._definition)
         self._code_loop = code_loop.model_copy(deep=True) if code_loop else None
         self._budget = budget.model_copy(deep=True) if budget else None
-        if self._code_loop is not None:
-            self._graph = loop_graph(self._graph, self._definition, self._code_loop)
-        self._graph = ci_escalation_graph(self._graph, self._definition)
+        self._catalog = WorkflowCatalog(definition, code_loop=self._code_loop)
+        self._active_workflow: contextvars.ContextVar[CompiledWorkflow | None] = (
+            contextvars.ContextVar("asf_active_workflow", default=None)
+        )
         self._registry = registry
         self._clock = clock
         self._new_id = new_id
@@ -212,9 +211,27 @@ class Orchestrator:
             else self._runs[run_id]
         )
 
+    @property
+    def _definition(self) -> WorkflowDefinition:
+        active = self._active_workflow.get()
+        return active.definition if active is not None else self._catalog.default.definition
+
+    @property
+    def _graph(self) -> StageGraph:
+        active = self._active_workflow.get()
+        return active.graph if active is not None else self._catalog.default.graph
+
+    @contextmanager
+    def _bind_workflow(self, compiled: CompiledWorkflow) -> Iterator[None]:
+        token = self._active_workflow.set(compiled)
+        try:
+            yield
+        finally:
+            self._active_workflow.reset(token)
+
     def _load(self, run_id: str, *, for_update: bool = False) -> WorkflowExecution:
         run = self._load_raw(run_id, for_update=for_update)
-        if run.definition != self._definition.to_contract() or (
+        if self._catalog.match_contract(run.definition) is None or (
             _comparable_settings(run.settings) != _comparable_settings(self._settings())
         ):
             raise ValueError("Stored workflow definition or execution policy differs")
@@ -222,34 +239,21 @@ class Orchestrator:
         return run
 
     @contextmanager
-    def _edit(
-        self,
-        run_id: str,
-        *,
-        lock: bool = False,
-    ) -> Iterator[WorkflowExecution]:
+    def _edit(self, run_id: str, *, lock: bool = False) -> Iterator[WorkflowExecution]:
+        from asf.orchestrator.run_lifecycle import finalize_edited_run
+
         with self._store.transaction() if self._store else nullcontext():
             run = self._load(run_id, for_update=lock)
             before = run.snapshot()
+            token = self._active_workflow.set(self._catalog.for_run_definition(run.definition))
             try:
                 yield run
-                if run.teams_report_status is None:
-                    send_terminal_teams_report(self, run, self._teams_reporter)
-                if run.state.stage != before.state.stage:
-                    self._event(
-                        run,
-                        "WORKFLOW_COMPLETED"
-                        if run.state.stage in ("COMPLETED", "COMPLETED_WITH_WARNINGS")
-                        else "WORKFLOW_STAGE_CHANGED",
-                        "Workflow stage changed",
-                    )
-                stamp_finished_at(self._graph, run, self._now())
-                run.touch(self._now())
-                if self._store:
-                    self._store.save_execution(run)
+                finalize_edited_run(self, run, before)
             except BaseException:
                 self._runs[run_id] = before
                 raise
+            finally:
+                self._active_workflow.reset(token)
 
     def _event(
         self,
@@ -306,28 +310,32 @@ class Orchestrator:
 
     def workflow_run(self, run_id: str) -> dict[str, Any]:
         run = self.get(run_id, copy=False)
-        status = run_status(self._graph, run.state.stage)
-        if run.retry_at is not None:
-            status = "WAITING"
-        return run.workflow_run(status, self._definition.id, self._definition.version)
+        compiled = self._catalog.for_run_definition(run.definition)
+        with self._bind_workflow(compiled):
+            status = run_status(self._graph, run.state.stage)
+            if run.retry_at is not None:
+                status = "WAITING"
+            return run.workflow_run(status, self._definition.id, self._definition.version)
 
     def task(self, run_id: str) -> dict[str, Any]:
         run = self.get(run_id, copy=False)
-        return {
-            "id": run.task_id,
-            "projectId": run.project_id,
-            "workflowId": self._definition.id,
-            "title": run.task_id,
-            "description": "",
-            "priority": "NORMAL",
-            "assignedAgent": None,
-            "status": "WAITING" if run.retry_at else task_status(self._graph, run.state.stage),
-            "stage": run.state.stage,
-            "artifacts": [artifact.to_contract() for artifact in run.artifact_history.values()],
-            "createdAt": run.started_at.isoformat(),
-            "updatedAt": run.updated_at.isoformat(),
-            "metadata": {"runId": run.id},
-        }
+        compiled = self._catalog.for_run_definition(run.definition)
+        with self._bind_workflow(compiled):
+            return {
+                "id": run.task_id,
+                "projectId": run.project_id,
+                "workflowId": self._definition.id,
+                "title": run.task_id,
+                "description": "",
+                "priority": "NORMAL",
+                "assignedAgent": None,
+                "status": "WAITING" if run.retry_at else task_status(self._graph, run.state.stage),
+                "stage": run.state.stage,
+                "artifacts": [artifact.to_contract() for artifact in run.artifact_history.values()],
+                "createdAt": run.started_at.isoformat(),
+                "updatedAt": run.updated_at.isoformat(),
+                "metadata": {"runId": run.id},
+            }
 
     def _step(self, run: WorkflowExecution) -> WorkflowStepDef:
         if run.state.stage in (FIX_STAGE, ESCALATED_STAGE):
@@ -338,7 +346,7 @@ class Orchestrator:
                 stage=FIX_STAGE,
                 agent_type="fix",
                 requires_approval=False,
-                consumes=["SPEC", "PLAN", "TASK", "CODE", "CODE_REVIEW"],
+                consumes=["SPEC", "PLAN", "TASK", "CODE"],
                 produces=["CODE"],
                 retry_policy=self._code_loop.fix_retry_policy if self._code_loop else None,
             )
@@ -435,14 +443,18 @@ class Orchestrator:
         else:
             self._active.add(run_id)
             try:
-                review_result = dispatch_claimed(self, claimed)
+                with self._bind_workflow(self._catalog.for_run_definition(claimed.definition)):
+                    review_result = dispatch_claimed(self, claimed)
             finally:
                 self._active.remove(run_id)
         # Phase 3 — commit, in one short transaction: the claim token
         # must still own the run. If it does not (a recover(), or a
         # version-guarded save elsewhere), this dispatch's outcome is
         # stale: drop it and fail loudly instead of overwriting.
-        with self._store.transaction() if self._store else nullcontext():
+        with (
+            self._store.transaction() if self._store else nullcontext(),
+            self._bind_workflow(self._catalog.for_run_definition(claimed.definition)),
+        ):
             stored = self._load(run_id)
             _verify_and_sync_claim(stored, claimed, token)
             apply_review_result(self, claimed, review_result)
@@ -608,6 +620,7 @@ class Orchestrator:
             types.append("TEST_REPORT")
         if run.feedback:
             types.extend(kind for kind in step.produces if kind not in types)
+        types = append_preseeded_types(step.agent_type, types, run.artifacts)
         artifacts = [run.artifacts[kind] for kind in types if kind in run.artifacts]
         attempt = run.attempts.get(step.id, 0) + 1
         inputs = deepcopy(run.inputs.get(step.id, {}))
@@ -856,6 +869,7 @@ class Orchestrator:
         run.item_results[item_id] = {
             kind: run.artifacts[kind].model_copy(deep=True)
             for kind in ("CODE", "CODE_REVIEW", "TEST_REPORT")
+            if kind in run.artifacts
         }
         if run.item_index + 1 == len(run.task_order):
             return False

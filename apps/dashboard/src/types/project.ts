@@ -1,5 +1,5 @@
 import type { ProjectMetrics } from './metrics';
-import type { CiStatus } from './task';
+import type { CiStatus, DeliveryMode, WorkflowProfile } from './task';
 
 export type TestCommandStage = 'gate' | 'full' | 'ci-only';
 
@@ -21,6 +21,10 @@ export interface Project {
   repositoryPath: string;
   /** How runs use the local folder (profile `repository.workspaceMode`): direct | worktree | auto. */
   workspaceMode: string;
+  /** Default delivery strategy for this project (profile `repository.deliveryMode`). */
+  deliveryMode?: DeliveryMode | null;
+  /** Default workflow profile for this project (profile `repository.defaultWorkflowProfile`). */
+  defaultWorkflowProfile?: WorkflowProfile;
   /** Direct mode only: keep a failed/cancelled run's files instead of reverting them. */
   keepChangesOnFailure: boolean;
   /** Whether a hosting (GitLab/GitHub) access token is available for this project. */
@@ -61,6 +65,8 @@ export interface ProjectProfileInput {
     path?: string;
     url?: string;
     workspaceMode?: string;
+    deliveryMode?: DeliveryMode;
+    defaultWorkflowProfile?: WorkflowProfile;
     keepChangesOnFailure?: boolean;
   };
   technology: { backend: string[]; frontend: string[] };

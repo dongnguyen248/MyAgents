@@ -1,6 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import { parseMaxRevisions, validateApprovalSettings } from '../../lib/approvalSettings';
+import {
+  DELIVERY_MODE_OPTIONS,
+  WORKFLOW_PROFILE_FULL,
+  WORKFLOW_PROFILE_OPTIONS,
+} from '../../constants/workflow';
 import type { ProjectProfileInput } from '../../types/project';
+import type { DeliveryMode, WorkflowProfile } from '../../types/task';
 import { Card } from '../common/Layout';
 import { ProjectRulePicker } from './ProjectRulePicker';
 import { secretInputAttrs, textInputAttrs } from '../forms/inputAttrs';
@@ -56,11 +62,30 @@ function useRepositoryLink(initial: ProjectProfileInput | undefined) {
   return { repoUrl, setRepoUrl, hostingToken, setHostingToken, clearToken, setClearToken };
 }
 
+function useDeliveryDefaults(initial: ProjectProfileInput | undefined) {
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode | ''>(
+    initial?.repository.deliveryMode ?? '',
+  );
+  const [defaultWorkflowProfile, setDefaultWorkflowProfile] = useState<WorkflowProfile>(
+    initial?.repository.defaultWorkflowProfile ?? WORKFLOW_PROFILE_FULL,
+  );
+  return { deliveryMode, setDeliveryMode, defaultWorkflowProfile, setDefaultWorkflowProfile };
+}
+
 function useWorkspaceState(initial: ProjectProfileInput | undefined) {
   const [workspacePath, setWorkspacePath] = useState(initial?.repository.path ?? '');
   const [workspaceMode, setWorkspaceMode] = useState(initial?.repository.workspaceMode ?? 'auto');
   const [keepChanges, setKeepChanges] = useState(initial?.repository.keepChangesOnFailure ?? false);
-  return { workspacePath, setWorkspacePath, workspaceMode, setWorkspaceMode, keepChanges, setKeepChanges };
+  const defaults = useDeliveryDefaults(initial);
+  return {
+    workspacePath,
+    setWorkspacePath,
+    workspaceMode,
+    setWorkspaceMode,
+    keepChanges,
+    setKeepChanges,
+    ...defaults,
+  };
 }
 
 function useTestCommand(initial: ProjectProfileInput | undefined) {
@@ -192,6 +217,8 @@ function buildProjectInput(state: FormState): ProjectProfileInput {
       path: workspace.workspacePath.trim(),
       url: repoLink.repoUrl.trim(),
       workspaceMode: workspace.workspaceMode,
+      ...(workspace.deliveryMode ? { deliveryMode: workspace.deliveryMode } : {}),
+      defaultWorkflowProfile: workspace.defaultWorkflowProfile,
       keepChangesOnFailure: workspace.keepChanges,
     },
     technology: { backend: list(tech.backend), frontend: list(tech.frontend) },
@@ -476,6 +503,26 @@ function LocalFolderFields({ workspace, testCommand }: { workspace: WorkspaceSta
   );
 }
 
+function DeliveryDefaultFields({ workspace }: { workspace: WorkspaceState }) {
+  return (
+    <>
+      <label className="field">
+        <span>Default delivery mode</span>
+        <select value={workspace.deliveryMode} onChange={(e) => workspace.setDeliveryMode(e.target.value as DeliveryMode | '')}>
+          <option value="">Auto (Pull Request when hosting configured)</option>
+          {DELIVERY_MODE_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+        </select>
+      </label>
+      <label className="field">
+        <span>Default workflow profile</span>
+        <select value={workspace.defaultWorkflowProfile} onChange={(e) => workspace.setDefaultWorkflowProfile(e.target.value as WorkflowProfile)}>
+          {WORKFLOW_PROFILE_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+        </select>
+      </label>
+    </>
+  );
+}
+
 function WorkspaceModeFields({ workspace }: { workspace: WorkspaceState }) {
   return (
     <div className="form-grid">
@@ -487,6 +534,7 @@ function WorkspaceModeFields({ workspace }: { workspace: WorkspaceState }) {
           <option value="auto">Auto — worktree for git folders, direct otherwise</option>
         </select>
       </label>
+      <DeliveryDefaultFields workspace={workspace} />
       <label className="field">
         <span>
           <input

@@ -60,6 +60,35 @@ def test_queue_dispatches_fifo_and_resume_lane_first() -> None:
     assert queue.pop_ready() is None
 
 
+def test_queue_orders_by_priority_within_lane_and_fifo_on_ties() -> None:
+    queue = RunQueue(clock=lambda: NOW)
+    queue.push("low-1", Admission(lane=LANE_NEW, priority="LOW"))
+    queue.push("high-1", Admission(lane=LANE_NEW, priority="HIGH"))
+    queue.push("crit-1", Admission(lane=LANE_NEW, priority="CRITICAL"))
+    queue.push("high-2", Admission(lane=LANE_NEW, priority="HIGH"))
+    queue.push("resume-low", Admission(lane=LANE_RESUME, priority="LOW"))
+
+    assert [e.run_id for e in queue.ordered()] == [
+        "resume-low",
+        "crit-1",
+        "high-1",
+        "high-2",
+        "low-1",
+    ]
+
+
+def test_queue_exclusive_project_predicate_skips_busy_project_and_picks_other() -> None:
+    queue = RunQueue(clock=lambda: NOW)
+    queue.push("a-2", Admission(project_id="proj-a", exclusive_project=True))
+    queue.push("b-1", Admission(project_id="proj-b", exclusive_project=True))
+    busy = {"proj-a"}
+
+    claimed = queue.pop_ready(lambda e: not (e.exclusive_project and e.project_id in busy))
+    assert claimed is not None
+    assert claimed.run_id == "b-1"
+    assert queue.contains("a-2")
+
+
 def test_requeue_keeps_the_place_and_can_only_upgrade_the_lane() -> None:
     queue = RunQueue(clock=lambda: NOW)
     queue.push("run-a", Admission(lane=LANE_NEW))

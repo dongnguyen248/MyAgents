@@ -10,7 +10,18 @@ export type TaskStatus =
 
 export type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 export type WorkflowType = 'feature-development' | 'bug-fix' | 'refactoring';
+export type WorkflowProfile = 'full' | 'quick' | 'quick-review';
+export type DeliveryMode = 'pull-request' | 'merge-target' | 'direct-push';
 export type CiStatus = 'PASS' | 'FAIL' | 'RUNNING' | 'UNKNOWN';
+
+export interface RunTelemetry {
+  workflowProfile: WorkflowProfile;
+  deliveryMode: DeliveryMode | null;
+  totalModelCalls: number;
+  planningSkipped: boolean;
+  reviewSkipped: boolean;
+  durationSeconds: number;
+}
 
 export interface Task {
   id: string;
@@ -45,6 +56,8 @@ export interface StartRunInput {
   requirement: string;
   priority?: TaskPriority;
   workflowType?: WorkflowType;
+  workflowProfile?: WorkflowProfile;
+  deliveryMode?: DeliveryMode;
   /** Selected base & merge target branch for Git-backed projects. */
   targetBranch?: string;
   /** Approval steps to skip for this task: 'spec' | 'plan' | 'task'. */

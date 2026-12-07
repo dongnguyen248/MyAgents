@@ -1,10 +1,18 @@
-import type { StartRunInput, TaskPriority, WorkflowType } from '../types/task';
+import type {
+  DeliveryMode,
+  StartRunInput,
+  TaskPriority,
+  WorkflowProfile,
+  WorkflowType,
+} from '../types/task';
 
 /** Everything a batch shares; only the requirement differs per line. */
 export interface BatchDefaults {
   projectId: string;
   priority: TaskPriority;
   workflowType: WorkflowType;
+  workflowProfile?: WorkflowProfile;
+  deliveryMode?: DeliveryMode;
   targetBranch?: string;
   skipApprovals: string[];
 }

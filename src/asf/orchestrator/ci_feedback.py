@@ -58,7 +58,9 @@ class _CiFailureCtx:
 
 
 def append_fix_reports(run: WorkflowExecution, types: list[str]) -> None:
-    """Include TEST_REPORT and CI_REPORT in FixAgent consumes when present."""
+    """Include CODE_REVIEW, TEST_REPORT and CI_REPORT in FixAgent consumes when present."""
+    if "CODE_REVIEW" in run.artifacts:
+        types.append("CODE_REVIEW")
     if "TEST_REPORT" in run.artifacts:
         types.append("TEST_REPORT")
     if "CI_REPORT" in run.artifacts:

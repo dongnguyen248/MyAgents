@@ -36,9 +36,13 @@ from asf.api.service import (
 )
 from asf.api.service.approval_context import (
     DecisionRecord,
-    bake_approval_context,
     record_decision,
     stamp_autonomous_policy_version,
+)
+from asf.api.service.dispatch_validation import (
+    guard_split_context,
+    prepare_dispatch_context,
+    validate_skip_approvals,
 )
 from asf.api.service.escalation_ops import EscalationResume, resume_escalated_run
 from asf.api.service.queue import run_claimed_manual
@@ -46,6 +50,8 @@ from asf.approval.errors import ApprovalError
 from asf.configuration.project import (
     NEW_PROJECT_WORKSPACE_MODE,
     ProjectProfile,
+    default_workflow_profile_of,
+    delivery_mode_of,
     keep_changes_on_failure_of,
     workspace_mode_of,
 )
@@ -212,6 +218,8 @@ class CommandsMixin:
         # fails creation/update exactly like a schema error.
         workspace_mode_of(profile.repository)
         keep_changes_on_failure_of(profile.repository)
+        delivery_mode_of(profile.repository)
+        default_workflow_profile_of(profile.repository)
         validate_project_rule_files(self, profile)
         return profile
 
@@ -372,31 +380,15 @@ class CommandsMixin:
         requirement = spec.get("requirement")
         return requirement if isinstance(requirement, str) else None
 
-    def _validated_skip_approvals(self, value: Any) -> list[str]:
-        """Normalize the create-task approval-skip list.
-
-        Only steps that actually have an approval gate may be named;
-        anything else is a client error worth failing loudly on (the
-        API maps it to 422) rather than a silently ignored checkbox.
-        """
-        if not isinstance(value, list) or any(
-            not isinstance(item, str) or not item for item in value
-        ):
-            raise ValueError("skipApprovals must be a list of approval step ids")
-        definition = self._definition()
-        valid = (
-            {step.id for step in definition.steps if step.requires_approval}
-            if definition is not None
-            else set(value)
+    def _validated_skip_approvals(
+        self,
+        value: Any,
+        *,
+        definition: WorkflowDefinition | None = None,
+    ) -> list[str]:
+        return validate_skip_approvals(
+            value, definition if definition is not None else self._definition()
         )
-        unknown = sorted({item for item in value if item not in valid})
-        if unknown:
-            raise ValueError(
-                "skipApprovals names steps without an approval gate: "
-                + ", ".join(unknown)
-                + f" (approval steps: {', '.join(sorted(valid))})"
-            )
-        return list(dict.fromkeys(value))
 
     @staticmethod
     def _skip_approvals_of(run: WorkflowExecution) -> list[str]:
@@ -462,19 +454,8 @@ class CommandsMixin:
         context: Mapping[str, Any] | None = None,
     ) -> WorkflowExecution:
         self._invalidate_runs_cache()
-        # Automatic model routing: classify the run from its
-        # requirement and record the tier in its context; a
-        # caller-provided tier wins. Split parts start here too, so
-        # an oversized part is classified on its own text.
-        merged_context = bake_approval_context(context, self._project_profiles, project_id)
-        raw_skip = merged_context.get("skipApprovals")
-        if raw_skip is not None:
-            merged_context["skipApprovals"] = self._validated_skip_approvals(raw_skip)
-        tier = self._requirement_tier(inputs)
-        if tier is not None:
-            merged_context.setdefault("modelTier", tier)
-        normalized_inputs, merged_context = self._prepare_run_branches(
-            project_id, inputs, merged_context
+        normalized_inputs, merged_context = prepare_dispatch_context(
+            self, project_id, inputs, context
         )
         run = self._engine.start(
             task_id=task_id,
@@ -512,7 +493,7 @@ class CommandsMixin:
         _advance_split_chain), so the chain needs no separate store
         and survives restarts, Run again and Resume.
         """
-        base_context = dict(context or {})
+        base_context = guard_split_context(context)
         title = base_context.get("title")
         if not isinstance(title, str) or not title:
             title = task_id

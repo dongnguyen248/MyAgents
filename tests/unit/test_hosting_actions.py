@@ -214,6 +214,16 @@ def test_await_merge_states(provider: FakeProvider):
     assert result.errors[0].code == "NO_CHANGE_REQUEST"
 
 
+def test_await_merge_uses_metadata_branch_name(provider: FakeProvider):
+    actions = _actions()
+    provider.change_request_state = "merged"
+    req = _request("await-merge")
+    req = req.model_copy(update={"metadata": {**req.metadata, "branchName": "asf/t-1-run99"}})
+    result = actions["await-merge"](req)
+    assert result.status == "SUCCESS"
+    assert result.output["branch"] == "asf/t-1-run99"
+
+
 def test_missing_token_surfaces_as_config_error():
     # No monkeypatch: the real factory raises for a URL without a token.
     actions = build_hosting_actions(

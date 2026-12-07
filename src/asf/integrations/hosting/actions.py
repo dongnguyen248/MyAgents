@@ -121,7 +121,7 @@ def build_hosting_actions(
             return _fail(request, started, clock, "HOSTING_CONFIG", str(error))
         if provider is None:
             return _succeed(request, started, clock, {"hosting": "not-configured"})
-        branch = branch_for_task(request.task_id)
+        branch = _branch_name(request)
         try:
             change_request = provider.change_request(branch=branch)
         except HostingError as error:

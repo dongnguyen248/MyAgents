@@ -16,6 +16,11 @@ from asf.common.constants.limits import (
     MIN_CI_TIMEOUT_SECONDS,
     MIN_STATIC_GATE_TIMEOUT_SECONDS,
 )
+from asf.common.constants.workflow import (
+    DEFAULT_WORKFLOW_PROFILE,
+    DELIVERY_MODES,
+    WORKFLOW_PROFILES,
+)
 from asf.configuration.platform import ConfigModel
 
 if TYPE_CHECKING:
@@ -62,6 +67,29 @@ def workspace_mode_of(repository: Mapping[str, Any]) -> str:
     if raw not in WORKSPACE_MODES:
         raise ValueError(
             f"repository.workspaceMode must be one of {', '.join(WORKSPACE_MODES)}; got {raw!r}",
+        )
+    return str(raw)
+
+
+def delivery_mode_of(repository: Mapping[str, Any]) -> str | None:
+    """The validated optional ``repository.deliveryMode`` of a profile."""
+    raw = repository.get("deliveryMode")
+    if raw is None:
+        return None
+    if raw not in DELIVERY_MODES:
+        raise ValueError(
+            f"repository.deliveryMode must be one of {', '.join(DELIVERY_MODES)}; got {raw!r}",
+        )
+    return str(raw)
+
+
+def default_workflow_profile_of(repository: Mapping[str, Any]) -> str:
+    """The validated ``repository.defaultWorkflowProfile`` of a profile."""
+    raw = repository.get("defaultWorkflowProfile", DEFAULT_WORKFLOW_PROFILE)
+    if raw not in WORKFLOW_PROFILES:
+        raise ValueError(
+            "repository.defaultWorkflowProfile must be one of "
+            f"{', '.join(WORKFLOW_PROFILES)}; got {raw!r}",
         )
     return str(raw)
 
