@@ -47,6 +47,9 @@ configuration:
     "src/asf/api/**": ["tests/unit/test_api_service.py"]
     "apps/dashboard/**": ["tests/unit/test_test_stop_waiting.py"]
   sandboxPython: .venv/Scripts/python.exe
+  syntaxGate:
+    mode: enforce
+    excludePaths: []
   ci:
     maxCiFixAttempts: 2
     maxCiRetriggers: 2

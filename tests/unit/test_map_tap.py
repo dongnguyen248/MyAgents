@@ -545,3 +545,55 @@ class MapTapClockBranchTests(unittest.TestCase):
         ends = [e.ts for e in events if e.phase == "end"]
         self.assertEqual(starts[0], T_START)
         self.assertEqual(starts[1], ends[0])
+
+
+class SyntaxGateMapEventTests(unittest.TestCase):
+    def test_syntax_gate_emits_map_event_gate_pulse(self) -> None:
+        from asf.agents.implement.agent import ImplementAgent, ImplementSettings
+        from asf.agents.implement.prompts import ImplementPrompts
+        from asf.models.fake import ScriptedModelGateway
+        from asf.models.map_tap import map_call_context
+        from asf.tools.fake import InMemoryRepository
+        from tests.unit.implement_helpers import (
+            make_implement_request,
+            make_valid_changeset_reply,
+        )
+
+        bad = make_valid_changeset_reply(
+            changes=[{"path": "src/a.py", "operation": "create", "content": "def f()\n"}]
+        )
+        good = make_valid_changeset_reply(
+            changes=[
+                {"path": "src/a.py", "operation": "create", "content": "def f():\n    return 1\n"}
+            ]
+        )
+        tap = RecordingTap()
+        set_default_map_tap(tap)
+        try:
+            gateway = ScriptedModelGateway([bad, good])
+            agent = ImplementAgent(
+                AgentRuntime(gateway, StepClock(), CounterId()),
+                InMemoryRepository(),
+                ImplementSettings(
+                    prompts=ImplementPrompts("Return code"),
+                    edit_format="json",
+                    repair_attempts=0,
+                ),
+            )
+            req = make_implement_request(
+                metadata={"runId": "run-sg-1"},
+                project_context={
+                    "id": "p1",
+                    "name": "P1",
+                    "configuration": {"syntaxGate": {"mode": "enforce"}},
+                },
+                expected_files=["src/a.py"],
+            )
+            with map_call_context(req, T_START):
+                res = agent.execute(req)
+        finally:
+            set_default_map_tap(None)
+        self.assertEqual(res.status, "SUCCESS")
+        gate_events = [e for e in tap.events if e.type == "gate" and e.station == "gates"]
+        self.assertGreaterEqual(len(gate_events), 1)
+        self.assertNotIn("def f()", gate_events[0].label)

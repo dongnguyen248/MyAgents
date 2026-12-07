@@ -327,11 +327,15 @@ def _unexpected_error_result(
     request = execution.request
     t_end = agent._runtime.clock()
     _log_unexpected(agent, request, exc)
+    details: dict[str, Any] = {"exceptionType": type(exc).__name__}
+    syntax_gate = getattr(exc, "__syntax_gate__", None)
+    if isinstance(syntax_gate, dict):
+        details["syntaxGate"] = syntax_gate
     platform_error = PlatformError(
         code="AGENT_EXECUTION_FAILED",
         message="Agent execution failed",
         category="AGENT",
-        details={"exceptionType": type(exc).__name__},
+        details=details,
         retryable=True,
         timestamp=t_end,
     )

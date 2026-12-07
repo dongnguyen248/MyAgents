@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import ValidationError
@@ -19,9 +19,11 @@ from asf.agents._shared.code_agents import (
 )
 from asf.agents._shared.codegen import (
     FixContext,
+    build_validation_options,
     changeset_secret_issues,
     normalize_changeset_operations,
-    validate_changeset,
+    syntax_stats_for_request,
+    validate_and_observe_changeset,
 )
 from asf.agents._shared.context_slicing import slice_plan, slice_spec
 from asf.agents._shared.harness import HarnessComponents, fingerprint
@@ -32,8 +34,7 @@ from asf.agents._shared.repair import (
     CodeGenerationCall,
     RepairableOutputError,
     enrich_parse_error,
-    run_code_generation,
-    summarize_validation_issues,
+    run_code_generation_with_telemetry,
 )
 from asf.agents._shared.repomap import build_repo_map
 from asf.agents._shared.report_tail import tail_artifact_for_prompt
@@ -295,16 +296,22 @@ class FixAgent(BaseAgent):
     def _run(self, request: AgentRequest) -> tuple[dict[str, Any], list[Artifact]]:
         run = self._gather(request)
         model_request = self._model_request(run)
-        changeset, usage, repairs = run_code_generation(
+        stats = syntax_stats_for_request(request)
+        changeset, usage, repairs = run_code_generation_with_telemetry(
             CodeGenerationCall(
                 gateway=self._runtime.models,
                 request=model_request,
-                parse=lambda response: self._parse_reply(run, response),
+                parse=lambda response: self._parse_reply(run, response, stats),
                 repair_attempts=self._settings.repair_attempts,
                 format_name="edit-block" if self._settings.edit_format == "blocks" else "JSON",
-            )
+                syntax_stats=stats,
+            ),
+            request,
         )
-        return self._assemble(run, changeset, usage, repairs)
+        output, artifacts = self._assemble(run, changeset, usage, repairs)
+        if stats is not None:
+            output["syntaxGate"] = stats.to_dict()
+        return output, artifacts
 
     def _gather(self, request: AgentRequest) -> _FixRun:
         task = artifact_of(request, "TASK")
@@ -413,19 +420,17 @@ class FixAgent(BaseAgent):
             },
         )
 
-    def _parse_reply(self, run: _FixRun, response: ModelResponse) -> ChangeSet:
+    def _parse_reply(self, run: _FixRun, response: ModelResponse, stats: Any = None) -> ChangeSet:
         reply = response.content
         if not reply.strip() or len(reply) > MAX_REPLY_CHARS:
             raise invalid_response("Empty or oversized fix reply")
         changeset = self._parse_edits(run, response, reply)
-        changeset = self._validate_replacement(run, changeset)
         secret_issues = changeset_secret_issues(changeset)
         if secret_issues:
             raise invalid_response(
-                "Replacement contains secret patterns",
-                details={"secretIssues": secret_issues},
+                "Replacement contains secret patterns", details={"secretIssues": secret_issues}
             )
-        return changeset
+        return self._validate_replacement(run, changeset, stats)
 
     def _parse_edits(self, run: _FixRun, response: ModelResponse, reply: str) -> ChangeSet:
         if self._settings.edit_format == "blocks":
@@ -460,25 +465,20 @@ class FixAgent(BaseAgent):
                 },
             ) from None
 
-    def _validate_replacement(self, run: _FixRun, changeset: ChangeSet) -> ChangeSet:
+    def _validate_replacement(
+        self, run: _FixRun, changeset: ChangeSet, stats: Any = None
+    ) -> ChangeSet:
         base_repo = BaseSnapshotRepository(self._repository)
+        options = replace(
+            build_validation_options(run.request, run.expected, run.ref, base_repo),
+            syntax_stats=stats,
+        )
         try:
             changeset = normalize_changeset_operations(changeset, run.ref, base_repo)
-            issues = validate_changeset(changeset, run.expected, run.ref, base_repo)
+            msg = "Replacement violates scope or content constraints"
+            validate_and_observe_changeset(changeset, options, msg)
         except RepositoryError:
-            raise AgentExecutionError(
-                "REPOSITORY_ERROR",
-                "Could not validate base files",
-            ) from None
-        if issues:
-            raise RepairableOutputError(
-                "Replacement violates scope or content constraints",
-                model_message=(
-                    "Replacement violates scope or content"
-                    " constraints: " + summarize_validation_issues(issues)
-                ),
-                details=issues,
-            )
+            raise AgentExecutionError("REPOSITORY_ERROR", "Could not validate base files") from None
         if self._settings.repair_attempts > 0:
             check_non_noop_fix(run.previous_changeset, changeset)
         check_protected_ci_paths(run.request, changeset)

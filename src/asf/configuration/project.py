@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
@@ -12,6 +12,9 @@ from asf.common.constants.limits import (
     MIN_CI_TIMEOUT_SECONDS,
 )
 from asf.configuration.platform import ConfigModel
+
+if TYPE_CHECKING:
+    from asf.agents._shared.syntax_check import SyntaxGateConfig
 
 _ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
@@ -144,6 +147,37 @@ def _validate_project_test_config(configuration: dict[str, Any]) -> None:
     checked_test_step_timeout(configuration.get("testStepTimeoutSeconds"))
 
 
+class SyntaxGateSettings(ConfigModel):
+    mode: Literal["off", "observe", "enforce"] = "enforce"
+    exclude_paths: list[str] = Field(default_factory=list)
+
+
+def _validate_project_syntax_gate_config(configuration: dict[str, Any]) -> None:
+    raw = configuration.get("syntaxGate")
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise ValueError("configuration.syntaxGate must be an object")
+    SyntaxGateSettings.model_validate(raw)
+
+
+def syntax_gate_of(
+    configuration: Mapping[str, Any],
+    *,
+    default_mode: Literal["off", "observe", "enforce"] = "enforce",
+) -> SyntaxGateConfig:
+    """Extract validated ``SyntaxGateConfig`` from project ``configuration``."""
+    from asf.agents._shared.syntax_check import SyntaxGateConfig
+
+    raw = configuration.get("syntaxGate")
+    if raw is None:
+        return SyntaxGateConfig(mode=default_mode)
+    if not isinstance(raw, Mapping):
+        raise ValueError("configuration.syntaxGate must be an object")
+    settings = SyntaxGateSettings.model_validate(dict(raw))
+    return SyntaxGateConfig(mode=settings.mode, exclude_paths=tuple(settings.exclude_paths))
+
+
 class ProjectProfile(ConfigModel):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
@@ -177,6 +211,7 @@ class ProjectProfile(ConfigModel):
         teams_webhook_env_of(self.configuration)
         _validate_project_test_config(self.configuration)
         _validate_project_ci_config(self.configuration)
+        _validate_project_syntax_gate_config(self.configuration)
         return self
 
     def to_contract(self) -> dict[str, Any]:
