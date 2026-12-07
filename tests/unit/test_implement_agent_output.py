@@ -89,8 +89,8 @@ def test_happy_mixed_change_set():
     )
     reply = make_valid_changeset_reply(
         changes=[
-            {"path": "src/new.py", "operation": "create", "content": "new file\n"},
-            {"path": "src/existing.py", "operation": "modify", "content": "modified content\n"},
+            {"path": "src/new.py", "operation": "create", "content": "new_file = 1\n"},
+            {"path": "src/existing.py", "operation": "modify", "content": "modified_content = 1\n"},
             {"path": "src/to_delete.py", "operation": "delete"},
         ]
     )
@@ -258,7 +258,7 @@ def test_prompt_contains_existing_files_section():
     """Captured gateway request contains existing files section with delimiters."""
     repo = InMemoryRepository({"main": {"src/existing.py": "old content\n"}})
     reply = make_valid_changeset_reply(
-        changes=[{"path": "src/existing.py", "operation": "modify", "content": "new content\n"}]
+        changes=[{"path": "src/existing.py", "operation": "modify", "content": "new_content = 1\n"}]
     )
     agent, gateway = make_agent_with_repo([reply], repo)
     req = make_implement_request(expected_files=["src/existing.py"])

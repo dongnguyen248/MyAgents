@@ -53,7 +53,7 @@ def test_file_not_found_from_repository_is_not_error() -> None:
     """File-not-found from repository is NOT an error (file does not exist)."""
     repo = InMemoryRepository()  # Empty repo
     reply = make_valid_changeset_reply(
-        changes=[{"path": "src/new.py", "operation": "create", "content": "new content\n"}]
+        changes=[{"path": "src/new.py", "operation": "create", "content": "new_content = 1\n"}]
     )
     agent, gateway = make_agent_with_repo([reply], repo)
     req = make_implement_request(expected_files=["src/new.py"])
@@ -248,7 +248,7 @@ def test_modify_missing_file_treated_as_create() -> None:
     """
     repo = InMemoryRepository()  # Empty repo
     reply = make_valid_changeset_reply(
-        changes=[{"path": "src/missing.py", "operation": "modify", "content": "new content\n"}]
+        changes=[{"path": "src/missing.py", "operation": "modify", "content": "new_content = 1\n"}]
     )
     agent, gateway = make_agent_with_repo([reply], repo)
     req = make_implement_request(expected_files=["src/missing.py"])
@@ -283,7 +283,7 @@ def test_create_existing_file_treated_as_modify() -> None:
     """
     repo = InMemoryRepository({"main": {"src/existing.py": "old content\n"}})
     reply = make_valid_changeset_reply(
-        changes=[{"path": "src/existing.py", "operation": "create", "content": "new content\n"}]
+        changes=[{"path": "src/existing.py", "operation": "create", "content": "new_content = 1\n"}]
     )
     agent, gateway = make_agent_with_repo([reply], repo)
     req = make_implement_request(expected_files=["src/existing.py"])

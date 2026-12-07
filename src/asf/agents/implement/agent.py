@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from asf.agents._shared.code_agents import task_item as find_task_item
 from asf.agents._shared.codegen import (
+    build_validation_options,
     changeset_secret_issues,
     normalize_changeset_operations,
-    validate_changeset,
+    syntax_stats_for_request,
+    validate_and_observe_changeset,
 )
 from asf.agents._shared.harness import HarnessComponents, fingerprint
 from asf.agents._shared.limits import MAX_FILE_SIZE_BYTES
@@ -18,8 +20,7 @@ from asf.agents._shared.paths import validate_relative_path
 from asf.agents._shared.repair import (
     CodeGenerationCall,
     RepairableOutputError,
-    run_code_generation,
-    summarize_validation_issues,
+    run_code_generation_with_telemetry,
 )
 from asf.agents._shared.reply_text import unwrap_code_fence
 from asf.agents._shared.repomap import build_repo_map
@@ -265,16 +266,22 @@ class ImplementAgent(BaseAgent):
         run = self._gather(request)
         messages = self._build_messages(run)
         model_request = self._model_request(request, messages)
-        changeset, usage, repairs = run_code_generation(
+        stats = syntax_stats_for_request(request)
+        changeset, usage, repairs = run_code_generation_with_telemetry(
             CodeGenerationCall(
                 gateway=self._runtime.models,
                 request=model_request,
-                parse=lambda response: self._parse_reply(run, response),
+                parse=lambda response: self._parse_reply(run, response, stats),
                 repair_attempts=self._settings.repair_attempts,
                 format_name="edit-block" if self._settings.edit_format == "blocks" else "JSON",
-            )
+                syntax_stats=stats,
+            ),
+            request,
         )
-        return self._assemble(run, changeset, usage, repairs)
+        output, artifacts = self._assemble(run, changeset, usage, repairs)
+        if stats is not None:
+            output["syntaxGate"] = stats.to_dict()
+        return output, artifacts
 
     def _gather(self, request: AgentRequest) -> _ImplementRun:
         task_art = artifacts_of(request, "TASK")[0]
@@ -359,7 +366,12 @@ class ImplementAgent(BaseAgent):
             },
         )
 
-    def _parse_reply(self, run: _ImplementRun, response: ModelResponse) -> ChangeSet:
+    def _parse_reply(
+        self,
+        run: _ImplementRun,
+        response: ModelResponse,
+        syntax_stats: Any = None,
+    ) -> ChangeSet:
         reply = unwrap_code_fence(response.content.strip())
         if len(reply) > MAX_CODE_REPLY_CHARS:
             raise invalid_response(
@@ -373,26 +385,19 @@ class ImplementAgent(BaseAgent):
         # "create" for a file that already exists is a "modify" in
         # effect), then validate the change set.
         changeset = normalize_changeset_operations(changeset, run.ref, self._repository)
-        validation_issues = validate_changeset(
-            changeset, run.expected_files, run.ref, self._repository
-        )
-        if validation_issues:
-            raise RepairableOutputError(
-                "Model response has invalid change set",
-                model_message=(
-                    "Model response has invalid change set: "
-                    + summarize_validation_issues(validation_issues)
-                ),
-                details=validation_issues,
-            )
-        # Secret findings are never repaired: the model must not be
-        # negotiated with over leaked credentials.
+        # Secret findings are never repaired: check before syntax/validation
+        # so syntax errors cannot mask or forward leaked credentials to repair.
         secret_issues = changeset_secret_issues(changeset)
         if secret_issues:
             raise invalid_response(
                 "Generated content contains secrets",
                 details={"secretIssues": secret_issues},
             )
+        options = replace(
+            build_validation_options(run.request, run.expected_files, run.ref, self._repository),
+            syntax_stats=syntax_stats,
+        )
+        validate_and_observe_changeset(changeset, options, "Model response has invalid change set")
         return changeset
 
     def _parse_changeset(self, run: _ImplementRun, reply: str) -> ChangeSet:

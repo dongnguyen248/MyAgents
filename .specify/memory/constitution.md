@@ -1,15 +1,15 @@
 <!--
 Sync Impact Report
-Version: 1.0.0 -> 1.1.0
-Modified principles: None.
-Added sections: V. No Hardcoding & Shared Constants.
+Version: 1.1.0 -> 1.2.0
+Modified principles: II. Security First (explicitly requires security.redact_text/scan_secrets on logs, prompts, and artifacts, plus check_denied_paths and sandbox preflight).
+Added sections: VI. Deterministic-First Execution ($0 > $0.01), VII. Single-Shot Contracted Agents & Bounded Isolation, VIII. Offline & Human-Gated Self-Improvement (D2), IX. Dependency Minimalism, X. Test-First & Measurable Telemetry, XI. Backward Compatibility & Resume Safety.
 Removed sections: None.
 Dependent templates: Unchanged; consume this constitution at runtime.
 Deferred items: None.
 -->
 # MyAgents (AI Software Agents / ASF) Constitution
 
-This constitution codifies the non-negotiable engineering, security, verification, and Git workflow rules already enforced in this repository (`AGENTS.md`, `pyproject.toml`, `.bandit`, `.github/workflows/ci.yml`).
+This constitution codifies the non-negotiable engineering, security, verification, harness architecture, and Git workflow rules enforced in this repository (`AGENTS.md`, `docs/architecture/harness2.md`, `pyproject.toml`, `.bandit`, `.github/workflows/ci.yml`). All specifications, implementation plans, and task lists MUST comply with these principles.
 
 ## Core Principles
 
@@ -22,7 +22,8 @@ This constitution codifies the non-negotiable engineering, security, verificatio
 
 ### II. Security First (Overrides Convenience & Style)
 - **Fail Closed & Least Privilege**: Deny on error, missing config, or failed check; never weaken security controls silently.
-- **Secrets**: Never hardcode or commit secrets, tokens, passwords, or provider-shaped fakes (including tests, fixtures, docs). Reuse `scan_secrets` and `redact_text` in `src/asf/agents/_shared/security.py`. Add new secret names to `.env.example` with empty/fake values. Report any discovered secret immediately for rotation.
+- **Secrets & Redaction**: Never hardcode or commit secrets, tokens, passwords, or provider-shaped fakes (including tests, fixtures, docs). Every piece of content routed to logs, LLM prompts, or artifacts MUST pass through `security.redact_text` / `scan_secrets` in `src/asf/agents/_shared/security.py`. Add new secret names to `.env.example` with empty/fake values. Report any discovered secret immediately for rotation.
+- **Path & Sandbox Enforcement**: All file operations and command executions MUST respect `check_denied_paths` and the existing sandbox preflight (`sandbox_preflight`) checks.
 - **Input/Output & Crypto**: Treat all external input as untrusted. Use parameterized SQL, safe YAML/JSON loaders, and path-traversal checks. Return generic errors to clients (no stack traces, internal paths, tokens, or prompts). Use Argon2id/bcrypt/scrypt for passwords, CSPRNG for tokens/IDs, constant-time comparison for secrets.
 - **LLM & Agent Safety**: Delimit untrusted data from instructions, authorize tool calls, cap input/output/cost, and scan model output with `scan_secrets`.
 
@@ -47,6 +48,30 @@ Every code change must pass the repository's real gates (no skipping, no unappro
 - **Frontend & Contracts**: Frontend fixed domain values MUST reuse the existing TypeScript common/constants or canonical contract module; frontend code MUST NOT import Python modules or create a second conflicting contract. Values crossing API boundaries MUST retain their wire format and have contract coverage when changed. Static presentation copy and representative test data do not require extraction unless they encode shared domain behavior.
 - **Completion Check**: Before reporting completion, agents MUST inspect every added or modified literal, classify it as a canonical constant, validated configuration, standard-library/framework value, or an allowed exemption, and remove unexplained hardcoding. Changes to shared constants MUST include focused checks for affected consumers. Agents MUST NOT perform an unrelated repository-wide constants refactor to satisfy a local change.
 
+### VI. Deterministic-First Execution ($0 > $0.01)
+- **Mandatory Deterministic Pre-Checks**: Any validation or classification achievable via deterministic tools (parser, AST, linter, schema validator, regex) with equivalent accuracy MUST be executed deterministically before invoking an LLM.
+- **Scoped LLM Responsibility**: LLM calls MUST be reserved for semantic tasks that deterministic tools cannot resolve—specifically business logic, edge cases, architecture review, and security judgment.
+
+### VII. Single-Shot Contracted Agents & Bounded Isolation
+- **Single-Shot Contract**: ASF core agents (`Implement`, `Fix`, `Review`, `Test`) MUST preserve the single-shot execution model with strongly typed inputs and outputs.
+- **Isolation & Budgets**: All agent execution MUST remain bounded by sandbox isolation (`SandboxPort`) and explicit step/token/retry budgets. Agents MUST NOT be converted into open-ended autonomous CLI-style loops.
+
+### VIII. Offline & Human-Gated Self-Improvement (D2)
+- **Offline Execution Only**: Per decision D2 in `docs/architecture/harness2.md`, any self-improvement mechanism (guardrails, memory consolidation, harness candidates) MUST run offline only.
+- **Human-Gated Patches**: Self-improvement tooling MUST output patch proposals for explicit human review and approval. Automatic modification of prompts, source code, or configuration in production runtime is strictly prohibited.
+
+### IX. Dependency Minimalism
+- **Standard Library & Existing Stack First**: New third-party dependencies MUST NOT be added when the Python/Node standard library or an existing repository dependency satisfies the requirement.
+- **Plan Justification**: Any newly proposed dependency MUST include explicit justification in `plan.md` covering necessity, maintenance status, license, and security audit impact.
+
+### X. Test-First & Measurable Telemetry
+- **Test-First Requirement**: Every behavior specified in `spec.md` MUST have at least one unit or integration test proving it before completion. Every new metric or telemetry signal MUST have automated test coverage.
+- **Measurable KPIs**: Every new feature MUST emit measurable before/after telemetry or metrics enabling objective KPI evaluation in reports.
+
+### XI. Backward Compatibility & Resume Safety
+- **Non-Breaking Schemas**: Existing API and artifact schemas MUST NOT be changed in ways that break historical runs (`resume_compat` MUST remain intact).
+- **Additive Evolution**: Any newly introduced schema fields MUST be optional or define explicit default values.
+
 ## Development Workflow & Spec Kit Integration
 
 - Feature tracking uses Spec Kit artifacts under `specs/NNN-<short-name>/` (`spec.md`, `plan.md`, `tasks.md`).
@@ -55,7 +80,8 @@ Every code change must pass the repository's real gates (no skipping, no unappro
 
 ## Governance
 
-- `AGENTS.md` and CI workflows (`.github/workflows/ci.yml`) are the authoritative sources; this constitution mirrors them and must not invent conflicting rules.
+- `AGENTS.md`, `docs/architecture/harness2.md` (D2), and CI workflows (`.github/workflows/ci.yml`) are authoritative sources; this constitution mirrors and extends them for Spec Kit governance and MUST NOT invent conflicting rules.
+- Amendments follow semantic versioning: `MAJOR` for backward-incompatible principle removals or redefinitions, `MINOR` for new principles or materially expanded guidance, `PATCH` for clarifications or non-semantic refinements.
 - Any exception to code-structure limits requires an explicit one-line justification comment and must fall under allowed exceptions (pure data/config mappings, generated code, dispatch tables, test fixtures).
 
-**Version**: 1.1.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-12-01
+**Version**: 1.2.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-12-07

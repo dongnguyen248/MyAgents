@@ -192,3 +192,70 @@ def test_resume_failed_rejects_changed_completed_step() -> None:
     )
     with pytest.raises(ValueError, match="Run again"):
         orch2.resume_failed(failed_id)
+
+
+def test_resume_failed_compat_without_syntax_gate_field() -> None:
+    store = InMemoryStore()
+    failed_id = _make_failed_run(store)
+    stored = store.get_execution(failed_id)
+    assert all("syntaxGate" not in (r.output or {}) for r in stored.results)
+
+    orch2 = Orchestrator(
+        definition=_two_step_def(),
+        registry=_registry(test_fail=False),
+        store=store,
+        clock=lambda: NOW,
+        new_id=lambda: "run-2",
+    )
+    resumed = orch2.resume_failed(failed_id)
+    resumed = orch2.tick(resumed.id)
+    assert resumed.state.stage == "COMPLETED"
+
+
+def test_resume_failed_compat_with_partial_or_extra_syntax_gate_fields() -> None:
+    store = InMemoryStore()
+    failed_id = _make_failed_run(store)
+    stored = store.get_execution(failed_id)
+    updated_results = [
+        r.model_copy(
+            update={"output": {**(r.output or {}), "syntaxGate": {"checked": 1, "extra": True}}}
+        )
+        for r in stored.results
+    ]
+    stored.results = updated_results
+    store.save_execution(stored)
+
+    orch2 = Orchestrator(
+        definition=_two_step_def(),
+        registry=_registry(test_fail=False),
+        store=store,
+        clock=lambda: NOW,
+        new_id=lambda: "run-3",
+    )
+    resumed = orch2.resume_failed(failed_id)
+    resumed = orch2.tick(resumed.id)
+    assert resumed.state.stage == "COMPLETED"
+
+
+@pytest.mark.parametrize("bad_value", [None, "corrupted-string"], ids=["null", "wrong-type"])
+def test_resume_failed_compat_with_null_or_wrong_type_syntax_gate(bad_value: object) -> None:
+    store = InMemoryStore()
+    failed_id = _make_failed_run(store)
+    stored = store.get_execution(failed_id)
+    updated_results = [
+        r.model_copy(update={"output": {**(r.output or {}), "syntaxGate": bad_value}})
+        for r in stored.results
+    ]
+    stored.results = updated_results
+    store.save_execution(stored)
+
+    orch2 = Orchestrator(
+        definition=_two_step_def(),
+        registry=_registry(test_fail=False),
+        store=store,
+        clock=lambda: NOW,
+        new_id=lambda: "run-4",
+    )
+    resumed = orch2.resume_failed(failed_id)
+    resumed = orch2.tick(resumed.id)
+    assert resumed.state.stage == "COMPLETED"

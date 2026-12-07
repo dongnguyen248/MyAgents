@@ -453,3 +453,12 @@ These are unrelated to our changes.
 - Secret scanning integrated with vault/secret manager
 - CI integration for `ci` step
 - Merge automation for `merge` step
+
+---
+
+## Pre-Apply Syntax Gate (`015-pre-apply-syntax-gate`)
+
+- **Precedence**: `ImplementAgent` and `FixAgent` run `changeset_secret_issues` **before** `validate_and_observe_changeset` so secret findings fail immediately (`secretIssues`) without entering syntax repair or syntax-gate logging.
+- **Deterministic syntax check** (`src/asf/agents/_shared/syntax_check.py`, `src/asf/tools/yaml_syntax.py`): Parses post-edit `.py` (`ast.parse`), `.json` (`json.loads`), and `.yaml`/`.yml` (custom `_PermissiveSafeLoader` rejecting `tag:yaml.org,2002:python*` while allowing `!Ref`/`!include`/`!Sub` as plain data and bounding node/alias expansion).
+- **Shared line window helper** (`src/asf/agents/_shared/line_window.py`): Pre-redacted, clamped, line-numbered excerpts (`LineWindow`, `format_numbered_window`), shared for reuse by P0.3.
+- **1-call syntax repair & telemetry** (`src/asf/agents/_shared/repair.py`, `src/asf/agents/_shared/map_emit.py`): Dedicated 1-call syntax repair budget (`metadata["syntaxRepair"] = True`, independent of `repair_attempts` and `max_fixes`); `try / finally` guarantees `detected == repaired + failed`; emits counts-only `MapEvent` (`type="gate"`, `station="gates"`).

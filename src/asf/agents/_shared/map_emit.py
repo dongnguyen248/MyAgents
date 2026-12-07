@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from typing import Any
 
 from asf.contracts.map_events import MapEvent, MapPhase, MapStatus, clean_label
 from asf.contracts.models import AgentRequest, AgentResult
@@ -24,6 +25,7 @@ __all__ = [
     "emit_agent_result",
     "emit_agent_start",
     "emit_output_rejected",
+    "emit_syntax_gate",
     "sections_rejected_label",
 ]
 
@@ -114,6 +116,41 @@ def _rejected_label(label: str) -> str:
     if label == TASK_STRUCTURE_REJECTED_LABEL or _SECTION_LABEL.fullmatch(label):
         return clean_label(label)
     return "rejected: invalid output"
+
+
+def _int_stat(stats: dict[str, Any], key: str) -> int:
+    val = stats.get(key, 0)
+    return val if isinstance(val, int) else 0
+
+
+def emit_syntax_gate(request: AgentRequest, stats: dict[str, Any]) -> None:
+    """Reports a counts-only syntax-gate moment pulse on the gates station."""
+    context = current_map_context()
+    run_id = request.metadata.get("runId")
+    if context is None or not isinstance(run_id, str) or not run_id:
+        return
+    ts = context.started_at + timedelta(milliseconds=context.elapsed_ms)
+    failed = _int_stat(stats, "failed")
+    label = clean_label(
+        f"syntax gate ({stats.get('mode', 'enforce')}): "
+        f"checked={_int_stat(stats, 'filesChecked')} detected={_int_stat(stats, 'detected')} "
+        f"repaired={_int_stat(stats, 'repaired')} failed={failed}"
+    )
+    event = MapEvent(
+        id=f"{request.request_id}:gate:syntax",
+        ts=ts,
+        run_id=run_id,
+        span_id=request.request_id,
+        type="gate",
+        station="gates",
+        phase="moment",
+        status="error" if failed > 0 else "ok",
+        label=label,
+        task_id=request.task_id,
+        project_id=request.project_id,
+        agent_id=request.agent_id or None,
+    )
+    emit_safely(default_map_tap(), event)
 
 
 def _result_status(result: AgentResult) -> MapStatus:
