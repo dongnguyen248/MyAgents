@@ -6,6 +6,7 @@ from collections.abc import Collection, Iterable
 from typing import Any
 
 from asf.agents._shared.code_agents import task_items_from_content
+from asf.agents.artifact_review.finding_ids import assign_unique_id, stable_mechanical_id
 from asf.agents.artifact_review.prompts import Finding
 from asf.contracts.models import Artifact
 
@@ -39,13 +40,13 @@ def _matches_known_root(path: str, known_roots: Collection[str]) -> bool:
 
 
 def _root_finding(
-    idx: int,
+    finding_id: str,
     task_id: str,
     path: str,
     known_roots: Collection[str],
 ) -> Finding:
     return Finding(
-        id=f"MECH-PATH-{idx}",
+        id=finding_id,
         severity="MAJOR",
         category="COMPLETENESS",
         location=task_id,
@@ -77,9 +78,13 @@ def check_task_target_roots(
     except ValueError:
         return []
     findings: list[Finding] = []
-    for item in items:
-        task_id = str(item.get("id") or "tasks")
+    counts: dict[str, int] = {}
+    for index, item in enumerate(items):
+        raw_id = item.get("id")
+        task_id = raw_id if isinstance(raw_id, str) and raw_id.strip() else f"tasks[{index}]"
         for path in _task_expected_files(item):
             if not _matches_known_root(path, known_roots):
-                findings.append(_root_finding(len(findings) + 1, task_id, path, known_roots))
+                base_id = stable_mechanical_id("outside-source-root", [task_id, path])
+                finding_id = assign_unique_id(base_id, counts)
+                findings.append(_root_finding(finding_id, task_id, path, known_roots))
     return findings

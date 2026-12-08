@@ -102,6 +102,8 @@ def _check_common(collector: Collector, text: str) -> None:
                 "artifact",
                 "The artifact is empty.",
                 "Produce the full artifact content.",
+                "empty",
+                ("artifact",),
             )
         )
         return
@@ -113,6 +115,8 @@ def _check_common(collector: Collector, text: str) -> None:
                 "artifact",
                 f"The artifact is {len(text)} characters, over the {MAX_ARTIFACT_CHARS} limit.",
                 "Shorten the artifact to fit the size limit.",
+                "oversize",
+                ("artifact",),
             )
         )
     _check_truncation(collector, text)
@@ -127,6 +131,8 @@ def _check_truncation(collector: Collector, text: str) -> None:
                 "artifact",
                 "The artifact ends inside an unclosed code fence (truncated).",
                 "Complete the truncated section and close the code fence.",
+                "unclosed-fence",
+                ("artifact",),
             )
         )
     last_line = next((line for line in reversed(text.splitlines()) if line.strip()), "")
@@ -138,6 +144,8 @@ def _check_truncation(collector: Collector, text: str) -> None:
                 "artifact",
                 "The artifact ends mid-table (the last row is incomplete).",
                 "Complete the truncated table row.",
+                "cut-table",
+                ("artifact",),
             )
         )
 
@@ -163,7 +171,17 @@ def _check_sections(collector: Collector, text: str, required: tuple[str, ...]) 
 
 
 def _report_section(collector: Collector, name: str, problem: str, change: str) -> None:
-    collector.add(Issue("BLOCKER", "COMPLETENESS", f"## {name}", problem, change))
+    collector.add(
+        Issue(
+            "BLOCKER",
+            "COMPLETENESS",
+            f"## {name}",
+            problem,
+            change,
+            "section",
+            (name,),
+        )
+    )
 
 
 def _check_spec(collector: Collector, text: str) -> None:
@@ -178,6 +196,8 @@ def _check_spec(collector: Collector, text: str) -> None:
                 "## Functional requirements",
                 "No numbered requirement id (REQ-<n>) is defined.",
                 "Give every functional requirement a stable REQ-<n> id.",
+                "no-req-ids",
+                ("Functional requirements",),
             )
         )
         return
@@ -195,6 +215,8 @@ def _check_duplicate_requirements(collector: Collector, functional: str) -> None
                 duplicate,
                 f"Requirement id {duplicate} is defined more than once.",
                 f"Keep exactly one definition of {duplicate}.",
+                "dup-req",
+                (duplicate,),
             )
         )
 
@@ -209,6 +231,8 @@ def _check_acceptance_coverage(collector: Collector, ids: list[str], criteria: s
                     req_id,
                     f"Requirement {req_id} has no acceptance criterion referencing it.",
                     f"Add an acceptance criterion that references {req_id}.",
+                    "req-no-ac",
+                    (req_id,),
                 )
             )
 
@@ -234,6 +258,8 @@ def _check_plan_coverage(collector: Collector, spec_ids: list[str], referenced: 
                     req_id,
                     f"SPEC requirement {req_id} is never referenced in the PLAN.",
                     f"Reference {req_id} in the approach or a milestone of the PLAN.",
+                    "req-not-in-plan",
+                    (req_id,),
                 )
             )
 
@@ -247,5 +273,7 @@ def _check_plan_unknown(collector: Collector, spec_ids: list[str], referenced: s
                 req_id,
                 f"The PLAN references {req_id}, which does not exist in the SPEC.",
                 f"Remove the reference to {req_id} or add it to the SPEC.",
+                "unknown-plan-req",
+                (req_id,),
             )
         )

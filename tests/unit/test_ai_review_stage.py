@@ -422,7 +422,7 @@ def test_mechanical_blocker_short_circuits_the_model() -> None:
     # gateway call is round 2's AI review of the fixed artifact.
     assert len(harness.gateway.requests) == 1
     feedback = harness.requests["spec"][1].feedback
-    assert "[M-001][BLOCKER][COMPLETENESS]" in feedback[0].comment
+    assert "[M-section-b701ad5b][BLOCKER][COMPLETENESS]" in feedback[0].comment
 
 
 def test_reviewer_schema_exhausted_blocks_without_orchestrator_retry() -> None:

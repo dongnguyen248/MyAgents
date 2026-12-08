@@ -41,6 +41,8 @@ def check_task(
                 "artifact",
                 f"The breakdown has {len(items)} tasks, over the cap of {max_tasks}.",
                 f"Merge related work so the breakdown has at most {max_tasks} tasks.",
+                "too-many-tasks",
+                ("artifact",),
             )
         )
     ids = _check_task_items(collector, items)
@@ -61,6 +63,8 @@ def _parse_items(collector: Collector, artifact: Artifact) -> list[dict[str, Any
                 "artifact",
                 "The TASK content is not a valid task breakdown.",
                 "Return the breakdown as a JSON object with a 'tasks' list.",
+                "invalid-breakdown",
+                ("artifact",),
             )
         )
         return None
@@ -72,6 +76,8 @@ def _parse_items(collector: Collector, artifact: Artifact) -> list[dict[str, Any
                 "artifact",
                 "The task breakdown contains no tasks.",
                 "Break the plan down into at least one task.",
+                "no-tasks",
+                ("artifact",),
             )
         )
         return None
@@ -82,9 +88,16 @@ def _blank(value: Any) -> bool:
     return not isinstance(value, str) or not value.strip()
 
 
+def _task_label(item: dict[str, Any], index: int) -> str:
+    task_id = item.get("id")
+    if isinstance(task_id, str) and task_id.strip():
+        return task_id
+    return f"tasks[{index}]"
+
+
 def _check_one_item(collector: Collector, item: dict[str, Any], index: int) -> str | None:
     task_id = item.get("id")
-    location = task_id if isinstance(task_id, str) and task_id.strip() else f"tasks[{index}]"
+    location = _task_label(item, index)
     for field_name in ("id", "title", "description"):
         if _blank(item.get(field_name)):
             collector.add(
@@ -94,6 +107,8 @@ def _check_one_item(collector: Collector, item: dict[str, Any], index: int) -> s
                     location,
                     f"Task {location} has no usable '{field_name}'.",
                     f"Give task {location} a non-empty '{field_name}'.",
+                    "task-missing-field",
+                    (location, field_name),
                 )
             )
     _check_item_criteria(collector, item, location)
@@ -110,6 +125,8 @@ def _check_item_criteria(collector: Collector, item: dict[str, Any], location: s
                 location,
                 f"Task {location} has no usable acceptance criteria.",
                 f"Give task {location} at least one concrete acceptance criterion.",
+                "task-no-ac",
+                (location,),
             )
         )
 
@@ -128,6 +145,8 @@ def _check_task_items(collector: Collector, items: list[dict[str, Any]]) -> list
                 duplicate,
                 f"Task id {duplicate} is used more than once.",
                 f"Give every task a unique id; {duplicate} must appear once.",
+                "dup-task",
+                (duplicate,),
             )
         )
     return ids
@@ -160,6 +179,8 @@ def _check_task_graph(collector: Collector, items: list[dict[str, Any]], ids: li
                     cycle[0],
                     f"Task dependencies contain a cycle: {' -> '.join(cycle)}.",
                     "Break the dependency cycle so the tasks form a DAG.",
+                    "dep-cycle",
+                    tuple(sorted(set(cycle))),
                 )
             )
 
@@ -176,6 +197,8 @@ def _check_dep_targets(
                     task_id,
                     f"Task {task_id} depends on itself.",
                     f"Remove the self-dependency from task {task_id}.",
+                    "self-dep",
+                    (task_id,),
                 )
             )
         elif dep not in known:
@@ -186,6 +209,8 @@ def _check_dep_targets(
                     task_id,
                     f"Task {task_id} depends on unknown task {dep}.",
                     f"Point the dependency of {task_id} at an existing task or remove it.",
+                    "unknown-dep",
+                    (task_id, dep),
                 )
             )
 
@@ -241,6 +266,8 @@ def _check_task_coverage(
                     req_id,
                     f"SPEC requirement {req_id} is covered by no task.",
                     f"Add or extend a task so it explicitly covers {req_id}.",
+                    "uncovered-req",
+                    (req_id,),
                 )
             )
 
@@ -258,14 +285,15 @@ def _check_task_tests(collector: Collector, items: list[dict[str, Any]]) -> None
                     task_id,
                     f"Task {task_id} never mentions how it will be tested.",
                     f"State the test or check that proves task {task_id} is done.",
+                    "task-no-test",
+                    (task_id,),
                 )
             )
 
 
 def _check_task_paths(collector: Collector, items: list[dict[str, Any]]) -> None:
-    for item in items:
-        task_id = item.get("id")
-        location = task_id if isinstance(task_id, str) and task_id.strip() else "tasks"
+    for index, item in enumerate(items):
+        location = _task_label(item, index)
         files = item.get("expectedFiles")
         if not isinstance(files, list):
             continue
@@ -278,6 +306,8 @@ def _check_task_paths(collector: Collector, items: list[dict[str, Any]]) -> None
                         location,
                         f"Expected file '{path}' is not a safe relative project path.",
                         f"Change '{path}' to a relative path inside the project.",
+                        "unsafe-path",
+                        (location, path),
                     )
                 )
 

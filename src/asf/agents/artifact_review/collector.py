@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from asf.agents.artifact_review.finding_ids import assign_unique_id, stable_mechanical_id
 from asf.agents.artifact_review.prompts import Category, Finding, Severity
 from asf.contracts.models import Artifact
 
@@ -19,18 +20,23 @@ class Issue:
     location: str
     problem: str
     required_change: str
+    kind: str
+    subject_parts: tuple[str, ...]
 
 
 class Collector:
     def __init__(self) -> None:
         self.findings: list[Finding] = []
+        self._counts: dict[str, int] = {}
 
     def add(self, issue: Issue) -> None:
         if len(self.findings) >= MAX_MECHANICAL_FINDINGS:
             return
+        base_id = stable_mechanical_id(issue.kind, issue.subject_parts)
+        finding_id = assign_unique_id(base_id, self._counts)
         self.findings.append(
             Finding(
-                id=f"M-{len(self.findings) + 1:03d}",
+                id=finding_id,
                 severity=issue.severity,
                 category=issue.category,
                 location=issue.location,

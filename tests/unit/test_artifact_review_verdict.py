@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
+
 import pytest
 from pydantic import ValidationError
 
+from asf.agents.artifact_review.checks import run_mechanical_checks
+from asf.agents.artifact_review.path_checks import check_task_target_roots
 from asf.agents.artifact_review.prompts import ArtifactReviewContent, Finding
 from asf.agents.artifact_review.verdict import (
     RoundOutcome,
@@ -15,6 +20,7 @@ from asf.agents.artifact_review.verdict import (
     merge_findings,
     open_blocking,
 )
+from asf.contracts.models import Artifact
 
 
 def finding(
@@ -204,3 +210,76 @@ def test_content_rejects_model_supplied_verdict_and_overflow() -> None:
         ArtifactReviewContent.model_validate({"findings": too_many, "summary": "ok"})
     with pytest.raises(ValidationError):
         ArtifactReviewContent.model_validate({"findings": [], "summary": "x" * 601})
+
+
+def _spec_art(text: str, aid: str = "spec-1") -> Artifact:
+    return Artifact(
+        id=aid,
+        type="SPEC",
+        name="SPEC.md",
+        version="1",
+        created_by="agent-spec",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        content={"text": text},
+    )
+
+
+def _task_art(expected_files: list[str], aid: str = "task-1") -> Artifact:
+    payload = {"tasks": [{"id": "T1", "expectedFiles": expected_files}]}
+    return Artifact(
+        id=aid,
+        type="TASK",
+        name="TASK.json",
+        version="1",
+        created_by="agent-task",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        content={"text": json.dumps(payload)},
+    )
+
+
+def test_resolved_mechanical_blocker_with_new_blocker_not_stagnation() -> None:
+    base = (
+        "## Background / Goal\nGoal.\n## Scope (in / out)\nScope.\n"
+        "## Functional requirements\n{reqs}\n"
+        "## Non-functional requirements\nFast.\n"
+        "{ac}## Open questions\nNone.\n## Revision history\n- v1\n"
+    )
+    r1_spec = base.format(reqs="- No id here.", ac="## Acceptance criteria\n- AC-1: ok.\n")
+    r2_spec = base.format(reqs="- REQ-1: A.\n- REQ-1: B.", ac="")
+    r1 = _outcome(run_mechanical_checks("spec", _spec_art(r1_spec, "s1"), {}), "hash-r1", 0.5)
+    r2 = _outcome(run_mechanical_checks("spec", _spec_art(r2_spec, "s2"), {}), "hash-r2", 0.5)
+    assert detect_stagnation(r1, r2) is False
+
+
+def test_unresolved_identical_mechanical_blocker_triggers_stagnation() -> None:
+    spec = "## Background / Goal\nGoal.\n"
+    r1 = _outcome(run_mechanical_checks("spec", _spec_art(spec, "s1"), {}), "hash-r1", 0.0)
+    r2 = _outcome(run_mechanical_checks("spec", _spec_art(spec, "s2"), {}), "hash-r2", 0.05)
+    assert detect_stagnation(r1, r2) is True
+
+
+def test_legacy_positional_mechanical_id_not_stagnation() -> None:
+    spec = "## Background / Goal\nGoal.\n"
+    current = run_mechanical_checks("spec", _spec_art(spec, "s2"), {})
+    for legacy_id in ("M-001", "MECH-PATH-1"):
+        prev = _outcome([finding(legacy_id, "BLOCKER", source="mechanical")], "hash-r1", 0.0)
+        curr = _outcome(current, "hash-r2", 0.05)
+        assert detect_stagnation(prev, curr) is False
+
+
+def test_resolved_mechanical_regression_unchanged() -> None:
+    spec = "## Background / Goal\nGoal.\n"
+    r1_finding = run_mechanical_checks("spec", _spec_art(spec, "s1"), {})[0]
+    resolved = r1_finding.model_copy(update={"status": "RESOLVED"})
+    reopened = r1_finding.model_copy(update={"status": "STILL_OPEN"})
+    assert detect_regression([resolved], [reopened]) == [r1_finding.id]
+
+
+def test_resolved_path_check_with_new_path_check_not_stagnation() -> None:
+    r1 = _outcome(
+        check_task_target_roots(_task_art(["bad/a.py"], "t1"), {"src/asf"}), "hash-r1", 0.5
+    )
+    r2 = _outcome(
+        check_task_target_roots(_task_art(["bad/b.py"], "t2"), {"src/asf"}), "hash-r2", 0.5
+    )
+    assert detect_stagnation(r1, r2) is False

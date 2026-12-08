@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from asf.agents.artifact_review.checks import (
+    MAX_MECHANICAL_FINDINGS,
     PLAN_SECTIONS,
     SPEC_SECTIONS,
     run_mechanical_checks,
     split_sections,
 )
+from asf.agents.artifact_review.path_checks import check_task_target_roots
 from asf.contracts.models import Artifact
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -252,3 +255,90 @@ def test_task_coverage_paths_cap_and_test_minor() -> None:
     )
     findings = run_mechanical_checks("task", artifact("TASK", {"tasks": [no_test]}, "task-1"), {})
     assert ("MINOR", "T1") in severities(findings)
+
+
+def test_literal_stable_mechanical_id() -> None:
+    broken = GOOD_SPEC.replace("## Open questions\nNone.\n", "")
+    findings = run_mechanical_checks("spec", spec_artifact(broken), {})
+    assert len(findings) == 1
+    assert findings[0].id == "M-section-b701ad5b"
+
+
+def test_stable_ids_independent_of_position() -> None:
+    first_pos = GOOD_SPEC.replace("- REQ-2: divide(1, 0) raises a clear error.\n", "")
+    second_pos = first_pos.replace("## Open questions\nNone.\n", "")
+    first_findings = run_mechanical_checks("spec", spec_artifact(first_pos), {})
+    second_findings = run_mechanical_checks("spec", spec_artifact(second_pos), {})
+    first_id = next(f.id for f in first_findings if f.location == "REQ-2")
+    second_id = next(f.id for f in second_findings if f.location == "REQ-2")
+    assert first_id == second_id
+    assert not re.match(r"^M-\d{3}$", first_id)
+
+
+def test_distinct_subjects_produce_distinct_ids() -> None:
+    dup_and_missing_ac = GOOD_SPEC.replace(
+        "- REQ-2: Reject division by zero.", "- REQ-1: Duplicate id."
+    ).replace("- REQ-1: add(1, 2) returns 3.\n", "")
+    findings = run_mechanical_checks("spec", spec_artifact(dup_and_missing_ac), {})
+    req1_ids = [f.id for f in findings if f.location == "REQ-1"]
+    assert len(req1_ids) >= 2
+    assert len(set(req1_ids)) == len(req1_ids)
+
+
+def test_reordered_cycle_members_produce_same_id() -> None:
+    upstream = {"SPEC": spec_artifact()}
+    cycle_ab = artifact(
+        "TASK",
+        {"tasks": [task_item(dependsOn=["T2"]), task_item(id="T2", dependsOn=["T1"])]},
+        "task-1",
+    )
+    cycle_ba = artifact(
+        "TASK",
+        {"tasks": [task_item(id="T2", dependsOn=["T1"]), task_item(dependsOn=["T2"])]},
+        "task-2",
+    )
+    id_ab = next(
+        f.id for f in run_mechanical_checks("task", cycle_ab, upstream) if "cycle" in f.problem
+    )
+    id_ba = next(
+        f.id for f in run_mechanical_checks("task", cycle_ba, upstream) if "cycle" in f.problem
+    )
+    assert id_ab == id_ba
+
+
+def test_two_unknown_deps_on_one_task_produce_distinct_ids() -> None:
+    upstream = {"SPEC": spec_artifact()}
+    unknown = artifact("TASK", {"tasks": [task_item(dependsOn=["T8", "T9"])]}, "task-1")
+    findings = run_mechanical_checks("task", unknown, upstream)
+    dep_ids = [f.id for f in findings if "unknown task" in f.problem]
+    assert len(dep_ids) == 2
+    assert dep_ids[0] != dep_ids[1]
+
+
+def test_duplicate_keys_suffixed_in_emission_order() -> None:
+    upstream = {"SPEC": spec_artifact()}
+    dup_dep = artifact("TASK", {"tasks": [task_item(dependsOn=["T9", "T9"])]}, "task-1")
+    dep_ids = [
+        f.id
+        for f in run_mechanical_checks("task", dup_dep, upstream)
+        if "unknown task" in f.problem
+    ]
+    assert len(dep_ids) == 2
+    assert dep_ids[1] == f"{dep_ids[0]}-2"
+
+    dup_path = artifact(
+        "TASK",
+        {"tasks": [task_item(expectedFiles=["bad/a.py", "bad/a.py"])]},
+        "task-1",
+    )
+    path_ids = [f.id for f in check_task_target_roots(dup_path, {"src/asf"})]
+    assert len(path_ids) == 2
+    assert path_ids[0].startswith("M-outside-source-root-")
+    assert path_ids[1] == f"{path_ids[0]}-2"
+
+
+def test_max_mechanical_findings_cap_preserved() -> None:
+    upstream = {"SPEC": spec_artifact()}
+    tasks = [task_item(id=f"T{i}", title="") for i in range(1, 26)]
+    findings = run_mechanical_checks("task", artifact("TASK", {"tasks": tasks}, "task-1"), upstream)
+    assert len(findings) == MAX_MECHANICAL_FINDINGS
