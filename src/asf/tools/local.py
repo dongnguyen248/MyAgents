@@ -86,6 +86,11 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from asf.tools._safe_open import (
+    assert_allowed_repo_path,
+    is_denied_repo_path,
+    read_repo_text_nofollow,
+)
 from asf.tools.changeset import ChangeSet
 from asf.tools.changeset_apply import apply_changeset, resolve_within
 from asf.tools.journal import (
@@ -182,22 +187,14 @@ class LocalRepository:
             dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
             for name in sorted(filenames):
                 relative = (Path(dirpath) / name).relative_to(self._root).as_posix()
+                if is_denied_repo_path(relative):
+                    continue
                 if not prefix or relative.startswith(prefix):
                     paths.append(relative)
         return tuple(sorted(paths))
 
     def read_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
-        target = resolve_within(self._root, path)
-        if not target.is_file():
-            raise FileNotFoundInRepository(path, ref)
-        if target.stat().st_size > max_bytes:
-            raise FileTooLargeError(path, ref, max_bytes=max_bytes)
-        try:
-            return target.read_bytes().decode("utf-8")
-        except UnicodeDecodeError:
-            raise RepositoryError(
-                f"Invalid UTF-8: {safe_path_label(path)}", path=path, ref=ref
-            ) from None
+        return read_repo_text_nofollow(self._root, path, ref, max_bytes)
 
     def _is_git_repo(self) -> bool:
         if not (self._root / ".git").exists():
@@ -209,7 +206,7 @@ class LocalRepository:
             return False
 
     def read_base_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
-        resolve_within(self._root, path)
+        assert_allowed_repo_path(self._root, path, ref)
         if not self._is_git_repo():
             return self.read_file(path, ref, max_bytes=max_bytes)
         try:

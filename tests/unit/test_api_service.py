@@ -685,18 +685,18 @@ def test_project_view_exposes_repository_url():
     assert listed["repositoryUrl"] == ""
 
 
-def test_project_view_exposes_workspace_fields():
+def test_project_view_exposes_workspace_fields(tmp_path: Path):
     service, _metrics = build_service()
     created = service.create_project(
         {
             **NEW_PROJECT,
-            "repository": {"provider": "github", "path": "/srv/proj-3"},
+            "repository": {"provider": "github", "path": str(tmp_path)},
             "configuration": {
                 "testCommands": [["python", "-m", "pytest", "-q"]],
             },
         }
     )
-    assert created["repositoryPath"] == "/srv/proj-3"
+    assert created["repositoryPath"] == str(tmp_path)
     assert created["testCommands"] == [["python", "-m", "pytest", "-q"]]
     updated = service.update_project("proj-3", {"repository": {"path": ""}})
     assert updated["repositoryPath"] == ""

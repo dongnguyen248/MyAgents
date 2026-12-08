@@ -37,8 +37,15 @@ from asf.agents._shared.request_checks import (
     check_text_size,
 )
 from asf.agents._shared.routing import tier_metadata
+from asf.agents._shared.security import redact_text
 from asf.agents._shared.traceability import ArtifactKind, MetadataSpec, build_metadata
-from asf.agents.base import AgentRuntime, BaseAgent, Issue
+from asf.agents.base import (
+    AgentErrorOptions,
+    AgentExecutionError,
+    AgentRuntime,
+    BaseAgent,
+    Issue,
+)
 from asf.agents.fix.compose import resolve_base_provenance
 from asf.agents.implement.prompts import (
     CodeMarkdownContext,
@@ -63,7 +70,12 @@ from asf.contracts.models import (
 from asf.models.errors import ModelGatewayError
 from asf.tools.changeset import ChangeSet
 from asf.tools.edit_blocks import EditBlockError, parse_edit_blocks
-from asf.tools.ports import FileNotFoundInRepository, FileTooLargeError, RepositoryPort
+from asf.tools.ports import (
+    FileNotFoundInRepository,
+    FileTooLargeError,
+    RepositoryError,
+    RepositoryPort,
+)
 
 __all__ = [
     "MAX_CODE_REPLY_CHARS",
@@ -323,6 +335,13 @@ class ImplementAgent(BaseAgent):
                         "maxBytes": MAX_FILE_SIZE_BYTES,
                         "actualBytes": error.max_bytes,
                     },
+                ) from None
+            except RepositoryError as exc:
+                detail = redact_text(str(exc))[:300]
+                raise AgentExecutionError(
+                    "VALIDATION_FAILED",
+                    detail or "Could not read expected file from repository",
+                    AgentErrorOptions(category="VALIDATION", retryable=False, status="REJECTED"),
                 ) from None
         return existing_files
 

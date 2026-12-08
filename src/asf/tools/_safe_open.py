@@ -10,8 +10,14 @@ from ctypes import wintypes
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from asf.agents._shared.paths import check_denied_paths
 from asf.tools.changeset_apply import resolve_within
-from asf.tools.ports import RepositoryError
+from asf.tools.ports import (
+    FileNotFoundInRepository,
+    FileTooLargeError,
+    RepositoryError,
+    safe_path_label,
+)
 
 _GENERIC_READ = 0x80000000
 _FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
@@ -269,3 +275,43 @@ def read_contained_nofollow_bytes(root: Path, rel_path: str, max_bytes: int) -> 
     if os.name == "posix":
         return _read_posix_nofollow(root, clean_rel, max_bytes)
     return None
+
+
+def is_denied_repo_path(path: str) -> bool:
+    """True when path matches any ALWAYS_DENIED_* rule."""
+    return bool(check_denied_paths(path.replace("\\", "/")))
+
+
+def assert_allowed_repo_path(root: Path, path: str, ref: str) -> Path:
+    """Ensure path and its resolved target are inside root and not denied."""
+    if is_denied_repo_path(path):
+        raise RepositoryError(
+            f"Access denied for protected path: {safe_path_label(path)!r}", path=path, ref=ref
+        )
+    target = resolve_within(root, path)
+    resolved_rel = target.relative_to(root.resolve()).as_posix()
+    if is_denied_repo_path(resolved_rel):
+        raise RepositoryError(
+            f"Access denied for protected path: {safe_path_label(path)!r}", path=path, ref=ref
+        )
+    return target
+
+
+def read_repo_text_nofollow(root: Path, path: str, ref: str, max_bytes: int) -> str:
+    """Read UTF-8 text from root without following symlinks or exposing denied paths."""
+    target = assert_allowed_repo_path(root, path, ref)
+    if not target.is_file():
+        raise FileNotFoundInRepository(path, ref)
+    if target.stat().st_size > max_bytes:
+        raise FileTooLargeError(path, ref, max_bytes=max_bytes)
+    raw = read_contained_nofollow_bytes(root, path.replace("\\", "/"), max_bytes)
+    if raw is None:
+        raise RepositoryError(
+            f"Cannot safely read path: {safe_path_label(path)!r}", path=path, ref=ref
+        )
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise RepositoryError(
+            f"Invalid UTF-8: {safe_path_label(path)}", path=path, ref=ref
+        ) from None

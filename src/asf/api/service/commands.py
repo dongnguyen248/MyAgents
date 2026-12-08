@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from asf.api.hosting_tokens import HostingTokens
 from asf.api.project_rule_resolution import validate_project_rule_files
+from asf.api.repository_path import validate_repository_path
 from asf.api.service import (
     _DECISIONS,
     _PROJECT_ID_PATTERN,
@@ -220,6 +221,7 @@ class CommandsMixin:
         keep_changes_on_failure_of(profile.repository)
         delivery_mode_of(profile.repository)
         default_workflow_profile_of(profile.repository)
+        validate_repository_path(profile.repository)
         validate_project_rule_files(self, profile)
         return profile
 

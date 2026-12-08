@@ -376,14 +376,39 @@ def _payload(**repository: object) -> dict:
     }
 
 
-def test_create_project_defaults_to_auto_mode():
+def test_create_project_defaults_to_auto_mode(tmp_path: Path):
     service = _service()
     try:
-        view = service.create_project(_payload(path="/srv/ws"))
+        view = service.create_project(_payload(path=str(tmp_path)))
         assert view["workspaceMode"] == "auto"
         assert view["keepChangesOnFailure"] is False
         stored = service._project_profiles["ws-proj"]
         assert stored["repository"]["workspaceMode"] == "auto"
+    finally:
+        service.shutdown()
+
+
+def test_create_project_validates_repository_path(tmp_path: Path):
+    service = _service()
+    try:
+        missing = tmp_path / "missing-dir"
+        with pytest.raises(ValueError, match="does not exist"):
+            service.create_project(_payload(path=str(missing)))
+
+        file_path = tmp_path / "a.txt"
+        file_path.write_text("hi", encoding="utf-8")
+        with pytest.raises(ValueError, match="directory"):
+            service.create_project(_payload(path=str(file_path)))
+
+        fs_root = Path(tmp_path.anchor)
+        with pytest.raises(ValueError, match="filesystem root"):
+            service.create_project(_payload(path=str(fs_root)))
+
+        with pytest.raises(ValueError, match="home directory"):
+            service.create_project(_payload(path=str(Path.home())))
+
+        no_path = service.create_project({**_payload(), "id": "ws-no-path"})
+        assert no_path["repositoryPath"] == ""
     finally:
         service.shutdown()
 

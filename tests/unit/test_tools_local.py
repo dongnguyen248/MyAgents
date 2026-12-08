@@ -189,3 +189,123 @@ def test_sandbox_prepends_worktree_src_to_pythonpath(tmp_path: Path):
     assert result.commands[0].exit_code == 0
     imported = Path(result.commands[0].stdout.strip()).resolve()
     assert imported == (tmp_path / "src" / "asf" / "__init__.py").resolve()
+
+
+def _create_symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable on this host: {exc}")
+
+
+def test_local_repository_blocks_denied_paths_and_lists_only_allowed(tmp_path: Path):
+    _write(tmp_path, "src/app.py", "print('ok')\n")
+    _write(tmp_path, ".env", "API_KEY=secret\n")
+    _write(tmp_path, "config/.env.local", "DB_PASS=secret\n")
+    _write(tmp_path, "certs/server.key", "PRIVATE\n")
+    _write(tmp_path, "certs/ca.pem", "CERT\n")
+    repo = LocalRepository(tmp_path)
+
+    tree = repo.list_tree("HEAD")
+    assert tree == ("src/app.py",)
+    assert repo.read_file("src/app.py", "HEAD") == "print('ok')\n"
+
+    for blocked in (".env", "config/.env.local", "certs/server.key", "certs/ca.pem"):
+        with pytest.raises(RepositoryError, match="Access denied"):
+            repo.read_file(blocked, "HEAD")
+
+
+def test_local_repository_blocks_symlinks_outside_and_to_denied_files(tmp_path: Path):
+    root = tmp_path / "proj"
+    outside = tmp_path / "outside.txt"
+    outside.write_text("OUTSIDE\n", encoding="utf-8")
+    _write(root, "src/ok.py", "x = 1\n")
+    _write(root, ".env", "SECRET=1\n")
+    _create_symlink_or_skip(root / "escape.txt", outside)
+    _create_symlink_or_skip(root / "leak.txt", root / ".env")
+    repo = LocalRepository(root)
+
+    assert repo.read_file("src/ok.py", "HEAD") == "x = 1\n"
+    with pytest.raises(RepositoryError):
+        repo.read_file("escape.txt", "HEAD")
+    with pytest.raises(RepositoryError):
+        repo.read_file("leak.txt", "HEAD")
+
+
+def test_implement_agent_rejects_expected_files_pointing_to_denied_or_symlink(tmp_path: Path):
+    from datetime import UTC, datetime
+
+    from asf.agents.base import AgentRuntime
+    from asf.agents.implement.agent import ImplementAgent, ImplementSettings
+    from asf.agents.implement.prompts import ImplementPrompts
+    from asf.contracts.models import AgentRequest, Artifact
+    from asf.models.fake import ScriptedModelGateway
+
+    _write(tmp_path, ".env", "SECRET=1\n")
+    _create_symlink_or_skip(tmp_path / "alias.py", tmp_path / ".env")
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    prompts = ImplementPrompts(system="impl", contract="contract")
+    agent = ImplementAgent(
+        AgentRuntime(ScriptedModelGateway(["unused"]), lambda: now, lambda: "id-1"),
+        LocalRepository(tmp_path),
+        ImplementSettings(prompts=prompts),
+    )
+
+    def _req(expected: list[str]) -> AgentRequest:
+        spec = Artifact(
+            id="s1",
+            type="SPEC",
+            name="SPEC.md",
+            version="1",
+            content={"format": "markdown", "text": "## Goal\nHi\n"},
+            created_by="agent-spec",
+            created_at=now,
+        )
+        plan = Artifact(
+            id="p1",
+            type="PLAN",
+            name="PLAN.md",
+            version="1",
+            content={"format": "markdown", "text": "## Plan\nHi\n"},
+            created_by="agent-plan",
+            created_at=now,
+            metadata={"specArtifactId": "s1", "specVersion": "1"},
+        )
+        task = Artifact(
+            id="t1",
+            type="TASK",
+            name="TASK.json",
+            version="1",
+            content={
+                "format": "json",
+                "text": "Tasks",
+                "tasks": [
+                    {"id": "T1", "title": "T", "description": "D", "expectedFiles": expected}
+                ],
+            },
+            created_by="agent-task",
+            created_at=now,
+            metadata={
+                "specArtifactId": "s1",
+                "specVersion": "1",
+                "planArtifactId": "p1",
+                "planVersion": "1",
+            },
+        )
+        return AgentRequest(
+            request_id="req-1",
+            workflow_id="wf",
+            task_id="T1",
+            project_id="p1",
+            agent_id="agent-implement",
+            artifacts=[spec, plan, task],
+            input={"taskItemId": "T1", "ref": "HEAD"},
+        )
+
+    res_env = agent.execute(_req([".env"]))
+    assert res_env.status == "REJECTED"
+    assert res_env.errors and "Access denied" in res_env.errors[0].message
+
+    res_link = agent.execute(_req(["alias.py"]))
+    assert res_link.status == "REJECTED"
+    assert res_link.errors and "Access denied" in res_link.errors[0].message
