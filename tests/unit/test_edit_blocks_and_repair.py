@@ -573,3 +573,23 @@ def test_fix_invalid_response_after_repairs_escalates_instead_of_failing():
         if o.event and o.event.event_type == "WORKFLOW_ESCALATED"
     ]
     assert esc and esc[-1].metadata.get("reason") == "LLM_INVALID_RESPONSE"
+
+
+def test_edit_block_error_carries_redacted_raw_reply_details():
+    secret = "Bearer super-secret-token-1234567890"
+    unterminated = f"CREATE: utils.py\n<<<<<<< FILE\nAUTH = '{secret}'\n> > > > > > > FILE"
+    with pytest.raises(EditBlockError) as exc_info:
+        parse_edit_blocks(unterminated, existing_files={})
+    details = exc_info.value.details
+    assert details["rawLength"] == len(unterminated)
+    assert "CREATE: utils.py" in details["rawHead"]
+    assert "> > > > > > > FILE" in details["rawTail"]
+    assert secret not in details["rawHead"]
+    assert secret not in details["rawTail"]
+
+    for bad in ("", "just prose without blocks"):
+        with pytest.raises(EditBlockError) as err_info:
+            parse_edit_blocks(bad, existing_files={})
+        assert err_info.value.details["rawLength"] == len(bad)
+        assert "rawHead" in err_info.value.details
+        assert "rawTail" in err_info.value.details

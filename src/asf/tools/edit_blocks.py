@@ -46,7 +46,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping
+from typing import Any
 
+from asf.agents._shared.security import redact_text
 from asf.tools.changeset import ChangeSet, FileChange
 from asf.tools.map_label_policy import _no_secrets
 from asf.tools.ports import safe_path_label
@@ -58,6 +60,7 @@ SEPARATOR = "======="
 REPLACE_MARKER = ">>>>>>> REPLACE"
 FILE_MARKER = "<<<<<<< FILE"
 FILE_END_MARKER = ">>>>>>> FILE"
+_RAW_EXCERPT_CHARS = 300
 
 BLOCKS_FORMAT_INSTRUCTIONS = """Reply with edit blocks ONLY — no prose, no JSON, no code fences.
 
@@ -119,6 +122,21 @@ class EditBlockError(ValueError):
         self.path = path
         self.existing_content = existing_content
         self.safe_message = safe_message or message
+        self.details: dict[str, Any] = {}
+
+
+def _raw_reply_details(reply: str) -> dict[str, Any]:
+    safe = redact_text(reply)
+    return {
+        "rawLength": len(reply),
+        "rawHead": repr(safe[:_RAW_EXCERPT_CHARS]),
+        "rawTail": repr(safe[-_RAW_EXCERPT_CHARS:]),
+    }
+
+
+def _with_raw(error: EditBlockError, reply: str) -> EditBlockError:
+    error.details = _raw_reply_details(reply)
+    return error
 
 
 def _channel_b_path(path: str) -> str:
@@ -247,7 +265,7 @@ def parse_edit_blocks(
     index = 0
 
     def fail(message: str) -> EditBlockError:
-        return EditBlockError(message)
+        return _with_raw(EditBlockError(message), reply)
 
     while index < len(lines):
         line = lines[index]
@@ -279,10 +297,13 @@ def parse_edit_blocks(
                 search_lines.append(lines[index])
                 index += 1
             if index >= len(lines):
-                raise _path_error(
-                    "Unterminated SEARCH block for {path}:"
-                    f" missing the '{SEPARATOR}' separator line",
-                    current.path,
+                raise _with_raw(
+                    _path_error(
+                        "Unterminated SEARCH block for {path}:"
+                        f" missing the '{SEPARATOR}' separator line",
+                        current.path,
+                    ),
+                    reply,
                 )
             index += 1  # consume =======
             replacement_lines: list[str] = []
@@ -290,10 +311,13 @@ def parse_edit_blocks(
                 replacement_lines.append(lines[index])
                 index += 1
             if index >= len(lines):
-                raise _path_error(
-                    "Unterminated SEARCH block for {path}:"
-                    f" missing the '{REPLACE_MARKER}' end line",
-                    current.path,
+                raise _with_raw(
+                    _path_error(
+                        "Unterminated SEARCH block for {path}:"
+                        f" missing the '{REPLACE_MARKER}' end line",
+                        current.path,
+                    ),
+                    reply,
                 )
             index += 1  # consume >>>>>>> REPLACE
             current.blocks.append(
@@ -315,10 +339,13 @@ def parse_edit_blocks(
                 content_lines.append(lines[index])
                 index += 1
             if index >= len(lines):
-                raise _path_error(
-                    "Unterminated FILE block for {path}:"
-                    f" missing the '{FILE_END_MARKER}' end line",
-                    current.path,
+                raise _with_raw(
+                    _path_error(
+                        "Unterminated FILE block for {path}:"
+                        f" missing the '{FILE_END_MARKER}' end line",
+                        current.path,
+                    ),
+                    reply,
                 )
             index += 1  # consume >>>>>>> FILE
             current.file_content = "\n".join(content_lines) + ("\n" if content_lines else "")
