@@ -391,7 +391,8 @@ class ImplementAgent(BaseAgent):
         response: ModelResponse,
         syntax_stats: Any = None,
     ) -> ChangeSet:
-        reply = unwrap_code_fence(response.content.strip())
+        raw = response.content.strip()
+        reply = raw if self._settings.edit_format == "blocks" else unwrap_code_fence(raw)
         if len(reply) > MAX_CODE_REPLY_CHARS:
             raise invalid_response(
                 f"Raw LLM reply exceeds {MAX_CODE_REPLY_CHARS} characters",

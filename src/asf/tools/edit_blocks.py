@@ -44,6 +44,7 @@ traceability and rendering downstream never see a difference.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Collection, Mapping
 from typing import Any
@@ -61,6 +62,10 @@ REPLACE_MARKER = ">>>>>>> REPLACE"
 FILE_MARKER = "<<<<<<< FILE"
 FILE_END_MARKER = ">>>>>>> FILE"
 _RAW_EXCERPT_CHARS = 300
+_logger = logging.getLogger("asf.tools.edit_blocks")
+_FENCE_OPEN_RE = re.compile(r"^([`~]{3,})([A-Za-z0-9_-]*)\s*$")
+_FENCE_CLOSE_RE = re.compile(r"^([`~]{3,})\s*$")
+_BARE_LANG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,19}$")
 
 BLOCKS_FORMAT_INSTRUCTIONS = """Reply with edit blocks wrapped in ONE outer four-backtick code fence
 (````text ... ````) — no prose, no JSON, and nothing outside the outer fence.
@@ -145,6 +150,60 @@ def _raw_reply_details(reply: str) -> dict[str, Any]:
 def _with_raw(error: EditBlockError, reply: str) -> EditBlockError:
     error.details = _raw_reply_details(reply)
     return error
+
+
+def _non_empty_bounds(lines: list[str]) -> tuple[int, int] | None:
+    first = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+    if first is None or last is None:
+        return None
+    return first, last
+
+
+def _strip_open_fence(
+    lines: list[str],
+    bounds: tuple[int, int],
+    open_match: re.Match[str],
+    raw_reply: str,
+) -> list[str]:
+    first, last = bounds
+    close_match = _FENCE_CLOSE_RE.match(lines[last].strip())
+    char, open_len = open_match.group(1)[0], len(open_match.group(1))
+    bad_close = (
+        last == first
+        or close_match is None
+        or close_match.group(1)[0] != char
+        or len(close_match.group(1)) < open_len
+    )
+    if bad_close:
+        raise _with_raw(
+            EditBlockError("Unterminated outer code fence: missing matching closing fence"),
+            raw_reply,
+        )
+    return lines[first + 1 : last]
+
+
+def _strip_outer_fence(lines: list[str], raw_reply: str) -> tuple[list[str], bool]:
+    bounds = _non_empty_bounds(lines)
+    if bounds is None:
+        return lines, False
+    first, last = bounds
+    open_match = _FENCE_OPEN_RE.match(lines[first].strip())
+    if open_match is not None:
+        return _strip_open_fence(lines, bounds, open_match, raw_reply), True
+    close_match = _FENCE_CLOSE_RE.match(lines[last].strip())
+    if close_match is None:
+        return lines, False
+    if _BARE_LANG_RE.match(lines[first].strip()) and last > first:
+        inner = lines[first + 1 : last]
+        inner_first = next((i for i, ln in enumerate(inner) if ln.strip()), None)
+        if inner_first is not None and _FENCE_OPEN_RE.match(inner[inner_first].strip()):
+            inner = inner[inner_first + 1 :]
+        return inner, True
+    raise _with_raw(
+        EditBlockError("Unexpected closing code fence without matching opening fence"),
+        raw_reply,
+    )
 
 
 def _channel_b_path(path: str) -> str:
@@ -267,7 +326,9 @@ def parse_edit_blocks(
     than a collision with a real file.
     """
     text = reply.replace("\r\n", "\n").replace("\r", "\n")
-    lines = text.split("\n")
+    lines, fence_stripped = _strip_outer_fence(text.split("\n"), reply)
+    if fence_stripped:
+        _logger.info("parse_edit_blocks: fenceStripped=True")
     sections: list[_Section] = []
     current: _Section | None = None
     index = 0

@@ -610,3 +610,86 @@ def test_implement_failure_forwards_raw_details_to_error_and_base_log(caplog):
     assert "> > > > > > > FILE" in err.details["rawTail"]
     assert "editBlockError" in err.details
     assert "rawLength" in caplog.text and "rawTail" in caplog.text
+
+
+def test_parse_edit_blocks_strips_outer_fence_and_preserves_indentation(caplog):
+    import logging
+
+    fenced_3 = (
+        "```text\n"
+        "CREATE: src/a.py\n"
+        "<<<<<<< FILE\n"
+        "def f(x):\n"
+        "    if x:\n"
+        "        return x\n"
+        "    return 0\n"
+        ">>>>>>> FILE\n"
+        "```\n"
+    )
+    with caplog.at_level(logging.INFO, logger="asf.tools.edit_blocks"):
+        cs = parse_edit_blocks(fenced_3, existing_files={})
+    assert "fenceStripped=True" in caplog.text
+    assert cs.changes[0].content == "def f(x):\n    if x:\n        return x\n    return 0\n"
+
+
+def test_parse_edit_blocks_four_backtick_fence_with_inner_markdown_and_multi_create(caplog):
+    import logging
+
+    reply = (
+        "````text\n"
+        "CREATE: src/a.py\n"
+        "<<<<<<< FILE\n"
+        "def g():\n"
+        "    return 1\n"
+        ">>>>>>> FILE\n\n"
+        "CREATE: docs/readme.md\n"
+        "<<<<<<< FILE\n"
+        "# Guide\n"
+        "```python\n"
+        "print(g())\n"
+        "```\n"
+        ">>>>>>> FILE\n"
+        "````\n"
+    )
+    with caplog.at_level(logging.INFO, logger="asf.tools.edit_blocks"):
+        cs = parse_edit_blocks(reply, existing_files={})
+    assert "fenceStripped=True" in caplog.text
+    by_path = {c.path: c.content for c in cs.changes}
+    assert by_path["src/a.py"] == "def g():\n    return 1\n"
+    assert "```python\nprint(g())\n```" in by_path["docs/readme.md"]
+
+
+def test_parse_edit_blocks_strips_muse2api_bare_lang_outer_wrapper(caplog):
+    import logging
+
+    muse_reply = (
+        "text\n\n"
+        "```\n"
+        "CREATE: src/utils.py\n"
+        "<<<<<<< FILE\n"
+        "def add(a, b):\n"
+        "    return a + b\n"
+        ">>>>>>> FILE\n"
+        "```"
+    )
+    with caplog.at_level(logging.INFO, logger="asf.tools.edit_blocks"):
+        cs = parse_edit_blocks(muse_reply, existing_files={})
+    assert "fenceStripped=True" in caplog.text
+    assert cs.changes[0].content == "def add(a, b):\n    return a + b\n"
+
+
+def test_parse_edit_blocks_unmatched_outer_fence_raises_and_unfenced_still_works(caplog):
+    import logging
+
+    for bad in (
+        "````text\nCREATE: src/a.py\n<<<<<<< FILE\nx = 1\n>>>>>>> FILE\n",
+        "CREATE: src/a.py\n<<<<<<< FILE\nx = 1\n>>>>>>> FILE\n```",
+    ):
+        with pytest.raises(EditBlockError, match="code fence"):
+            parse_edit_blocks(bad, existing_files={})
+
+    unfenced = "CREATE: src/a.py\n<<<<<<< FILE\nx = 1\n>>>>>>> FILE\n"
+    with caplog.at_level(logging.INFO, logger="asf.tools.edit_blocks"):
+        cs = parse_edit_blocks(unfenced, existing_files={})
+    assert "fenceStripped=True" not in caplog.text
+    assert cs.changes[0].content == "x = 1\n"
