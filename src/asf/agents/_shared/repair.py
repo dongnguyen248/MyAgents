@@ -278,10 +278,24 @@ def _repair_user_content(call: CodeGenerationCall, error: RepairableOutputError)
         if error.details.get("syntaxIssues")
         else ""
     )
+    format_hint = (
+        "Required format: wrap your ENTIRE reply in ONE outer four-backtick fence "
+        "(````text ... ````), end every CREATE block with `>>>>>>> FILE`, and end every "
+        "SEARCH/REPLACE block with `>>>>>>> REPLACE`. Example:\n"
+        "````text\n"
+        "CREATE: path/to/file.py\n"
+        "<<<<<<< FILE\n"
+        "def example():\n"
+        "    return 1\n"
+        ">>>>>>> FILE\n"
+        "````\n"
+        if call.format_name == "edit blocks"
+        else ""
+    )
     return (
         f"Your previous reply was rejected: {error.model_message}\n"
-        f"{note}"
-        f"Reply again with ONLY the corrected {call.format_name} output, complete and "
+        f"{note}{format_hint}"
+        f"Reply again with ONLY the ENTIRE corrected {call.format_name} output, complete and "
         "self-contained, with no explanation."
     )
 

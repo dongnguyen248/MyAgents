@@ -62,7 +62,8 @@ FILE_MARKER = "<<<<<<< FILE"
 FILE_END_MARKER = ">>>>>>> FILE"
 _RAW_EXCERPT_CHARS = 300
 
-BLOCKS_FORMAT_INSTRUCTIONS = """Reply with edit blocks ONLY — no prose, no JSON, no code fences.
+BLOCKS_FORMAT_INSTRUCTIONS = """Reply with edit blocks wrapped in ONE outer four-backtick code fence
+(````text ... ````) — no prose, no JSON, and nothing outside the outer fence.
 
 To MODIFY an existing file, write a FILE section with one or more
 SEARCH/REPLACE blocks. The SEARCH text must be copied EXACTLY from
@@ -71,11 +72,11 @@ file); the REPLACE text is what takes its place:
 
 FILE: path/to/file.py
 <<<<<<< SEARCH
-def add(a, b):
-    return a + b
+def format_total(amount, tax):
+    return amount + tax
 =======
-def add(a, b):
-    return a + b  # sum of the two operands
+def format_total(amount, tax):
+    return amount + tax  # total with tax
 >>>>>>> REPLACE
 
 To CREATE a new file, write a CREATE section with one FILE block
@@ -97,9 +98,16 @@ Rules:
   enough context lines to make it unique.
 - Do not repeat the whole file for a small change — that is what
   the blocks are for.
+- Do not add extra inner code fences unless the file content itself
+  requires them (e.g. a Markdown file).
 - When "Error context (read-only, numbered)" is shown, NEVER copy its
   line-number prefixes (e.g. "042 | ") into SEARCH or REPLACE blocks;
-  copy raw code only."""
+  copy raw code only.
+
+Output instruction:
+Wrap your ENTIRE reply in ONE outer four-backtick fence (````text ... ````).
+End every CREATE block with exact `>>>>>>> FILE` and every SEARCH/REPLACE
+block with exact `>>>>>>> REPLACE`. Output nothing outside the outer fence."""
 
 
 class EditBlockError(ValueError):
