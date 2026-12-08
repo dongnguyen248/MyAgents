@@ -1,0 +1,578 @@
+# Filtered patch: only the audit-hardening hunks authored by the sandbox session.
+# Repo-relative paths, -p1, LF. Apply from the repository root:
+#   git apply --check export/audit-hardening/mixed.patch
+#   git apply export/audit-hardening/mixed.patch
+# Files excluded here (needs hand-merging) are listed in MANUAL.md.
+diff --git a/src/asf/tools/__init__.py b/src/asf/tools/__init__.py
+index 4de68ea..607f5a7 100644
+--- a/src/asf/tools/__init__.py
++++ b/src/asf/tools/__init__.py
+@@ -6,6 +6,7 @@ from asf.tools.ports import (
+     CommandResult,
+     CommandSpec,
+     CommandTimeoutError,
++    DeniedPathError,
+     FileNotFoundInRepository,
+     FileTooLargeError,
+     RepositoryError,
+@@ -21,6 +22,7 @@ __all__ = [
+     "CommandResult",
+     "CommandSpec",
+     "CommandTimeoutError",
++    "DeniedPathError",
+     "FileNotFoundInRepository",
+     "FileTooLargeError",
+     "InMemoryRepository",
+diff --git a/src/asf/api/hosting_tokens.py b/src/asf/api/hosting_tokens.py
+index 3603e21..6343943 100644
+--- a/src/asf/api/hosting_tokens.py
++++ b/src/asf/api/hosting_tokens.py
+@@ -21,6 +21,9 @@ import json
+ import threading
+ from pathlib import Path
+ 
++from asf.common.private_file import enforce_private as _harden_permissions
++from asf.common.private_file import write_private_text as _write_private_text
++
+ 
+ class HostingTokens:
+     """Project-id -> access token map, persisted when given a path."""
+@@ -29,6 +32,7 @@ class HostingTokens:
+         self._path = path
+         self._lock = threading.Lock()
+         self._tokens: dict[str, str] = {}
++        self._owner_only_acl = False
+         if path is not None and path.is_file():
+             try:
+                 stored = json.loads(path.read_text(encoding="utf-8"))
+@@ -40,6 +44,11 @@ class HostingTokens:
+                     for project_id, token in stored.items()
+                     if isinstance(token, str) and token
+                 }
++            self._owner_only_acl = _harden_permissions(path)
++
++    @property
++    def applies_owner_only_acl(self) -> bool:
++        return self._owner_only_acl
+ 
+     def get(self, project_id: str) -> str | None:
+         with self._lock:
+@@ -69,7 +78,8 @@ class HostingTokens:
+         if self._path is None:
+             return
+         self._path.parent.mkdir(parents=True, exist_ok=True)
+-        self._path.write_text(
++        _write_private_text(
++            self._path,
+             json.dumps(self._tokens, indent=2, sort_keys=True) + "\n",
+-            encoding="utf-8",
+         )
++        self._owner_only_acl = _harden_permissions(self._path)
+diff --git a/src/asf/api/app.py b/src/asf/api/app.py
+index d3c6671..1db1d22 100644
+--- a/src/asf/api/app.py
++++ b/src/asf/api/app.py
+@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
+ 
+ from asf.agents.test.agent import checked_test_commands
+ from asf.api.agent_skill_settings import register_agent_skill_routes
++from asf.api.auth import GuardPolicy, install_api_guard
+ from asf.api.escalation_routes import register_retest_route
+ from asf.api.llm_routes import register_llm_routes
+ from asf.api.schemas import (
+@@ -216,9 +217,14 @@ def _register_replace_commands_route(app: FastAPI, service: FactoryService) -> N
+         return view if view is not None else _not_found("Run")
+ 
+ 
+-def create_app(service: FactoryService) -> FastAPI:
+-    """Build the dashboard REST + SSE application around ``service``."""
++def create_app(service: FactoryService, *, guard: GuardPolicy | None = None) -> FastAPI:
++    """Build the dashboard REST + SSE application around ``service``.
++
++    No token (``guard`` or ``ASF_OPERATOR_TOKEN``) leaves the app open."""
+     app = FastAPI(title="AI Software Agents API")
++    policy = guard if guard is not None else GuardPolicy.from_env()
++    if policy is not None:
++        install_api_guard(app, policy)
+     register_agent_skill_routes(app, service)
+     register_llm_routes(app, service)
+     app.add_middleware(
+diff --git a/src/asf/api/model_settings.py b/src/asf/api/model_settings.py
+index cb7e797..244cdc6 100644
+--- a/src/asf/api/model_settings.py
++++ b/src/asf/api/model_settings.py
+@@ -58,6 +58,7 @@ from asf.api.agent_fallbacks import load_agent_fallbacks, route_model_request
+ from asf.api.configured_gateway import DEFAULT_BASE_URLS, build_configured_gateway
+ from asf.api.model_ids import checked_model_id, normalize_stored_model_id
+ from asf.api.providers import MODEL_AGENTS, PROVIDERS, agent_key
++from asf.common.private_file import enforce_private_when_readable, write_private_text
+ from asf.contracts.map_events import endpoint_label
+ from asf.contracts.models import ModelMessage, ModelRequest, ModelResponse
+ from asf.integrations.openai_compatible import (
+@@ -131,6 +132,7 @@ class ModelSettings:
+         self._agent_connections: dict[str, Profile] = {}
+         self._agent_fallbacks: dict[str, tuple[str, ...]] = {}
+         if path is not None and path.is_file():
++            enforce_private_when_readable(path)
+             try:
+                 stored = json.loads(path.read_text(encoding="utf-8"))
+             except (OSError, json.JSONDecodeError):
+@@ -375,16 +377,12 @@ class ModelSettings:
+     def _persist(self) -> None:
+         if self._path is None:
+             return
+-        self._path.parent.mkdir(parents=True, exist_ok=True)
+         record: dict[str, Any] = dict(self._data)
+         record["agentModels"] = dict(self._agent_models)
+         if self._agent_fallbacks:
+             record["agentFallbacks"] = {k: list(v) for k, v in self._agent_fallbacks.items()}
+         record["agentConnections"] = stored_connections(self._agent_connections)
+-        self._path.write_text(
+-            json.dumps(record, indent=2),
+-            encoding="utf-8",
+-        )
++        write_private_text(self._path, json.dumps(record, indent=2))
+ 
+ 
+ def _host_of(current: Mapping[str, Any]) -> str:
+diff --git a/src/asf/tools/ports.py b/src/asf/tools/ports.py
+index 0097b9c..0c06985 100644
+--- a/src/asf/tools/ports.py
++++ b/src/asf/tools/ports.py
+@@ -168,6 +168,23 @@ class FileNotFoundInRepository(RepositoryError):
+         )
+ 
+ 
++class DeniedPathError(RepositoryError):
++    """Raised when a path is always-denied: secrets, CI config, lock files.
++
++    The same deny list that guards a change set (``.env*``, ``*.pem``,
++    ``*.key``, ``.git/``, lock files) also guards reads, because whatever
++    the code agents read travels into the model prompt.
++    """
++
++    def __init__(self, path: str, ref: str, reason: str) -> None:
++        super().__init__(
++            f"File '{safe_path_label(path)}' must not be read: {reason}",
++            path=path,
++            ref=ref,
++        )
++        self.reason = reason
++
++
+ def safe_command_name(value: str) -> str:
+     from asf.tools.map_label_policy import load_label_policy
+ 
+diff --git a/src/asf/tools/local.py b/src/asf/tools/local.py
+index a321841..f67e2ad 100644
+--- a/src/asf/tools/local.py
++++ b/src/asf/tools/local.py
+@@ -125,6 +125,7 @@ from asf.tools.ports import (
+     safe_path_label,
+     spawn_failure,
+ )
++from asf.tools.repository_read import ensure_allowed, is_listable, read_text
+ from asf.tools.sandbox_python import (  # noqa: F401
+     build_command_result,
+     prepend_python_path,
+@@ -175,31 +176,49 @@ class LocalRepository:
+         self._root = Path(root)
+ 
+     def list_tree(self, ref: str, prefix: str = "") -> tuple[str, ...]:
++        # Denied paths never appear: the tree is what the agents may read, and a
++        # symlink is not readable here (see read_file), so neither is listed.
+         if not self._root.is_dir():
+             return ()
+         paths: list[str] = []
+         for dirpath, dirnames, filenames in os.walk(self._root):
+             dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
+             for name in sorted(filenames):
+-                relative = (Path(dirpath) / name).relative_to(self._root).as_posix()
+-                if not prefix or relative.startswith(prefix):
++                entry = Path(dirpath) / name
++                relative = entry.relative_to(self._root).as_posix()
++                if prefix and not relative.startswith(prefix):
++                    continue
++                if is_listable(entry, relative):
+                     paths.append(relative)
+         return tuple(sorted(paths))
+ 
+     def read_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
+-        target = resolve_within(self._root, path)
+-        if not target.is_file():
+-            raise FileNotFoundInRepository(path, ref)
+-        if target.stat().st_size > max_bytes:
+-            raise FileTooLargeError(path, ref, max_bytes=max_bytes)
++        return read_text(self._root, path, ref, max_bytes)
++
++    def _is_git_repo(self) -> bool:
++        if not (self._root / ".git").exists():
++            return False
++        try:
++            run_git(self._root, "rev-parse", "--git-dir")
++            return True
++        except WorktreeError:
++            return False
++
++    def read_base_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
++        # ``git show HEAD:path`` bypasses the worktree, so it needs the same
++        # deny filter as :meth:`read_file` — otherwise a committed ``.env``
++        # would still reach a prompt.
++        ensure_allowed(path, ref)
++        resolve_within(self._root, path)
++        if not self._is_git_repo():
++            return self.read_file(path, ref, max_bytes=max_bytes)
+         try:
+-            return target.read_bytes().decode("utf-8")
+-        except UnicodeDecodeError:
+-            raise RepositoryError(
+-                f"File '{path}' is not valid UTF-8 text",
+-                path=path,
+-                ref=ref,
+-            ) from None
++            text = run_git(self._root, "show", f"HEAD:{path}")
++        except WorktreeError:
++            raise FileNotFoundInRepository(path, ref) from None
++        if len(text.encode("utf-8")) > max_bytes:
++            raise FileTooLargeError(path, ref, max_bytes=max_bytes)
++        return text
+ 
+     def base_snapshot_provenance(
+         self, ref: str = "HEAD", previous_changeset: ChangeSet | None = None
+diff --git a/src/asf/agents/implement/agent.py b/src/asf/agents/implement/agent.py
+index 1f0cf7b..0181463 100644
+--- a/src/asf/agents/implement/agent.py
++++ b/src/asf/agents/implement/agent.py
+@@ -36,8 +36,9 @@ from asf.agents._shared.request_checks import (
+     check_text_size,
+ )
+ from asf.agents._shared.routing import tier_metadata
++from asf.agents._shared.security import redact_text
+ from asf.agents._shared.traceability import ArtifactKind, MetadataSpec, build_metadata
+-from asf.agents.base import AgentRuntime, BaseAgent, Issue
++from asf.agents.base import AgentErrorOptions, AgentExecutionError, AgentRuntime, BaseAgent, Issue
+ from asf.agents.fix.compose import resolve_base_provenance
+ from asf.agents.implement.prompts import (
+     CodeMarkdownContext,
+@@ -62,7 +63,13 @@ from asf.contracts.models import (
+ from asf.models.errors import ModelGatewayError
+ from asf.tools.changeset import ChangeSet
+ from asf.tools.edit_blocks import EditBlockError, parse_edit_blocks
+-from asf.tools.ports import FileNotFoundInRepository, FileTooLargeError, RepositoryPort
++from asf.tools.ports import (
++    DeniedPathError,
++    FileNotFoundInRepository,
++    FileTooLargeError,
++    RepositoryError,
++    RepositoryPort,
++)
+ 
+ __all__ = [
+     "MAX_CODE_REPLY_CHARS",
+@@ -209,6 +216,46 @@ def _rendered_text(run: _ImplementRun, changeset: ChangeSet) -> str:
+     )
+ 
+ 
++def _read_error(path: str, error: RepositoryError) -> Exception:
++    """The explicit failure for an existing file the agent may not read.
++
++    ``FileNotFoundInRepository`` is handled by the caller (a file the task
++    expects to create); everything reaching here must stop the step visibly:
++    a denied file would put a secret into the prompt, and any other refused
++    read (a symlink, an unreadable file) must not abort the run as a bare
++    traceback. Only the reason is surfaced, never file content.
++    """
++    if isinstance(error, FileTooLargeError):
++        return ModelGatewayError(
++            "INTEGRATION_UNAVAILABLE",
++            f"File '{path}' exceeds size limit",
++            details={
++                "path": path,
++                "maxBytes": MAX_FILE_SIZE_BYTES,
++                "actualBytes": error.max_bytes,
++            },
++        )
++    if isinstance(error, DeniedPathError):
++        return AgentExecutionError(
++            "REPOSITORY_PATH_DENIED",
++            f"Task file '{path}' cannot be read: {error.reason}",
++            AgentErrorOptions(
++                category="VALIDATION",
++                retryable=False,
++                details={"path": path, "reason": error.reason},
++            ),
++        )
++    return AgentExecutionError(
++        "REPOSITORY_ERROR",
++        f"Could not read '{path}': {redact_text(str(error))[:300]}",
++        AgentErrorOptions(
++            category="INTEGRATION",
++            retryable=False,
++            details={"path": path},
++        ),
++    )
++
++
+ class ImplementAgent(BaseAgent):
+     """Agent responsible for implementing code changes for a single task item."""
+ 
+@@ -303,20 +350,13 @@ class ImplementAgent(BaseAgent):
+         existing_files: dict[str, str] = {}
+         for path in expected_files:
+             try:
+-                content = self._repository.read_file(path, ref, max_bytes=MAX_FILE_SIZE_BYTES)
+-                existing_files[path] = content
++                existing_files[path] = self._repository.read_file(
++                    path, ref, max_bytes=MAX_FILE_SIZE_BYTES
++                )
+             except FileNotFoundInRepository:
+-                pass
+-            except FileTooLargeError as error:
+-                raise ModelGatewayError(
+-                    "INTEGRATION_UNAVAILABLE",
+-                    f"File '{path}' exceeds size limit",
+-                    details={
+-                        "path": path,
+-                        "maxBytes": MAX_FILE_SIZE_BYTES,
+-                        "actualBytes": error.max_bytes,
+-                    },
+-                ) from None
++                continue  # a file the task expects to create
++            except RepositoryError as error:
++                raise _read_error(path, error) from None
+         return existing_files
+ 
+     def _build_messages(self, run: _ImplementRun) -> list[ModelMessage]:
+diff --git a/src/asf/api/service/commands.py b/src/asf/api/service/commands.py
+index fcf5bad..1779126 100644
+--- a/src/asf/api/service/commands.py
++++ b/src/asf/api/service/commands.py
+@@ -40,14 +40,12 @@ from asf.api.service.approval_context import (
+     stamp_autonomous_policy_version,
+ )
+ from asf.api.service.escalation_ops import EscalationResume, resume_escalated_run
+-from asf.api.project_rule_resolution import validate_project_rule_files
++from asf.api.service.profile_checks import validate_profile_extras
+ from asf.api.service.queue import run_claimed_manual
+ from asf.approval.errors import ApprovalError
+ from asf.configuration.project import (
+     NEW_PROJECT_WORKSPACE_MODE,
+     ProjectProfile,
+-    keep_changes_on_failure_of,
+-    workspace_mode_of,
+ )
+ from asf.configuration.yamlio import deep_merge
+ from asf.integrations.hosting.factory import DEFAULT_TOKEN_ENVS
+@@ -207,9 +205,7 @@ class CommandsMixin:
+                 for item in error.errors()
+             )
+             raise ValueError(f"Invalid project profile: {details}") from error
+-        workspace_mode_of(profile.repository)
+-        keep_changes_on_failure_of(profile.repository)
+-        validate_project_rule_files(self, profile)
++        validate_profile_extras(self, profile)
+         return profile
+ 
+     def _register_project(self, profile: ProjectProfile) -> None:
+diff --git a/src/asf/api/demo.py b/src/asf/api/demo.py
+index e03de23..a63965b 100644
+--- a/src/asf/api/demo.py
++++ b/src/asf/api/demo.py
+@@ -47,6 +47,7 @@ from asf.agents.test.factory import build_test_agent
+ from asf.api.agent_rule_settings import AgentRuleSettings
+ from asf.api.agent_skill_settings import AgentSkillSettings
+ from asf.api.app import create_app
++from asf.api.auth import GuardPolicy, prepare_operator_token
+ from asf.api.decomposer import RequirementDecomposer
+ from asf.api.demo_gateway import DemoRoutingGateway
+ from asf.api.demo_selftest import run_selftest
+@@ -58,6 +59,7 @@ from asf.api.project_rule_resolution import project_rules_text
+ from asf.api.project_skills import resolve_project_skills
+ from asf.api.retention_loop import start_service_retention_loop
+ from asf.api.rule_catalogue import resolve_agent_rules, rule_root
++from asf.api.server_config import server_run_options
+ from asf.api.service import FactoryService
+ from asf.api.service.agent_skill_queries import agent_skill_snapshot
+ from asf.api.service.map_hub import live_map_enabled
+@@ -1104,18 +1106,19 @@ def main() -> None:
+         # Runs left mid-flight by a previous backend process (restart,
+         # crash) pick themselves up to their next approval gate.
+         service.drive_active_runs()
++        operator_token, token_origin = prepare_operator_token(data_dir)
++        print(f"Dashboard API on http://127.0.0.1:{args.port} (db: {db_label})")
++        print("Dashboard: set VITE_API_BASE_URL to that URL and run the frontend dev server.")
++        print(f"Operator token: {operator_token} (from {token_origin})")
++        print("  the dashboard needs it as VITE_OPERATOR_TOKEN.")
+         # Bound the graceful shutdown: the dashboard holds a server-sent
+         # events stream open for as long as its tab lives, and uvicorn
+         # otherwise waits for it forever on Ctrl+C ("Waiting for
+         # connections to close"). Five seconds of grace, then the
+         # remaining connections close and the process exits; run state
+         # lives in the store and mid-flight runs heal on the next boot.
+-        uvicorn.run(
+-            register_map_routes(create_app(service), service),
+-            host="127.0.0.1",
+-            port=args.port,
+-            timeout_graceful_shutdown=5,
+-        )
++        app = create_app(service, guard=GuardPolicy(token=operator_token))
++        uvicorn.run(register_map_routes(app, service), **server_run_options(args.port))
+     finally:
+         store.close()
+ 
+diff --git a/tests/unit/test_api_service.py b/tests/unit/test_api_service.py
+index e7059fa..2163480 100644
+--- a/tests/unit/test_api_service.py
++++ b/tests/unit/test_api_service.py
+@@ -685,18 +685,18 @@ def test_project_view_exposes_repository_url():
+     assert listed["repositoryUrl"] == ""
+ 
+ 
+-def test_project_view_exposes_workspace_fields():
++def test_project_view_exposes_workspace_fields(tmp_path):
+     service, _metrics = build_service()
+     created = service.create_project(
+         {
+             **NEW_PROJECT,
+-            "repository": {"provider": "github", "path": "/srv/proj-3"},
++            "repository": {"provider": "github", "path": str(tmp_path)},
+             "configuration": {
+                 "testCommands": [["python", "-m", "pytest", "-q"]],
+             },
+         }
+     )
+-    assert created["repositoryPath"] == "/srv/proj-3"
++    assert created["repositoryPath"] == str(tmp_path)
+     assert created["testCommands"] == [["python", "-m", "pytest", "-q"]]
+     updated = service.update_project("proj-3", {"repository": {"path": ""}})
+     assert updated["repositoryPath"] == ""
+diff --git a/apps/dashboard/src/services/api/httpApi.ts b/apps/dashboard/src/services/api/httpApi.ts
+index 4fe5f77..cd85deb 100644
+--- a/apps/dashboard/src/services/api/httpApi.ts
++++ b/apps/dashboard/src/services/api/httpApi.ts
+@@ -42,6 +42,13 @@ function runBody(input: StartRunInput) {
+ }
+ 
+ export function createHttpApi(baseUrl: string): FactoryApi {
++  const envToken = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_OPERATOR_TOKEN;
++  const operatorToken = (envToken ?? '').trim();
++  const authHeaders: Record<string, string> = operatorToken
++    ? { Authorization: `Bearer ${operatorToken}` }
++    : {};
++  const withToken = (url: string) =>
++    operatorToken ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(operatorToken)}` : url;
+   const qs = (o: object = {}) => {
+     const p = new URLSearchParams();
+     Object.entries(o).forEach(([k, v]) => v !== undefined && v !== '' && p.set(k, String(v)));
+@@ -49,14 +56,17 @@ export function createHttpApi(baseUrl: string): FactoryApi {
+     return s ? `?${s}` : '';
+   };
+   const request = async (path: string, init?: RequestInit): Promise<Response> => {
+-    const res = await fetch(baseUrl + path, { headers: { 'Content-Type': 'application/json' }, ...init });
++    const res = await fetch(baseUrl + path, {
++      ...init,
++      headers: { 'Content-Type': 'application/json', ...authHeaders, ...(init?.headers ?? {}) },
++    });
+     if (!res.ok && res.status !== 404) {throw new Error(`${init?.method ?? 'GET'} ${path} -> ${res.status}`);}
+     return res;
+   };
+   const send = async <T>(path: string, method: string, body?: unknown): Promise<T> => {
+     const res = await fetch(baseUrl + path, {
+       method,
+-      headers: { 'Content-Type': 'application/json' },
++      headers: { 'Content-Type': 'application/json', ...authHeaders },
+       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+     });
+     if (!res.ok) {
+@@ -170,7 +180,7 @@ export function createHttpApi(baseUrl: string): FactoryApi {
+       // Server-Sent Events from the backend's GET /events stream. Errors are
+       // swallowed: EventSource reconnects on its own and a dead stream must
+       // never break the dashboard.
+-      const source = new EventSource(`${baseUrl}/events`);
++      const source = new EventSource(withToken(`${baseUrl}/events`));
+       source.onmessage = (msg) => {
+         try {
+           onEvent(JSON.parse(msg.data));
+@@ -186,7 +196,7 @@ export function createHttpApi(baseUrl: string): FactoryApi {
+     subscribeMapEvents: (runId, onEvent) => {
+       // Same pattern as subscribeActivity: EventSource reconnects on its
+       // own and a dead stream must never break the dashboard.
+-      const source = new EventSource(`${baseUrl}/map/events${qs({ runId })}`);
++      const source = new EventSource(withToken(`${baseUrl}/map/events${qs({ runId })}`));
+       source.onmessage = (msg) => {
+         try {
+           onEvent(JSON.parse(msg.data) as MapEvent);
+diff --git a/apps/dashboard/README.md b/apps/dashboard/README.md
+index e48f18d..318a1e4 100644
+--- a/apps/dashboard/README.md
++++ b/apps/dashboard/README.md
+@@ -23,12 +23,17 @@ pages/ -> features/ (hooks) -> services/<domain> -> services/api (FactoryApi) ->
+ - `types/` – API contracts (plain data shapes, no behaviour).
+ - `services/api/contract.ts` – `FactoryApi`, the only seam to the backend.
+ - `services/api/mockApi.ts` + `mocks/` – temporary in-browser backend. **Components never import `mocks/`.**
+-- `services/api/httpApi.ts` – REST implementation, enabled with `VITE_API_BASE_URL`.
++- `services/api/httpApi.ts` – REST implementation, enabled with `VITE_API_BASE_URL`; it also
++  sends `VITE_OPERATOR_TOKEN` (Bearer header, or `?token=` on the SSE streams).
+ - `features/` – hooks that expose data/actions to pages (`useAgents`, `useActivityFeed`, ...).
+ - `components/` – presentational, reusable; `pages/` – route screens; `layouts/` – app shell.
+ 
+ ## Connecting a real backend
+-1. Copy `.env.example` to `.env.local`, set `VITE_API_BASE_URL=http://host/api/v1`.
++1. Copy `.env.example` to `.env.local`, set `VITE_API_BASE_URL=http://127.0.0.1:8000` and
++   `VITE_OPERATOR_TOKEN` to the token the backend prints on startup (`ASF_OPERATOR_TOKEN`
++   when you set one). The API answers 401 without it, `GET /health` excepted; REST calls send
++   it as a Bearer header and the two SSE streams (`/events`, `/map/events`) as `?token=`,
++   because `EventSource` cannot send headers.
+ 2. Implement the endpoints listed in `httpApi.ts` (`/agents`, `/agents/:id/runs`, `/tasks`, `/workflows`, `/projects`, `/approvals`, `/activity`, `/metrics/overview`, ...) returning the shapes in `src/types/`.
+ 3. Delete `mocks/` and `mockApi.ts` when no longer needed. No page or component changes are required.
+ 
+diff --git a/apps/dashboard/.env.example b/apps/dashboard/.env.example
+index 958cc67..50d04b9 100644
+--- a/apps/dashboard/.env.example
++++ b/apps/dashboard/.env.example
+@@ -2,3 +2,8 @@
+ # dashboard uses the real REST/SSE API instead of the in-browser mock.
+ # Start the backend with: .venv/bin/python -m asf.api.demo --port 8000
+ VITE_API_BASE_URL=http://127.0.0.1:8000
++
++# Operator token of the backend above. The API rejects every request that does
++# not carry it, except GET /health. Copy the value the backend prints on
++# startup ("Operator token: ..."), or ASF_OPERATOR_TOKEN if you set one.
++VITE_OPERATOR_TOKEN=
+diff --git a/docs/RUNBOOK.md b/docs/RUNBOOK.md
+index e47409e..ca30bf9 100644
+--- a/docs/RUNBOOK.md
++++ b/docs/RUNBOOK.md
+@@ -101,8 +101,22 @@ npm install
+ npm run dev          # http://localhost:5173
+ ```
+ 
+-- `.env` chỉ có 1 dòng: `VITE_API_BASE_URL=http://127.0.0.1:8000`
++- `.env` gồm 2 dòng:
++
++  ```text
++  VITE_API_BASE_URL=http://127.0.0.1:8000
++  VITE_OPERATOR_TOKEN=<token backend in ra lúc khởi động>
++  ```
++
+ - Không có file `.env` này → dashboard tự dùng mock data trong trình duyệt.
++- Backend in `Operator token: ... (from ...)` khi khởi động. Đó là token của lần chạy đó:
++  lấy từ biến `ASF_OPERATOR_TOKEN` nếu đã set, nếu không thì sinh mới và lưu ở
++  `<data_dir>/operator_token` (quyền 0600). Thiếu token → mọi endpoint trả 401
++  (trừ `GET /health`), nên dashboard phải có đúng token này thì mới hiện data thật.
++- Token chỉ đi qua query string ở 2 stream SSE (`/events`, `/map/events`), vì `EventSource`
++  không gửi được header; vì vậy backend chạy với `access_log=False`.
++- Đổi token: xoá file `<data_dir>/operator_token` rồi khởi động lại backend, sau đó cập nhật
++  `VITE_OPERATOR_TOKEN` và reload tab dashboard.
+ - Kiểm tra build: `npm run build`
+ 
+ ## 5. Database — MariaDB là store duy nhất cho chạy thật
+@@ -131,6 +145,8 @@ Biến môi trường phải set thật vào shell. Config thường thì đi qu
+ | Biến / file | Dùng cho | Bắt buộc? |
+ |---|---|---|
+ | `apps/dashboard/.env` → `VITE_API_BASE_URL` | Dashboard nối backend thật | Có, nếu muốn dashboard dùng data thật |
++| `apps/dashboard/.env` → `VITE_OPERATOR_TOKEN` | Token để dashboard gọi API (backend in ra khi khởi động) | Có, cùng điều kiện trên |
++| `ASF_OPERATOR_TOKEN` | Token cố định cho API thay vì token sinh tự động trong `<data_dir>/operator_token` | Không |
+ | `ASF_CONFIG_DIR` | Đổi thư mục config mặc định (`.\config`) | Không |
+ | `config\platform.local.yaml` | Override config local (đã gitignore) — Teams channel/reviewer để ở đây | Chỉ khi làm Teams |
+ | `ASF_TEAMS_WORKFLOW_URL` | URL trigger của Power Automate Flow (chính là credential) | Chỉ khi làm Teams |
