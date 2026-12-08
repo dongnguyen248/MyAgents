@@ -432,7 +432,7 @@ class ImplementAgent(BaseAgent):
             raise RepairableOutputError(
                 error.safe_message,
                 model_message=str(error),
-                details={"editBlockError": error.safe_message},
+                details={**error.details, "editBlockError": error.safe_message},
             ) from None
 
     def _assemble(

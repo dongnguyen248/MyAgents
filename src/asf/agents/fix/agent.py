@@ -470,6 +470,7 @@ class FixAgent(BaseAgent):
                     str(error), path=error.path, existing_content=error.existing_content
                 ),
                 details={
+                    **error.details,
                     "cause": error.safe_message,
                     "replyChars": len(reply),
                     "finishReason": response.finish_reason,

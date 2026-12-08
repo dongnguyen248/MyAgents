@@ -593,3 +593,20 @@ def test_edit_block_error_carries_redacted_raw_reply_details():
         assert err_info.value.details["rawLength"] == len(bad)
         assert "rawHead" in err_info.value.details
         assert "rawTail" in err_info.value.details
+
+
+def test_implement_failure_forwards_raw_details_to_error_and_base_log(caplog):
+    import logging
+
+    bad = "CREATE: src/utils.py\n<<<<<<< FILE\ndef add(a, b):\nreturn a + b\n> > > > > > > FILE"
+    agent, _ = _implement_agent([_response(bad), _response(bad)], _repo_with_calc())
+    with caplog.at_level(logging.WARNING, logger="asf.agents.base"):
+        result = agent.execute(make_implement_request(expected_files=["src/utils.py"]))
+    assert result.status == "FAILED"
+    err = result.errors[0]
+    assert err.code == "LLM_INVALID_RESPONSE"
+    assert err.details["rawLength"] == len(bad)
+    assert "CREATE: src/utils.py" in err.details["rawHead"]
+    assert "> > > > > > > FILE" in err.details["rawTail"]
+    assert "editBlockError" in err.details
+    assert "rawLength" in caplog.text and "rawTail" in caplog.text
