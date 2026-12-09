@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
 import posixpath
 import re
@@ -204,3 +205,41 @@ def resolve_spawn_argv(
         return [python_executable, *argv[1:]]
     resolved = _which_outside_cwd(cmd, env, cwd)
     return [resolved, *argv[1:]] if resolved else argv
+
+
+def _clean_relative_cwd(raw: str) -> str:
+    cleaned = raw.strip()
+    if ntpath.splitdrive(cleaned)[0] or cleaned.startswith(("/", "\\")) or ":" in cleaned:
+        raise ValueError("Command cwd must be relative to the repository root")
+    norm = cleaned.replace("\\", "/").removeprefix("./").rstrip("/")
+    if not norm or norm == "." or ".." in norm.split("/"):
+        raise ValueError("Command cwd must stay inside the repository root")
+    return norm
+
+
+def resolve_command_cwd(root: Path, spec: Any) -> Path:
+    """Resolve and validate optional relative ``spec.cwd`` within ``root``."""
+    if not root.is_dir():
+        raise FileNotFoundError(str(root))
+    raw = getattr(spec, "cwd", None)
+    if raw is None:
+        return root
+    norm = _clean_relative_cwd(raw)
+    root_resolved = root.resolve()
+    target = (root_resolved / norm).resolve()
+    if not target.is_relative_to(root_resolved):
+        raise ValueError("Command cwd escapes the repository root")
+    if not target.is_dir():
+        raise FileNotFoundError(str(target))
+    return target
+
+
+def prepare_spawn(
+    root: Path,
+    spec: Any,
+    env: Mapping[str, str],
+    python_executable: str | None,
+) -> tuple[list[str], Path]:
+    """Validate cwd and resolve command executable outside that cwd."""
+    cwd = resolve_command_cwd(root, spec)
+    return resolve_spawn_argv(list(spec.argv), env, python_executable, cwd=cwd), cwd

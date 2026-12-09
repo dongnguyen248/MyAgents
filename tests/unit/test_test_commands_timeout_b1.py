@@ -64,12 +64,100 @@ def test_checked_test_commands_supports_legacy_and_object_entries() -> None:
         {"argv": ["pytest"], "timeoutSeconds": True},
         {"argv": ["pytest"], "stage": "smoke"},
         {"argv": ["pytest"], "timeout_seconds": 60},
+        {"argv": ["pytest"], "cwd": "../outside"},
+        {"argv": ["pytest"], "cwd": "/abs/path"},
+        {"argv": ["pytest"], "cwd": "C:\\repo"},
+        {"argv": ["pytest"], "cwd": ""},
+        {"argv": ["pytest"], "cwd": "."},
+        {"argv": ["pytest"], "paths": []},
+        {"argv": ["pytest"], "paths": "apps/**"},
+        {"argv": ["pytest"], "paths": ["../escape/**"]},
+        {"argv": ["pytest"], "paths": ["/abs/**"]},
         "pytest -q",
     ],
 )
 def test_checked_test_commands_rejects_invalid_object_fields(bad_entry: Any) -> None:
     with pytest.raises(ValueError):
         checked_test_commands([bad_entry])
+
+
+def test_checked_test_commands_round_trips_cwd_and_paths() -> None:
+    specs = checked_test_commands(
+        [
+            {
+                "argv": ["npm", "test"],
+                "cwd": "./apps/dashboard/",
+                "paths": ["./apps/dashboard/**"],
+                "timeoutSeconds": 120,
+            }
+        ]
+    )
+    assert specs[0] == CommandSpec(
+        argv=("npm", "test"),
+        timeout_seconds=120,
+        stage="gate",
+        cwd="apps/dashboard",
+        paths=("apps/dashboard/**",),
+    )
+    assert serialize_test_commands(specs) == [
+        {
+            "argv": ["npm", "test"],
+            "timeoutSeconds": 120,
+            "stage": "gate",
+            "cwd": "apps/dashboard",
+            "paths": ["apps/dashboard/**"],
+        }
+    ]
+
+
+def test_myagent_scoped_test_commands_profile_configuration_validates() -> None:
+    profile = ProjectProfile.model_validate(
+        {
+            "id": "myagent",
+            "name": "MyAgent",
+            "repository": {"provider": "github", "url": "https://github.com/example/myagents.git"},
+            "technology": {"backend": ["python"], "frontend": ["react", "typescript"]},
+            "workflow": "software-development",
+            "configuration": {
+                "testCommands": [
+                    {
+                        "argv": ["npm", "test"],
+                        "cwd": "apps/dashboard",
+                        "paths": ["apps/dashboard/**"],
+                        "timeoutSeconds": 120,
+                        "stage": "gate",
+                    },
+                    {
+                        "argv": ["npm", "run", "lint"],
+                        "cwd": "apps/dashboard",
+                        "paths": ["apps/dashboard/**"],
+                        "timeoutSeconds": 120,
+                        "stage": "gate",
+                    },
+                    {
+                        "argv": ["npm", "run", "typecheck"],
+                        "cwd": "apps/dashboard",
+                        "paths": ["apps/dashboard/**"],
+                        "timeoutSeconds": 120,
+                        "stage": "gate",
+                    },
+                    {
+                        "argv": ["python", "-m", "pytest", "-q", "-x", "-m", "not slow"],
+                        "timeoutSeconds": 600,
+                        "stage": "gate",
+                    },
+                    {
+                        "argv": ["python", "-m", "pytest", "-q", "-m", "slow"],
+                        "timeoutSeconds": 1800,
+                        "stage": "full",
+                    },
+                ]
+            },
+        }
+    )
+    specs = checked_test_commands(profile.configuration["testCommands"])
+    assert len(specs) == 5
+    assert [s.cwd for s in specs[:3]] == ["apps/dashboard", "apps/dashboard", "apps/dashboard"]
 
 
 def test_checked_test_step_timeout_bounds() -> None:
