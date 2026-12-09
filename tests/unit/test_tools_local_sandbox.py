@@ -381,3 +381,28 @@ def test_no_limits_by_default(tmp_path: Path):
     sandbox = LocalSandbox(tmp_path)
     (result,) = _run(sandbox, CommandSpec(argv=(PYTHON, "-c", "print('fine')")))
     assert result.stdout.strip() == "fine"
+
+
+def test_command_cwd_runs_inside_subdir_and_rejects_escapes(tmp_path: Path):
+    sub = tmp_path / "apps" / "dashboard"
+    sub.mkdir(parents=True)
+    sandbox = LocalSandbox(tmp_path)
+    (result,) = _run(
+        sandbox,
+        CommandSpec(argv=(PYTHON, "-c", "import os; print(os.getcwd())"), cwd="apps/dashboard"),
+    )
+    assert Path(result.stdout.strip()).resolve() == sub.resolve()
+
+    for bad_cwd in ("../escape", "/abs", "apps/missing"):
+        with pytest.raises(SandboxError):
+            _run(sandbox, CommandSpec(argv=(PYTHON, "-c", "pass"), cwd=bad_cwd))
+
+    outside = tmp_path.parent / "outside_target"
+    outside.mkdir(exist_ok=True)
+    link = tmp_path / "escape_link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        return
+    with pytest.raises(SandboxError, match="escapes"):
+        _run(sandbox, CommandSpec(argv=(PYTHON, "-c", "pass"), cwd="escape_link"))
