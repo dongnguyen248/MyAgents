@@ -135,3 +135,53 @@ def test_periodic_retention_sweep_helper(tmp_path: Path) -> None:
     )
     assert len(removed) == 1
     assert not wt_old.exists()
+
+
+def test_project_retention_map_accepts_dict_and_repo_profiles(tmp_path: Path) -> None:
+    from asf.api.retention_loop import project_retention_map
+
+    repo_dir = tmp_path / "repo"
+    dict_profiles = {
+        "proj-a": {"repository": {"path": str(repo_dir), "branchRetentionDays": 14}},
+        "proj-empty": {"repository": {}},
+    }
+    roots, days_of = project_retention_map(dict_profiles)
+    assert roots == {"proj-a": repo_dir}
+    assert days_of("proj-a") == 14
+    assert days_of("missing") == 7
+
+    class _RepoProfiles:
+        def list_ids(self) -> list[str]:
+            return ["proj-a"]
+
+        def get(self, pid: str) -> dict | None:
+            return dict_profiles.get(pid)
+
+    roots2, days2 = project_retention_map(_RepoProfiles())
+    assert roots2 == {"proj-a": repo_dir}
+    assert days2("proj-a") == 14
+
+
+def test_retention_sweep_via_dict_profiles_cleans_only_expired_in_tmp_path(tmp_path: Path) -> None:
+    from asf.api.retention_loop import project_retention_map
+
+    repo = _init_repo(tmp_path)
+    ws = GitWorktreeWorkspace(tmp_path / "wt")
+    wt_old = ws.ensure(repo, "proj", "run-old", "main")
+    wt_keep = ws.ensure(repo, "proj", "run-keep", "main")
+    runs = {
+        "run-old": _exec("run-old", "COMPLETED", finished_at=T0 - timedelta(days=10)),
+        "run-keep": _exec("run-keep", "RUNNING"),
+    }
+    roots, days_of = project_retention_map(
+        {"proj": {"repository": {"path": str(repo), "branchRetentionDays": 7}}}
+    )
+    removed = sweep_expired(
+        ws,
+        projects=roots,
+        execution_of=runs.get,
+        policy=RetentionPolicy(now=T0, retention_days_of=days_of),
+    )
+    assert len(removed) == 1
+    assert not wt_old.exists()
+    assert wt_keep.exists()

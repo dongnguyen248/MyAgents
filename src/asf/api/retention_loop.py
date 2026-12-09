@@ -62,7 +62,8 @@ def project_retention_map(profiles: Any) -> tuple[dict[str, Path], Callable[[str
     """Build (project_roots, retention_days_fn) from a project profile store."""
     roots: dict[str, Path] = {}
     days: dict[str, int] = {}
-    for pid in profiles.list_ids():
+    ids = profiles.list_ids() if hasattr(profiles, "list_ids") else profiles.keys()
+    for pid in ids:
         profile = profiles.get(pid)
         if not profile:
             continue
