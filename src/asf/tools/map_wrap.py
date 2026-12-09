@@ -274,9 +274,28 @@ class MapRepository:
         return result
 
     def read_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
+        return self._read_with_pulse(self._inner.read_file, path, ref, max_bytes)
+
+    def read_base_file(self, path: str, ref: str, max_bytes: int = 256_000) -> str:
+        reader = getattr(self._inner, "read_base_file", self._inner.read_file)
+        return self._read_with_pulse(reader, path, ref, max_bytes)
+
+    def base_snapshot_provenance(
+        self, ref: str = "HEAD", previous_changeset: ChangeSet | None = None
+    ) -> tuple[str, str] | None:
+        resolver = getattr(self._inner, "base_snapshot_provenance", None)
+        return resolver(ref, previous_changeset) if callable(resolver) else None
+
+    def _read_with_pulse(
+        self,
+        reader: Callable[[str, str, int], str],
+        path: str,
+        ref: str,
+        max_bytes: int,
+    ) -> str:
         span = self._reporter.start(_PulseSpec("files", self._file_label(path), "read"))
         try:
-            result = self._inner.read_file(path, ref, max_bytes)
+            result = reader(path, ref, max_bytes)
         except Exception as error:
             self._reporter.end(span, "error", type(error).__name__)
             raise
