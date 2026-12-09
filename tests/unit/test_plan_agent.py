@@ -1208,6 +1208,58 @@ Version: 2
         self.assertIn("8192", msg)
         self.assertIn("gpt-4", msg)
 
+    def test_off_task_deflection_retries_once_and_succeeds(self):
+        deflect = (
+            "Dong, muốn tao draft PLAN `add(a, b)` ở đây luôn, "
+            "hay đây là input cho ASF run / prompt test?"
+        )
+        agent, gw = self._make_agent([deflect, self.valid_reply])
+        with self.assertLogs("asf.agents._shared.off_task_retry", level="WARNING") as logs:
+            res = agent.execute(self._make_request())
+        self.assertEqual(res.status, "SUCCESS")
+        self.assertEqual(len(gw.requests), 2)
+        self.assertEqual(gw.requests[1].messages[-2].role, "assistant")
+        self.assertEqual(gw.requests[1].messages[-2].content, deflect)
+        self.assertTrue(any("rawHead=" in line and "chars=93" in line for line in logs.output))
+
+    def test_double_deflection_falls_back_to_plain_ask_and_succeeds(self):
+        deflect = "Should I write the plan here?"
+        agent, gw = self._make_agent([deflect, deflect, self.valid_reply])
+        res = agent.execute(self._make_request())
+        self.assertEqual(res.status, "SUCCESS")
+        self.assertEqual(len(gw.requests), 3)
+        self.assertIn("# PLAN: <short title>", gw.requests[2].messages[-1].content)
+
+    def test_triple_deflection_fails_with_off_task_and_redacted_raw_details(self):
+        secret = "Bearer super-secret-token-1234567890"
+        deflect = f"Question with {secret}?"
+        agent, gw = self._make_agent([deflect, deflect, deflect])
+        res = agent.execute(self._make_request())
+        self.assertEqual(res.status, "FAILED")
+        self.assertEqual(len(gw.requests), 3)
+        err = res.errors[0]
+        self.assertEqual(err.code, "LLM_INVALID_RESPONSE")
+        self.assertTrue(err.details["offTask"])
+        self.assertEqual(err.details["repairsAttempted"], 2)
+        self.assertEqual(err.details["rawLength"], len(deflect))
+        self.assertNotIn(secret, err.details["rawHead"])
+        self.assertNotIn(secret, err.details["rawTail"])
+
+    def test_valid_reply_makes_zero_extra_calls(self):
+        agent, gw = self._make_agent([self.valid_reply])
+        res = agent.execute(self._make_request())
+        self.assertEqual(res.status, "SUCCESS")
+        self.assertEqual(len(gw.requests), 1)
+
+    def test_partial_plan_missing_one_section_keeps_old_non_retry_path(self):
+        partial = self.valid_reply.split("## Open questions")[0].rstrip() + "\n"
+        agent, gw = self._make_agent([partial, self.valid_reply])
+        res = agent.execute(self._make_request())
+        self.assertEqual(res.status, "FAILED")
+        self.assertEqual(len(gw.requests), 1)
+        self.assertEqual(res.errors[0].details["repairsAttempted"], 0)
+        self.assertNotIn("offTask", res.errors[0].details)
+
 
 if __name__ == "__main__":
     unittest.main()

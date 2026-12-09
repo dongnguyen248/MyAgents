@@ -9,6 +9,15 @@ from asf.agents._shared.harness import HarnessComponents, fingerprint
 from asf.agents._shared.map_emit import emit_output_rejected, sections_rejected_label
 from asf.agents._shared.model_call import call_model
 from asf.agents._shared.model_errors import invalid_response
+from asf.agents._shared.off_task_retry import (
+    build_off_task_retry_messages,
+    has_no_heading,
+    is_off_task_reply,
+    log_off_task,
+    off_task_details,
+    plain_order_messages,
+    sum_response_usage,
+)
 from asf.agents._shared.reply_text import (
     canonicalize_sections,
     missing_sections,
@@ -127,6 +136,19 @@ def _plan_followup_note(missing: list[str]) -> str:
     )
 
 
+def _spec_text_of(spec_art: Artifact) -> str:
+    if isinstance(spec_art.content, dict):
+        return str(spec_art.content.get("text") or "")
+    return ""
+
+
+def _missing_in_reply(raw: str, spec_art: Artifact, required: list[str]) -> list[str]:
+    if not raw:
+        return list(required)
+    stamped = canonicalize_sections(stamp_linked_spec(raw, spec_art), required)
+    return missing_sections(stamped, required)
+
+
 class PlanAgent(BaseAgent):
     """Agent responsible for creating and revising implementation plans."""
 
@@ -186,27 +208,20 @@ class PlanAgent(BaseAgent):
         metadata = self._artifact_metadata(request, spec_art, previous, response)
         return self._assemble(previous, reply, metadata)
 
-    def _obtain_reply(
+    def _obtain_conversational(
         self,
         request: AgentRequest,
         messages: list[ModelMessage],
         spec_art: Artifact,
+        first_resp: ModelResponse,
     ) -> tuple[ModelResponse, str]:
-        response = call_model(self._runtime.models, self._model_request(request, messages))
-        if not _is_conversational_model(self._runtime.models):
-            return response, self._checked_reply(request, response, spec_art)
-        raw = unwrap_code_fence(response.content.strip())
-        stamped = canonicalize_sections(
-            stamp_linked_spec(raw, spec_art), self._template.required_sections
-        )
-        missing = missing_sections(stamped, self._template.required_sections) if raw else []
+        req_secs = self._template.required_sections
+        raw = unwrap_code_fence(first_resp.content.strip())
+        missing = _missing_in_reply(raw, spec_art, req_secs) if raw else []
         if not missing:
-            return response, self._checked_reply(request, response, spec_art)
+            return first_resp, self._checked_reply(request, first_resp, spec_art)
         emit_output_rejected(
-            request,
-            sections_rejected_label(
-                len(missing), len(self._template.required_sections), retrying=True
-            ),
+            request, sections_rejected_label(len(missing), len(req_secs), retrying=True)
         )
         retry_msgs = [
             *messages,
@@ -215,6 +230,71 @@ class PlanAgent(BaseAgent):
         ]
         retry_resp = call_model(self._runtime.models, self._model_request(request, retry_msgs))
         return retry_resp, self._checked_reply(request, retry_resp, spec_art)
+
+    def _obtain_reply(
+        self,
+        request: AgentRequest,
+        messages: list[ModelMessage],
+        spec_art: Artifact,
+    ) -> tuple[ModelResponse, str]:
+        response = call_model(self._runtime.models, self._model_request(request, messages))
+        if _is_conversational_model(self._runtime.models):
+            return self._obtain_conversational(request, messages, spec_art, response)
+        return self._recover_off_task(request, messages, spec_art, response)
+
+    def _recover_off_task(
+        self,
+        request: AgentRequest,
+        messages: list[ModelMessage],
+        spec_art: Artifact,
+        response: ModelResponse,
+    ) -> tuple[ModelResponse, str]:
+        req_secs = self._template.required_sections
+        raw = unwrap_code_fence(response.content.strip())
+        missing = _missing_in_reply(raw, spec_art, req_secs) if raw else []
+        if not missing or not is_off_task_reply(raw, missing, req_secs):
+            return response, self._checked_reply(request, response, spec_art)
+        log_off_task(self.metadata.id, 1, response.content)
+        emit_output_rejected(
+            request, sections_rejected_label(len(missing), len(req_secs), retrying=True)
+        )
+        retry_msgs = build_off_task_retry_messages(messages, missing, response.content)
+        resp2 = call_model(self._runtime.models, self._model_request(request, retry_msgs))
+        raw2 = unwrap_code_fence(resp2.content.strip())
+        missing2 = _missing_in_reply(raw2, spec_art, req_secs)
+        if not missing2:
+            return sum_response_usage([response, resp2]), self._checked_reply(
+                request, resp2, spec_art
+            )
+        return self._plain_ask_or_fail(request, spec_art, [response, resp2], (raw2, missing2))
+
+    def _plain_ask_or_fail(
+        self,
+        request: AgentRequest,
+        spec_art: Artifact,
+        responses: list[ModelResponse],
+        last_state: tuple[str, list[str]],
+    ) -> tuple[ModelResponse, str]:
+        raw, missing = last_state
+        req_secs = self._template.required_sections
+        if is_off_task_reply(raw, missing, req_secs) and has_no_heading(raw, prefix="# PLAN:"):
+            log_off_task(self.metadata.id, 2, responses[-1].content)
+            plain_msgs = plain_order_messages(
+                "implementation plan", "# PLAN: <short title>", req_secs, _spec_text_of(spec_art)
+            )
+            resp3 = call_model(self._runtime.models, self._model_request(request, plain_msgs))
+            responses.append(resp3)
+            raw = unwrap_code_fence(resp3.content.strip())
+            missing = _missing_in_reply(raw, spec_art, req_secs)
+            if not missing:
+                return sum_response_usage(responses), self._checked_reply(request, resp3, spec_art)
+        raise invalid_response(
+            f"Model response is missing required template sections: {missing}",
+            details=diagnostic_details(
+                evidence_for(responses[-1], repairs_attempted=len(responses) - 1),
+                {"missingSections": missing, **off_task_details(raw)},
+            ),
+        )
 
     def _build_messages(
         self,
