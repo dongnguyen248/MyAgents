@@ -125,3 +125,30 @@ configuration:
     expiresInSeconds: 86400
 ```
 
+## Sandbox Python (3.12+) & path-scoped testCommands
+
+```yaml
+configuration:
+  # Point sandboxPython at a Python 3.12+ interpreter matching requires-python >= 3.12
+  # (e.g. an external venv such as E:\develops\JAVA\.venv312\Scripts\python.exe on Windows
+  # or /path/to/.venv312/bin/python on POSIX).
+  sandboxPython: E:\develops\JAVA\.venv312\Scripts\python.exe
+  testCommands:
+    - argv: [npm, test]
+      cwd: apps/dashboard
+      paths: [apps/dashboard/**]
+      timeoutSeconds: 120
+      stage: gate
+    - argv: [npm, run, lint]
+      cwd: apps/dashboard
+      paths: [apps/dashboard/**]
+      timeoutSeconds: 120
+      stage: gate
+    - argv: [npm, run, typecheck]
+      cwd: apps/dashboard
+      paths: [apps/dashboard/**]
+      timeoutSeconds: 120
+      stage: gate
+```
+
+
