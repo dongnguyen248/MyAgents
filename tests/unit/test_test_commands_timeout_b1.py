@@ -64,12 +64,50 @@ def test_checked_test_commands_supports_legacy_and_object_entries() -> None:
         {"argv": ["pytest"], "timeoutSeconds": True},
         {"argv": ["pytest"], "stage": "smoke"},
         {"argv": ["pytest"], "timeout_seconds": 60},
+        {"argv": ["pytest"], "cwd": "../outside"},
+        {"argv": ["pytest"], "cwd": "/abs/path"},
+        {"argv": ["pytest"], "cwd": "C:\\repo"},
+        {"argv": ["pytest"], "cwd": ""},
+        {"argv": ["pytest"], "cwd": "."},
+        {"argv": ["pytest"], "paths": []},
+        {"argv": ["pytest"], "paths": "apps/**"},
+        {"argv": ["pytest"], "paths": ["../escape/**"]},
+        {"argv": ["pytest"], "paths": ["/abs/**"]},
         "pytest -q",
     ],
 )
 def test_checked_test_commands_rejects_invalid_object_fields(bad_entry: Any) -> None:
     with pytest.raises(ValueError):
         checked_test_commands([bad_entry])
+
+
+def test_checked_test_commands_round_trips_cwd_and_paths() -> None:
+    specs = checked_test_commands(
+        [
+            {
+                "argv": ["npm", "test"],
+                "cwd": "./apps/dashboard/",
+                "paths": ["./apps/dashboard/**"],
+                "timeoutSeconds": 120,
+            }
+        ]
+    )
+    assert specs[0] == CommandSpec(
+        argv=("npm", "test"),
+        timeout_seconds=120,
+        stage="gate",
+        cwd="apps/dashboard",
+        paths=("apps/dashboard/**",),
+    )
+    assert serialize_test_commands(specs) == [
+        {
+            "argv": ["npm", "test"],
+            "timeoutSeconds": 120,
+            "stage": "gate",
+            "cwd": "apps/dashboard",
+            "paths": ["apps/dashboard/**"],
+        }
+    ]
 
 
 def test_checked_test_step_timeout_bounds() -> None:

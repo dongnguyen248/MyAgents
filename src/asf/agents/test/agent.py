@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ntpath
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +56,8 @@ MAX_COMMANDS = 20
 MAX_ARG_CHARS = 4096
 MAX_ARGS = 256
 VALID_COMMAND_STAGES = frozenset({"gate", "full", "ci-only"})
-_ALLOWED_COMMAND_KEYS = frozenset({"argv", "timeoutSeconds", "stage"})
+_ALLOWED_COMMAND_KEYS = frozenset({"argv", "timeoutSeconds", "stage", "cwd", "paths"})
+_MAX_COMMAND_PATHS = 50
 
 
 def checked_test_commands(raw: object) -> tuple[CommandSpec, ...]:
@@ -88,16 +90,24 @@ def serialize_test_commands(specs: Sequence[CommandSpec]) -> list[Any]:
     """Serialize CommandSpec sequence back to JSON-compatible project config."""
     serialized: list[Any] = []
     for spec in specs:
-        if spec.timeout_seconds == DEFAULT_COMMAND_TIMEOUT_SECONDS and spec.stage == "gate":
+        if (
+            spec.timeout_seconds == DEFAULT_COMMAND_TIMEOUT_SECONDS
+            and spec.stage == "gate"
+            and spec.cwd is None
+            and not spec.paths
+        ):
             serialized.append(list(spec.argv))
         else:
-            serialized.append(
-                {
-                    "argv": list(spec.argv),
-                    "timeoutSeconds": spec.timeout_seconds,
-                    "stage": spec.stage,
-                }
-            )
+            entry: dict[str, Any] = {
+                "argv": list(spec.argv),
+                "timeoutSeconds": spec.timeout_seconds,
+                "stage": spec.stage,
+            }
+            if spec.cwd is not None:
+                entry["cwd"] = spec.cwd
+            if spec.paths:
+                entry["paths"] = list(spec.paths)
+            serialized.append(entry)
     return serialized
 
 
@@ -123,7 +133,9 @@ def _command_spec(entry: Any) -> CommandSpec:
         raise ValueError(f"Unsupported test command keys: {', '.join(sorted(unknown))}")
     timeout = _checked_command_timeout(entry.get("timeoutSeconds"))
     stage = _checked_command_stage(entry.get("stage"))
-    return _spec_from_argv(entry.get("argv"), timeout, stage)
+    cwd = _checked_command_cwd(entry.get("cwd"))
+    paths = _checked_command_paths(entry.get("paths"))
+    return replace(_spec_from_argv(entry.get("argv"), timeout, stage), cwd=cwd, paths=paths)
 
 
 def _checked_command_timeout(raw: Any) -> int:
@@ -145,6 +157,41 @@ def _checked_command_stage(raw: Any) -> str:
     if not isinstance(raw, str) or raw not in VALID_COMMAND_STAGES:
         raise ValueError("stage must be one of: gate, full, ci-only")
     return raw
+
+
+def _checked_command_cwd(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        raise ValueError("cwd must be a non-empty relative path string")
+    return _normalize_relative_subpath(raw, field="cwd")
+
+
+def _checked_command_paths(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not 1 <= len(raw) <= _MAX_COMMAND_PATHS:
+        raise ValueError(f"paths must be a list of 1 to {_MAX_COMMAND_PATHS} glob strings")
+    return tuple(_normalize_relative_subpath(item, field="paths") for item in raw)
+
+
+def _validate_subpath_token(raw: Any, *, field: str) -> str:
+    if not isinstance(raw, str) or len(raw) > MAX_ARG_CHARS:
+        raise ValueError(f"{field} entries must be bounded strings")
+    stripped = raw.strip()
+    if not stripped or "\x00" in raw:
+        raise ValueError(f"{field} entries must be non-empty without NUL")
+    if ntpath.splitdrive(raw)[0] or raw.startswith(("/", "\\")) or ":" in raw:
+        raise ValueError(f"{field} must be relative to the repository root")
+    return stripped
+
+
+def _normalize_relative_subpath(raw: Any, *, field: str) -> str:
+    stripped = _validate_subpath_token(raw, field=field)
+    norm = stripped.replace("\\", "/").removeprefix("./").rstrip("/")
+    if not norm or norm == "." or ".." in norm.split("/"):
+        raise ValueError(f"{field} must not be empty or contain parent traversal")
+    return norm
 
 
 def _spec_from_argv(argv: Any, timeout_seconds: int, stage: str) -> CommandSpec:
