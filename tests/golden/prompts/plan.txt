@@ -59,3 +59,6 @@ en
 ## Risks & mitigations
 ## Open questions
 ## Revision history
+
+## Output instruction
+Write the implementation plan now following the template above. Return ONLY the plan content; do not greet, explain, or ask questions.

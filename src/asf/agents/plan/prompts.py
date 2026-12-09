@@ -124,6 +124,11 @@ def build_user_message(context: PlanPromptContext) -> str:
         project_context_section(context.project_context, task_stack=stack),
         f"## Template\n{context.template.text}",
         *revision_sections(context.previous_plan, "Previous plan", context.feedback),
+        (
+            "## Output instruction\n"
+            "Write the implementation plan now following the template above. "
+            "Return ONLY the plan content; do not greet, explain, or ask questions."
+        ),
     ]
     return build_design_user_content(sections)
 
