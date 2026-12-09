@@ -195,3 +195,41 @@ def test_global_config_changes_always_fallback_to_full_gate(
     assert res.mode == "full"
     assert res.commands == commands
     assert res.reasons == ("global-config-changed",)
+
+
+def test_path_scoped_command_selection_dashboard_python_mixed_and_unmatched(tmp_path: Path) -> None:
+    pytest_cmd = CommandSpec(argv=("pytest", "-q"))
+    npm_test = CommandSpec(argv=("npm", "test"), cwd="apps/dashboard", paths=("apps/dashboard/**",))
+    npm_lint = CommandSpec(
+        argv=("npm", "run", "lint"), cwd="apps/dashboard", paths=("apps/dashboard/**",)
+    )
+    commands = (pytest_cmd, npm_test, npm_lint)
+
+    dash_only = ChangeSet(
+        changes=[FileChange(path="apps/dashboard/src/Tasks.tsx", operation="modify", content="x\n")]
+    )
+    dash_res = select_impacted_commands(commands, dash_only, tmp_path)
+    assert dash_res.mode == "scoped"
+    assert dash_res.commands == (npm_test, npm_lint)
+    assert dash_res.reasons == ("all-changes-matched-command-paths",)
+
+    py_only = ChangeSet(
+        changes=[FileChange(path="src/asf/api/app.py", operation="modify", content="x = 1\n")]
+    )
+    py_res = select_impacted_commands(commands, py_only, tmp_path)
+    assert py_res.commands == (pytest_cmd,)
+
+    mixed = ChangeSet(
+        changes=[
+            FileChange(path="apps/dashboard/src/Tasks.tsx", operation="modify", content="x\n"),
+            FileChange(path="src/asf/api/app.py", operation="modify", content="x = 1\n"),
+        ]
+    )
+    mixed_res = select_impacted_commands(commands, mixed, tmp_path)
+    assert mixed_res.commands == (pytest_cmd, npm_test, npm_lint)
+
+    unmatched = ChangeSet(
+        changes=[FileChange(path="docs/notes.md", operation="modify", content="hi\n")]
+    )
+    unmatched_res = select_impacted_commands(commands, unmatched, tmp_path)
+    assert unmatched_res.commands == (pytest_cmd,)

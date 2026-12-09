@@ -111,6 +111,15 @@ def _complete_test_pass(engine: Orchestrator, run: WorkflowExecution) -> None:
 
 
 def _has_full_stage_commands(run: WorkflowExecution) -> bool:
+    report_art = run.artifacts.get("TEST_REPORT")
+    report = (
+        report_art.content.get("report")
+        if report_art and isinstance(report_art.content, dict)
+        else None
+    )
+    reasons = report.get("selectionReasons") if isinstance(report, dict) else None
+    if isinstance(reasons, list) and "all-changes-matched-command-paths" in reasons:
+        return False
     project = run.context.get("project")
     commands = project.get("testCommands") if isinstance(project, dict) else None
     if not isinstance(commands, list):

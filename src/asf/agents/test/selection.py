@@ -44,13 +44,27 @@ def select_impacted_commands(
     repo_root: Path | None,
     project_cfg: Mapping[str, Any] | None = None,
 ) -> SelectionResult:
-    """Narrow pytest gate commands to impacted tests when safe; else return full gate."""
+    """Narrow gate commands by command ``paths`` and impacted Python tests."""
     if not commands or not changes.changes:
         return SelectionResult(commands, "full", ("empty-commands-or-changes",))
     if any(_is_global_trigger(c.path) for c in changes.changes):
         return SelectionResult(commands, "full", ("global-config-changed",))
     if _has_unparseable_python_change(changes.changes):
         return SelectionResult(commands, "full", ("unparseable-changed-python",))
+    scoped_selection = _select_by_command_paths(commands, changes)
+    if scoped_selection is not None:
+        return scoped_selection
+    default_cmds = tuple(c for c in commands if not c.paths)
+    active_cmds = default_cmds or commands
+    return _narrow_default_commands(active_cmds, changes, repo_root, project_cfg)
+
+
+def _narrow_default_commands(
+    commands: tuple[CommandSpec, ...],
+    changes: ChangeSet,
+    repo_root: Path | None,
+    project_cfg: Mapping[str, Any] | None,
+) -> SelectionResult:
     cfg = project_cfg or {}
     targets, reasons = _collect_targets(changes, repo_root, cfg)
     if not targets:
@@ -59,6 +73,57 @@ def select_impacted_commands(
     if scoped is None:
         return SelectionResult(commands, "full", ("non-pytest-commands-fallback",))
     return SelectionResult(scoped, "scoped", tuple(reasons), tuple(targets))
+
+
+def _path_matches_any(path: str, patterns: tuple[str, ...]) -> bool:
+    norm = path.replace("\\", "/").lstrip("./")
+    for pat in patterns:
+        if pat.endswith("/**"):
+            prefix = pat[:-3]
+            if norm == prefix or norm.startswith(f"{prefix}/"):
+                return True
+        if fnmatch(norm, pat):
+            return True
+    return False
+
+
+def _matches_any_command(path: str, commands: tuple[CommandSpec, ...]) -> bool:
+    return any(_path_matches_any(path, cmd.paths) for cmd in commands)
+
+
+def _matched_scoped_commands(
+    scoped_cmds: tuple[CommandSpec, ...],
+    changed_paths: tuple[str, ...],
+) -> tuple[CommandSpec, ...]:
+    return tuple(
+        c for c in scoped_cmds if any(_path_matches_any(p, c.paths) for p in changed_paths)
+    )
+
+
+def _select_by_command_paths(
+    commands: tuple[CommandSpec, ...],
+    changes: ChangeSet,
+) -> SelectionResult | None:
+    scoped_cmds = tuple(c for c in commands if c.paths)
+    if not scoped_cmds:
+        return None
+    changed_paths = tuple(c.path.replace("\\", "/").lstrip("./") for c in changes.changes)
+    matched_scoped = _matched_scoped_commands(scoped_cmds, changed_paths)
+    if not matched_scoped:
+        return None
+    if all(_matches_any_command(p, scoped_cmds) for p in changed_paths):
+        return SelectionResult(
+            matched_scoped,
+            "scoped",
+            ("all-changes-matched-command-paths",),
+            changed_paths[:_MAX_SCOPED_TARGETS],
+        )
+    default_cmds = tuple(c for c in commands if not c.paths)
+    return SelectionResult(
+        (*default_cmds, *matched_scoped),
+        "full",
+        ("mixed-changes-include-path-commands",),
+    )
 
 
 def _has_unparseable_python_change(changes: tuple[FileChange, ...] | list[FileChange]) -> bool:
