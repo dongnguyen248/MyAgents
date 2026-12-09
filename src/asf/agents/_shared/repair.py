@@ -49,6 +49,7 @@ from asf.tools.changeset import ChangeSet
 
 __all__ = [
     "CodeGenerationCall",
+    "EDIT_BLOCKS_FORMAT_NAME",
     "RepairableOutputError",
     "SyntaxGateStats",
     "enrich_parse_error",
@@ -64,6 +65,7 @@ _SYNTAX_GATE_ATTR = "__syntax_gate__"
 # The bad reply is echoed back truncated: enough for the model to
 # see what it produced, bounded so the repair call stays cheap.
 MAX_REPAIR_REPLY_CHARS = 8000
+EDIT_BLOCKS_FORMAT_NAME = "edit blocks"
 
 
 class RepairableOutputError(Exception):
@@ -289,7 +291,7 @@ def _repair_user_content(call: CodeGenerationCall, error: RepairableOutputError)
         "    return 1\n"
         ">>>>>>> FILE\n"
         "````\n"
-        if call.format_name == "edit blocks"
+        if call.format_name == EDIT_BLOCKS_FORMAT_NAME
         else ""
     )
     return (

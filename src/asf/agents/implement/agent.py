@@ -18,6 +18,7 @@ from asf.agents._shared.model_errors import invalid_response
 from asf.agents._shared.parsing import parse_json
 from asf.agents._shared.paths import validate_relative_path
 from asf.agents._shared.repair import (
+    EDIT_BLOCKS_FORMAT_NAME,
     CodeGenerationCall,
     RepairableOutputError,
     run_code_generation_with_telemetry,
@@ -285,7 +286,9 @@ class ImplementAgent(BaseAgent):
                 request=model_request,
                 parse=lambda response: self._parse_reply(run, response, stats),
                 repair_attempts=self._settings.repair_attempts,
-                format_name="edit-block" if self._settings.edit_format == "blocks" else "JSON",
+                format_name=(
+                    EDIT_BLOCKS_FORMAT_NAME if self._settings.edit_format == "blocks" else "JSON"
+                ),
                 syntax_stats=stats,
             ),
             request,
