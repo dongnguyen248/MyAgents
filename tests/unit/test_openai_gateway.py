@@ -270,3 +270,74 @@ def test_no_conversation_key_without_an_agent_step():
     _gateway(transport).complete(_request())
 
     assert "user" not in transport.calls[0]["body"]
+
+
+class _SequenceTransport:
+    def __init__(self, *items: object) -> None:
+        self._items = list(items)
+
+    def post(self, url, *, headers, body, timeout_seconds):  # noqa: ANN001, ANN202
+        item = self._items.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        status, payload = item  # type: ignore[misc]
+        return status, {}, json.dumps(payload).encode()
+
+
+def test_gateway_logs_attempts_and_retries_without_leaking_secrets(caplog):
+    import logging
+
+    err = ModelGatewayError("LLM_TIMEOUT", "timed out")
+    ok = {"choices": [{"message": {"content": "SECRET_REPLY_BODY"}, "finish_reason": "stop"}]}
+    transport = _SequenceTransport(err, (200, ok))
+    gw = OpenAICompatibleGateway(
+        base_url="https://api.example.com/v1",
+        model="gpt-4o",
+        api_key="sk-secret-key-xyz",
+        transport=transport,
+        max_retries=1,
+        sleep=lambda _s: None,
+        rand=lambda _a, _b: 0.5,
+    )
+    req = ModelRequest(
+        messages=[ModelMessage(role="user", content="SECRET_PROMPT_BODY")],
+        metadata={"agentId": "agent-spec", "requestId": "req-log-1"},
+    )
+    with caplog.at_level(logging.INFO, logger="asf.integrations.llm"):
+        res = gw.complete(req)
+    assert res.content == "SECRET_REPLY_BODY"
+    logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "agent=agent-spec" in logs
+    assert "requestId=req-log-1" in logs
+    assert "attempt=1" in logs and "outcome=timeout" in logs
+    assert "LLM retry:" in logs and "reason=LLM_TIMEOUT" in logs and "backoff=" in logs
+    assert "attempt=2" in logs and "outcome=ok" in logs
+    assert "SECRET_PROMPT_BODY" not in logs
+    assert "SECRET_REPLY_BODY" not in logs
+    assert "sk-secret-key-xyz" not in logs
+
+
+def test_gateway_trace_dir_disabled_by_default_and_masks_key_when_enabled(tmp_path, monkeypatch):
+    ok = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    transport = FakeTransport(200, ok)
+    req = ModelRequest(
+        messages=[ModelMessage(role="user", content="hi")],
+        metadata={"agentId": "agent-spec", "requestId": "req-trace-1"},
+    )
+    monkeypatch.delenv("ASF_LLM_TRACE_DIR", raising=False)
+    _gateway(transport).complete(req)
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.setenv("ASF_LLM_TRACE_DIR", str(tmp_path))
+    gw = OpenAICompatibleGateway(
+        base_url="https://api.example.com/v1",
+        model="gpt-4o",
+        api_key="sk-secret-trace-999",
+        transport=transport,
+    )
+    gw.complete(req)
+    files = list(tmp_path.glob("*.json"))
+    assert len(files) == 1
+    raw_trace = files[0].read_text(encoding="utf-8")
+    assert "sk-secret-trace-999" not in raw_trace
+    assert "Bearer ***" in raw_trace

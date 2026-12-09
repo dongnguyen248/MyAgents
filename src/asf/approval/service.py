@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
+from typing import Any
 
 from asf.approval.errors import ApprovalError
 from asf.approval.models import (
@@ -222,6 +223,23 @@ class ApprovalService:
 
         cancelled_req = req.model_copy(update={"status": "CANCELLED"})
         return self._repository.update(cancelled_req)
+
+    def append_comment(
+        self,
+        approval_id: str,
+        comment: Mapping[str, Any],
+        *,
+        metadata_updates: Mapping[str, Any] | None = None,
+    ) -> ApprovalRequest:
+        """Append a comment and optional metadata onto an existing request."""
+        req = self.get(approval_id)
+        meta = dict(req.metadata)
+        comments = list(meta.get("comments") or [])
+        comments.append(dict(comment))
+        meta["comments"] = comments
+        if metadata_updates:
+            meta.update(metadata_updates)
+        return self._repository.update(req.model_copy(update={"metadata": meta}))
 
     def expire_due(self, now: datetime) -> list[ApprovalRequest]:
         _require_aware_datetime(now, "now")

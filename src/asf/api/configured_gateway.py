@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 
 from asf.common.constants.llm import (
     DEFAULT_GITHUB_MODELS_BASE_URL,
+    DEFAULT_LLM_MAX_RETRIES,
     DEFAULT_LLM_TIMEOUT_SECONDS,
     DEFAULT_META_BASE_URL,
     DEFAULT_OPENAI_BASE_URL,
@@ -59,21 +60,33 @@ def build_configured_gateway(
         )
     injected = _header_transport(settings, transport, provider)
     timeout = _profile_timeout(settings)
+    args = _GatewayArgs(model, api_key, injected, timeout)
     if provider == "gemini":
-        return _build_gemini(settings, _GatewayArgs(model, api_key, injected, timeout))
+        return _build_gemini(settings, args)
+    gateway = _build_openai(settings, args, transport, _profile_max_retries(settings))
+    return wrap_prompt_style(gateway, settings)
+
+
+def _build_openai(
+    settings: Mapping[str, Any],
+    args: _GatewayArgs,
+    transport: HttpTransport | None,
+    max_retries: int | None,
+) -> OpenAICompatibleGateway:
+    provider = settings.get("provider", "scripted")
     base_url = (settings.get("baseUrl") or "").strip() or DEFAULT_BASE_URLS.get(provider, "")
-    gateway = OpenAICompatibleGateway(
+    return OpenAICompatibleGateway(
         base_url=base_url,
-        model=model,
-        api_key=api_key,
-        transport=injected if injected is not None else transport,
-        timeout_seconds=timeout if timeout is not None else _DEFAULT_TIMEOUT_SECONDS,
+        model=args.model,
+        api_key=args.api_key,
+        transport=args.injected if args.injected is not None else transport,
+        timeout_seconds=args.timeout if args.timeout is not None else _DEFAULT_TIMEOUT_SECONDS,
+        max_retries=max_retries if max_retries is not None else DEFAULT_LLM_MAX_RETRIES,
         # Anthropic's OpenAI-compatible endpoint understands
         # cache_control content parts; enable the agents' cache
         # prefix hint only there.
         prompt_cache="anthropic" in base_url,
     )
-    return wrap_prompt_style(gateway, settings)
 
 
 def _profile_timeout(settings: Mapping[str, Any]) -> float | None:
@@ -81,6 +94,13 @@ def _profile_timeout(settings: Mapping[str, Any]) -> float | None:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
         return None
     return float(raw)
+
+
+def _profile_max_retries(settings: Mapping[str, Any]) -> int | None:
+    raw = settings.get("maxRetries")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return None
+    return raw
 
 
 def _header_transport(

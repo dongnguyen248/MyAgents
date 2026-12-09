@@ -93,6 +93,11 @@ def build_user_message(context: SpecPromptContext) -> str:
         project_context_section(context.project_context, task_stack=stack),
         f"## Template\n{context.template.text}",
         *revision_sections(context.previous_spec, "Previous specification", context.feedback),
+        (
+            "## Output instruction\n"
+            "Write the specification now following the template above. "
+            "Return ONLY the specification content; do not greet, explain, or ask questions."
+        ),
     ]
     return build_design_user_content(sections)
 

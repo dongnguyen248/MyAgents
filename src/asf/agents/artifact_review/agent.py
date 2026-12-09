@@ -11,7 +11,13 @@ from asf.agents._shared.model_call import call_model
 from asf.agents._shared.model_errors import invalid_response
 from asf.agents._shared.response_diagnostics import diagnostic_details, evidence_for
 from asf.agents._shared.routing import tier_metadata
-from asf.agents.artifact_review.checks import DEFAULT_MAX_TASKS, run_mechanical_checks
+from asf.agents.artifact_review.checks import (
+    DEFAULT_MAX_TASKS,
+    markdown_text,
+    requirement_ids,
+    run_mechanical_checks,
+    split_sections,
+)
 from asf.agents.artifact_review.path_checks import check_task_target_roots
 from asf.agents.artifact_review.prompts import (
     MAX_FINDINGS,
@@ -40,6 +46,10 @@ from asf.agents.artifact_review.verdict import (
     merge_findings,
 )
 from asf.agents.base import AgentRuntime, BaseAgent, Issue
+from asf.common.constants.workflow import (
+    SMALL_SPEC_MAX_CHARS,
+    SMALL_SPEC_MAX_REQUIREMENTS,
+)
 from asf.contracts.models import (
     AgentMetadata,
     AgentRequest,
@@ -58,6 +68,7 @@ SEVERITY_ORDER = ("BLOCKER", "MAJOR", "MINOR", "NIT")
 MECHANICAL_SUMMARY = (
     "Mechanical checks found blocking problems; the AI review was skipped for this round."
 )
+SMALL_SPEC_AUTO_APPROVE_SUMMARY = "auto-approved: small spec, mechanical checks passed"
 
 
 @dataclass(frozen=True)
@@ -127,12 +138,9 @@ class ArtifactReviewAgent(BaseAgent):
             target.stage, target.artifact, upstream, max_tasks=self._settings.max_tasks
         )
         mechanical = _apply_task_root_checks(request, target, mechanical)
-        if any(finding.severity == "BLOCKER" for finding in mechanical):
-            content = ArtifactReviewContent(
-                findings=mechanical,
-                summary=_mechanical_summary(mechanical),
-            )
-            return self._assemble(request, target, content)
+        short_circuit = _short_circuit_content(request, target, mechanical)
+        if short_circuit is not None:
+            return self._assemble(request, target, short_circuit)
         messages = build_artifact_review_messages(
             prompts=self._settings.prompts,
             request=request,
@@ -329,3 +337,34 @@ def _parse_review(response: ModelResponse, request: AgentRequest) -> ArtifactRev
         f"Artifact review response does not match the required schema: {reason}",
         details=details,
     )
+
+
+def _short_circuit_content(
+    request: AgentRequest, target: ReviewTarget, mechanical: list[Finding]
+) -> ArtifactReviewContent | None:
+    if any(finding.severity == "BLOCKER" for finding in mechanical):
+        return ArtifactReviewContent(
+            findings=mechanical,
+            summary=_mechanical_summary(mechanical),
+        )
+    if _should_auto_approve_small_spec(request, target, mechanical):
+        return ArtifactReviewContent(
+            findings=[],
+            summary=SMALL_SPEC_AUTO_APPROVE_SUMMARY,
+        )
+    return None
+
+
+def _should_auto_approve_small_spec(
+    request: AgentRequest, target: ReviewTarget, mechanical: list[Finding]
+) -> bool:
+    if target.stage != "spec" or mechanical:
+        return False
+    if bool(request.context.get("highRisk")):
+        return False
+    text = markdown_text(target.artifact)
+    if len(text) > SMALL_SPEC_MAX_CHARS:
+        return False
+    sections = split_sections(text)
+    ids = requirement_ids(sections.get("Functional requirements", ""))
+    return len(ids) <= SMALL_SPEC_MAX_REQUIREMENTS

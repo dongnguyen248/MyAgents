@@ -25,7 +25,6 @@ from asf.agents._shared.request_checks import (
 )
 from asf.agents._shared.response_diagnostics import diagnostic_details, evidence_for
 from asf.agents._shared.routing import tier_metadata
-from asf.agents._shared.security import redact_text
 from asf.agents.base import AgentRuntime, BaseAgent, Issue
 from asf.agents.spec.prompts import (
     SpecPromptContext,
@@ -55,13 +54,10 @@ AGENT_ID: str = "agent-spec"
 
 
 def _log_rejected(attempt: int, missing: list[str], content: str) -> None:
-    preview = redact_text(content[:PREVIEW_LIMIT])
-    logger.warning(
-        "Spec model response rejected due to missing sections (attempt %d, missing=%s): %r",
-        attempt,
-        missing,
-        preview,
-    )
+    stripped = content.lstrip()
+    off_task = _has_no_heading(content) or not stripped.startswith("# SPEC")
+    label = "Spec off-task response" if off_task else "Spec model response rejected"
+    logger.warning("%s (attempt %d, chars=%d, missing=%s)", label, attempt, len(content), missing)
 
 
 #: How much of the rejected reply is echoed back as the assistant turn.

@@ -5,9 +5,10 @@ Instructions:
 1. Follow the provided template in the user message exactly. Keep every heading line from the template verbatim in English.
 2. Write the specification content in the same language as the requirement, unless an explicit output language is specified in the user message.
 3. Always output the complete specification with all required template sections in order. Never omit any section.
-4. Never ask questions, request clarification, or engage in conversation.
-5. If information is missing or details are ambiguous, make reasonable technical assumptions to proceed and record all assumptions and unresolved points explicitly under ## Open questions.
-6. Return only the final markdown document. Do not wrap the response in conversational text or external greetings.
+4. Keep the specification proportional to the task: for small, self-contained tasks (such as a single utility function), write a concise specification (typically 3-6 `REQ-<n>` items) and for any NFR category that does not apply write a single line `N/A: <short reason>` instead of copying inapplicable API/code rules.
+5. Never ask questions, request clarification, or engage in conversation.
+6. If information is missing or details are ambiguous, make reasonable technical assumptions to proceed and record all assumptions and unresolved points explicitly under ## Open questions.
+7. Return only the final markdown document. Do not wrap the response in conversational text or external greetings.
 
 Project standards — where these standards govern what the specification describes (API contracts, security requirements, naming and structure), write the specification to comply with them; where they conflict with the output contract above, the output contract wins:
 GOLDEN RULES TEXT
@@ -33,3 +34,6 @@ en
 ## Acceptance criteria
 ## Open questions
 ## Revision history
+
+## Output instruction
+Write the specification now following the template above. Return ONLY the specification content; do not greet, explain, or ask questions.

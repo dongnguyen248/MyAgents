@@ -32,6 +32,12 @@ DEFAULT_GEMINI_TIMEOUT_SECONDS: Final[float] = 120.0
 # Default retry count for transient LLM HTTP errors (count, request)
 DEFAULT_LLM_MAX_RETRIES: Final[int] = 2
 
+# Minimum per-agent maxRetries allowed in settings (count, config)
+MIN_LLM_MAX_RETRIES: Final[int] = 0
+
+# Maximum per-agent maxRetries allowed in settings (count, config)
+MAX_LLM_MAX_RETRIES: Final[int] = 5
+
 # Minimum per-agent connection timeout allowed in settings (seconds, config)
 MIN_LLM_TIMEOUT_SECONDS: Final[int] = 1
 

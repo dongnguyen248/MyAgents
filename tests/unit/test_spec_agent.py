@@ -676,3 +676,21 @@ class SpecAgentTests(unittest.TestCase):
         self.assertEqual(res.status, "FAILED")
         self.assertEqual(res.errors[0].code, "LLM_TIMEOUT")
         self.assertEqual(len(gateway.requests), 1)
+
+    def test_off_task_response_logs_off_task_with_char_count(self):
+        chat_reply = "Do you want me to draft that SPEC here in chat?"
+        agent, _ = self._make_agent([chat_reply, chat_reply, self.valid_reply])
+        with self.assertLogs("asf.agents.spec.agent", level="WARNING") as log_ctx:
+            res = agent.execute(self._make_request())
+        self.assertEqual(res.status, "SUCCESS")
+        log_text = "\n".join(log_ctx.output)
+        self.assertIn("off-task response", log_text)
+        self.assertIn(f"chars={len(chat_reply)}", log_text)
+
+    def test_user_message_ends_with_closing_output_instruction(self):
+        agent, gateway = self._make_agent([self.valid_reply])
+        res = agent.execute(self._make_request())
+        self.assertEqual(res.status, "SUCCESS")
+        user_msg = gateway.requests[0].messages[1].content
+        self.assertIn("## Output instruction", user_msg)
+        self.assertTrue(user_msg.rstrip().endswith("do not greet, explain, or ask questions."))

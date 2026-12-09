@@ -29,6 +29,7 @@ from asf.agents.artifact_review.verdict import (
     detect_stagnation,
 )
 from asf.approval.mode import ResolvedApproval
+from asf.approval.models import AI_REVIEWER
 from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult, PlatformError
 from asf.orchestrator.ai_review import (
@@ -62,6 +63,15 @@ class RoundState:
 
 
 _UNREADABLE_RESULT_COMMENT = "AI reviewer returned an unreadable result; escalating to a human."
+
+_FALLBACK_ERROR_CODES = frozenset(
+    {
+        "LLM_TIMEOUT",
+        "INTEGRATION_UNAVAILABLE",
+        "LLM_INVALID_RESPONSE",
+        "REVIEWER_SCHEMA_EXHAUSTED",
+    }
+)
 
 #: Cap for the reviewer error message carried on the escalation
 #: event: long enough to name the fix, short enough for a panel.
@@ -176,21 +186,56 @@ class AiReviewApply:
         return True
 
     def _escalate_unreadable(self, run: WorkflowExecution, step: WorkflowStepDef) -> None:
+        self._fallback_to_human(run, step, "REVIEWER_SCHEMA_EXHAUSTED", _UNREADABLE_RESULT_COMMENT)
+
+    def _block_no_approval(self, run: WorkflowExecution, code: str, detail: str) -> None:
         block_run(
             self._engine,
             run,
             BlockDetails(
                 reason=BlockedReason.REVIEWER_SCHEMA_EXHAUSTED,
-                code="LLM_INVALID_RESPONSE",
-                message=_UNREADABLE_RESULT_COMMENT,
+                code=code,
+                message=redact_text(detail)[:_ERROR_MESSAGE_LIMIT],
                 category="AGENT",
             ),
+        )
+
+    def _fallback_to_human(
+        self, run: WorkflowExecution, step: WorkflowStepDef, code: str, detail: str
+    ) -> None:
+        if run.approval_id is None:
+            self._block_no_approval(run, code, detail)
+            return
+        now = self._engine._now()
+        reason_text = redact_text(detail)[:_ERROR_MESSAGE_LIMIT]
+        comment = {
+            "author": AI_REVIEWER,
+            "at": now.isoformat(),
+            "text": f"AI review fallback to human ({code} at {now.isoformat()}): {reason_text}",
+        }
+        service, _ = self._engine._approval_dependencies()
+        service.append_comment(
+            run.approval_id,
+            comment,
+            metadata_updates={
+                "aiReviewFallback": {"code": code, "at": now.isoformat(), "reason": reason_text}
+            },
+        )
+        run.retry_at = None
+        self._engine._event(
+            run,
+            "AI_REVIEW_FALLBACK_TO_HUMAN",
+            f"AI review of {step.name} fell back to human approval ({code})",
+            metadata={"stepId": step.id, "stage": step.stage.lower(), "code": code},
         )
 
     def _apply_failure(
         self, run: WorkflowExecution, step: WorkflowStepDef, result: AgentResult
     ) -> None:
         first = result.errors[0] if result.errors else None
+        if first is not None and first.code in _FALLBACK_ERROR_CODES:
+            self._fallback_to_human(run, step, first.code, first.message)
+            return
         summary = "; ".join(
             f"{error.code}: {redact_text(error.message)}" for error in result.errors
         )

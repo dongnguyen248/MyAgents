@@ -68,17 +68,21 @@ def test_old_run_snapshot_loads_without_definition_or_settings_mismatch() -> Non
 
 
 def test_tick_blocked_stamps_finished_at_survives_reload_and_is_stable() -> None:
+    from asf.models.errors import ModelGatewayError
+    from tests.unit.test_ai_review_stage import _drive_reviewer_failure, _RaisingModels
+
     steps = [gated("spec", "spec", "SPEC", [])]
     harness = Harness(
-        steps, replies=["not json", "still not json", "nope"], contents=full_contents()
+        steps,
+        replies=[],
+        contents=full_contents(),
+        gateway_wrapper=lambda _inner: _RaisingModels(
+            ModelGatewayError("LLM_MODEL_NOT_SUPPORTED", "bad model")
+        ),
     )
-    run = harness.start()
-    harness.engine.tick(run.id)  # producer -> SPEC_REVIEW
-    harness.engine.tick(run.id)  # bounded repair exhausts -> BLOCKED
-
-    blocked = harness.engine.get(run.id)
+    blocked = _drive_reviewer_failure(harness)
     assert blocked.state.stage == "BLOCKED"
-    assert blocked.blocked_reason == "REVIEWER_SCHEMA_EXHAUSTED"
+    assert blocked.blocked_reason == "PROVIDER_UNAVAILABLE"
     first_finished = blocked.finished_at
     assert first_finished is not None
 

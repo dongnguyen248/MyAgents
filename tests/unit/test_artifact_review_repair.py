@@ -56,6 +56,7 @@ def _review_request() -> AgentRequest:
         workflow_id="wf-1",
         agent_id="agent-artifact-review",
         input={"stage": "spec", "round": 1},
+        context={"highRisk": True},
         artifacts=[
             Artifact(
                 id="art-spec-1",
@@ -139,8 +140,10 @@ def test_schema_exhausted_blocks_run_without_pass_or_severity_remap() -> None:
     harness.engine.tick(run.id)  # primary + 2 repairs all invalid -> BLOCKED
 
     run = harness.engine.get(run.id)
-    assert run.state.stage == "BLOCKED"
-    assert run.blocked_reason == "REVIEWER_SCHEMA_EXHAUSTED"
+    assert run.state.stage == "SPEC_REVIEW"
+    req = harness.engine.pending_approval(run.id)
+    assert req.status == "PENDING"
+    assert req.metadata["aiReviewFallback"]["code"] == "LLM_INVALID_RESPONSE"
     assert "SPEC" in run.artifacts
     assert all(d.decision != "APPROVED" for d in harness.decisions())
 

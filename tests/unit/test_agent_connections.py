@@ -445,3 +445,39 @@ def test_save_reload_and_wire_request_uses_agent_own_key(tmp_path: Path):
     review_call = transport.calls[1]
     assert review_call["url"] == "https://shared.example/v1/chat/completions"
     assert review_call["headers"]["Authorization"] == "Bearer shared-secret-0001"
+
+
+def test_max_retries_per_agent_is_validated_persisted_and_wired_to_gateway(tmp_path: Path):
+    from asf.api.configured_gateway import build_configured_gateway
+
+    settings = _settings(tmp_path)
+    settings.update(
+        {
+            "agentConnections": {
+                "spec": {"timeoutSeconds": 150, "maxRetries": 1},
+            }
+        }
+    )
+    reloaded = ModelSettings(settings._path)
+    assert reloaded.public()["agentConnections"]["spec"]["maxRetries"] == 1
+    spec_eff = reloaded.effective_settings("spec")
+    assert spec_eff["maxRetries"] == 1
+    gw = build_configured_gateway(spec_eff)
+    assert gw is not None
+    assert gw._max_retries == 1  # type: ignore[attr-defined]
+
+    for bad in (-1, 99, True, "1"):
+        with pytest.raises(ValueError, match="maxRetries"):
+            settings.update({"agentConnections": {"spec": {"maxRetries": bad}}})
+
+
+def test_missing_max_retries_defaults_to_backward_compatible_two(tmp_path: Path):
+    from asf.api.configured_gateway import build_configured_gateway
+    from asf.common.constants.llm import DEFAULT_LLM_MAX_RETRIES
+
+    settings = _settings(tmp_path)
+    review_eff = settings.effective_settings("artifact-review")
+    assert review_eff["maxRetries"] is None
+    gw = build_configured_gateway(review_eff)
+    assert gw is not None
+    assert gw._max_retries == DEFAULT_LLM_MAX_RETRIES  # type: ignore[attr-defined]

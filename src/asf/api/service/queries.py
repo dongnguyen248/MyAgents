@@ -1118,6 +1118,14 @@ class QueriesMixin(QueueMixin):
                 return line.strip().lstrip("#").strip()
         return ""
 
+    @staticmethod
+    def _approval_comments(request: Any) -> list[Any]:
+        metadata = getattr(request, "metadata", None)
+        if not isinstance(metadata, Mapping):
+            return []
+        comments = metadata.get("comments")
+        return list(comments) if isinstance(comments, list) else []
+
     def _approval_view(self, run: WorkflowExecution, request: Any) -> dict[str, Any]:
         artifact = run.artifact_history.get(request.artifact_id)
         step_id = (request.metadata or {}).get("stepId")
@@ -1145,7 +1153,7 @@ class QueriesMixin(QueueMixin):
             "requestedByAgentId": requested_by,
             "artifact": artifact_name,
             "summary": self._artifact_summary(artifact),
-            "comments": [],
+            "comments": self._approval_comments(request),
             **approval_view_fields(run, request, step),
         }
         content = self._artifact_text(artifact)

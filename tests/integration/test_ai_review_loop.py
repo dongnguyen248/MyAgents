@@ -41,13 +41,14 @@ from tests.unit.test_agent_base import DummyAgent
 from tests.unit.test_ai_review_stage import (
     APPROVE_REPLY,
     RESOLVED_REPLY,
+    REVIEWED_SPEC,
     Harness,
     gated,
     md,
     plain,
     rc_reply,
 )
-from tests.unit.test_artifact_review_checks import GOOD_PLAN, GOOD_SPEC
+from tests.unit.test_artifact_review_checks import GOOD_PLAN
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES_DIR = REPO_ROOT / "templates"
@@ -75,7 +76,7 @@ def test_real_spec_agent_receives_the_findings_in_its_prompt() -> None:
     def clock() -> datetime:
         return NOW
 
-    spec_gateway = RecordingGateway([GOOD_SPEC, GOOD_SPEC])
+    spec_gateway = RecordingGateway([REVIEWED_SPEC, REVIEWED_SPEC])
     spec_runtime = AgentRuntime(models=spec_gateway, clock=clock, new_id=new_id)
     reviewer_runtime = AgentRuntime(
         models=ScriptedModelGateway([rc_reply(), RESOLVED_REPLY]),
@@ -159,7 +160,7 @@ def _profile(project_id: str, approval: dict[str, Any]) -> ProjectProfile:
 
 def test_run_started_from_a_real_profile_honours_its_approval_mode() -> None:
     steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents)
     projects = {
         "ai-proj": _profile("ai-proj", {"mode": "ai"}),
@@ -193,7 +194,7 @@ def test_adopt_orphans_resumes_ai_review_but_not_human_or_escalated() -> None:
         gated("spec", "spec", "SPEC", [], max_revisions=1),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)] * 3, "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)] * 3, "plan": [md(GOOD_PLAN)]}
     replies = [rc_reply(), rc_reply("STILL_OPEN"), APPROVE_REPLY]
     harness = Harness(steps, replies=replies, contents=contents)
     engine = harness.engine
@@ -247,7 +248,7 @@ def _escalated_service(replies: list[str]) -> tuple[Harness, FactoryService, Any
         gated("spec", "spec", "SPEC", [], max_revisions=1),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=replies, contents=contents)
     # Escalation is opt-in: the product default accepts the artifact with
     # the open findings as warnings instead of waiting for a human.
@@ -324,7 +325,7 @@ def test_waiting_block_describes_an_ai_review_in_progress() -> None:
         gated("spec", "spec", "SPEC", [], max_revisions=4),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(
         steps, replies=[APPROVE_REPLY], contents=contents, gateway_wrapper=BlockingGateway
     )
@@ -357,7 +358,7 @@ def test_run_reviews_view_groups_rounds_per_stage() -> None:
         gated("spec", "spec", "SPEC", [], max_revisions=3),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[rc_reply(), RESOLVED_REPLY], contents=contents)
     projects = {"ai-proj": _profile("ai-proj", {"mode": "ai"})}
     service = FactoryService(
@@ -412,7 +413,7 @@ def test_manual_ticks_never_double_dispatch_a_reviewer_round() -> None:
         gated("spec", "spec", "SPEC", [], max_revisions=4),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents, gateway_wrapper=wrap)
     projects = {"ai-proj": _profile("ai-proj", {"mode": "ai"})}
     service = FactoryService(

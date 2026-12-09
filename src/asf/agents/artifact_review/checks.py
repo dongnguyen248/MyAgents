@@ -8,11 +8,11 @@ pinned against those files by a unit test.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 
 from asf.agents.artifact_review.collector import (
     MAX_MECHANICAL_FINDINGS,
-    REQ_ID_PATTERN,
     Collector,
     Issue,
     markdown_text,
@@ -36,6 +36,7 @@ __all__ = [
 ]
 
 MAX_ARTIFACT_CHARS = MAX_ARTIFACT_REVIEW_INPUT_CHARS
+_REQ_DEF_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|#+\s+)?(?:\*\*)?(REQ-\d+)\b")
 
 SPEC_SECTIONS = (
     "Background / Goal",
@@ -206,15 +207,23 @@ def _check_spec(collector: Collector, text: str) -> None:
 
 
 def _check_duplicate_requirements(collector: Collector, functional: str) -> None:
-    defined = REQ_ID_PATTERN.findall(functional)
-    for duplicate in sorted({item for item in defined if defined.count(item) > 1}):
+    positions: dict[str, list[int]] = {}
+    for line_no, line in enumerate(functional.splitlines(), start=1):
+        match = _REQ_DEF_RE.match(line)
+        if match is not None:
+            positions.setdefault(match.group(1), []).append(line_no)
+    for duplicate in sorted(req for req, lines in positions.items() if len(lines) > 1):
+        line_list = ", ".join(str(n) for n in positions[duplicate])
         collector.add(
             Issue(
                 "BLOCKER",
                 "CONSISTENCY",
                 duplicate,
-                f"Requirement id {duplicate} is defined more than once.",
-                f"Keep exactly one definition of {duplicate}.",
+                f"Requirement id {duplicate} is defined more than once (lines {line_list}).",
+                (
+                    f"Keep one definition of {duplicate}, renumber duplicates, "
+                    "and update Acceptance criteria."
+                ),
                 "dup-req",
                 (duplicate,),
             )

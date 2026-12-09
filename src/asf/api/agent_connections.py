@@ -38,7 +38,9 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from asf.common.constants.llm import (
+    MAX_LLM_MAX_RETRIES,
     MAX_LLM_TIMEOUT_SECONDS,
+    MIN_LLM_MAX_RETRIES,
     MIN_LLM_TIMEOUT_SECONDS,
 )
 from asf.integrations.conversational_prompt import (
@@ -74,7 +76,7 @@ RESERVED_HEADERS = frozenset({"authorization", "content-type", "host", "x-goog-a
 
 _HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _PROFILE_FIELDS = frozenset(
-    {"provider", "baseUrl", "apiKey", "headers", "timeoutSeconds", "promptStyle"}
+    {"provider", "baseUrl", "apiKey", "headers", "timeoutSeconds", "maxRetries", "promptStyle"}
 )
 
 type Profile = dict[str, Any]
@@ -87,6 +89,7 @@ def _empty_profile() -> Profile:
         "apiKey": "",
         "headers": {},
         "timeoutSeconds": None,
+        "maxRetries": None,
         "promptStyle": DEFAULT_PROMPT_STYLE,
     }
 
@@ -98,6 +101,7 @@ def _is_empty(profile: Profile) -> bool:
         or profile["apiKey"]
         or profile["headers"]
         or profile["timeoutSeconds"] is not None
+        or profile.get("maxRetries") is not None
         or profile.get("promptStyle", DEFAULT_PROMPT_STYLE) != DEFAULT_PROMPT_STYLE
     )
 
@@ -134,6 +138,7 @@ def _sanitize_profile(raw: Mapping[str, Any], providers: Collection[str]) -> Pro
         profile["provider"] = ""
     profile["headers"] = _sanitize_headers(raw.get("headers"))
     profile["timeoutSeconds"] = _sanitize_timeout(raw.get("timeoutSeconds"))
+    profile["maxRetries"] = _sanitize_max_retries(raw.get("maxRetries"))
     try:
         profile["promptStyle"] = validated_prompt_style(raw.get("promptStyle"))
     except ValueError:
@@ -155,6 +160,14 @@ def _sanitize_timeout(raw: Any) -> int | None:
     if isinstance(raw, bool) or not isinstance(raw, int):
         return None
     if MIN_TIMEOUT_SECONDS <= raw <= MAX_TIMEOUT_SECONDS:
+        return raw
+    return None
+
+
+def _sanitize_max_retries(raw: Any) -> int | None:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    if MIN_LLM_MAX_RETRIES <= raw <= MAX_LLM_MAX_RETRIES:
         return raw
     return None
 
@@ -220,6 +233,8 @@ def _clean_profile(
         profile["headers"] = _clean_headers(name, raw["headers"])
     if "timeoutSeconds" in raw:
         profile["timeoutSeconds"] = _clean_timeout(name, raw["timeoutSeconds"])
+    if "maxRetries" in raw:
+        profile["maxRetries"] = _clean_max_retries(name, raw["maxRetries"])
     if "promptStyle" in raw:
         profile["promptStyle"] = validated_prompt_style(raw["promptStyle"])
     check_tool_calling_prompt_style(name, profile.get("promptStyle"))
@@ -310,6 +325,19 @@ def _clean_timeout(name: str, raw: Any) -> int | None:
     return raw
 
 
+def _clean_max_retries(name: str, raw: Any) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"agentConnections.{name}.maxRetries must be an integer")
+    if not MIN_LLM_MAX_RETRIES <= raw <= MAX_LLM_MAX_RETRIES:
+        raise ValueError(
+            f"agentConnections.{name}.maxRetries must be between "
+            f"{MIN_LLM_MAX_RETRIES} and {MAX_LLM_MAX_RETRIES}",
+        )
+    return raw
+
+
 def check_profiles(connections: Mapping[str, Profile], shared: Mapping[str, str]) -> None:
     """Save-time per-profile rules (raises ValueError): mirror the
     shared custom-provider base-URL rule, and enforce the
@@ -349,6 +377,7 @@ def _public_profile(profile: Profile) -> dict[str, Any]:
         "keyHint": f"…{key[-4:]}" if len(key) >= 4 else "",
         "headers": {name: MASKED for name in profile["headers"]},
         "timeoutSeconds": profile["timeoutSeconds"],
+        "maxRetries": profile.get("maxRetries"),
         "promptStyle": profile.get("promptStyle", DEFAULT_PROMPT_STYLE),
         "insecureHttp": profile["baseUrl"].startswith("http://"),
     }
@@ -394,6 +423,7 @@ def effective_settings(shared: Mapping[str, str], profile: Profile | None) -> di
     effective: dict[str, Any] = dict(shared)
     effective["headers"] = {}
     effective["timeoutSeconds"] = None
+    effective["maxRetries"] = None
     if profile is None:
         return effective
     for field in ("provider", "baseUrl", "apiKey"):
@@ -401,6 +431,7 @@ def effective_settings(shared: Mapping[str, str], profile: Profile | None) -> di
             effective[field] = profile[field]
     effective["headers"] = dict(profile["headers"])
     effective["timeoutSeconds"] = profile["timeoutSeconds"]
+    effective["maxRetries"] = profile.get("maxRetries")
     effective["promptStyle"] = profile.get("promptStyle", DEFAULT_PROMPT_STYLE)
     if (
         not profile["apiKey"]

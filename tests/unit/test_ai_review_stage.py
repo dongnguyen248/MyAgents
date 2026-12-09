@@ -36,15 +36,25 @@ from tests.unit.test_agent_base import DummyAgent
 from tests.unit.test_artifact_review_checks import GOOD_PLAN, GOOD_SPEC
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
+REVIEWED_SPEC = GOOD_SPEC.replace(
+    "- REQ-2: Reject division by zero.",
+    "\n".join(f"- REQ-{n}: Requirement {n}." for n in range(2, 10)),
+).replace(
+    "- REQ-2: divide(1, 0) raises a clear error.",
+    "\n".join(f"- REQ-{n}: Criterion {n}." for n in range(2, 10)),
+)
 APPROVE_REPLY = '{"findings": [], "summary": "Complete and consistent."}'
+REVIEWED_PLAN = GOOD_PLAN.replace("REQ-2", ", ".join(f"REQ-{n}" for n in range(2, 10)))
 TASK_CONTENT = {
     "format": "json",
     "tasks": [
         {
             "id": "T1",
             "title": "Build the calculator",
-            "description": "Implements REQ-1 and REQ-2; run the tests",
-            "acceptanceCriteria": ["REQ-1 works", "REQ-2 works"],
+            "description": "Implements "
+            + ", ".join(f"REQ-{n}" for n in range(1, 10))
+            + "; run tests",
+            "acceptanceCriteria": [f"REQ-{n} works" for n in range(1, 10)],
             "dependsOn": [],
             "expectedFiles": ["calculator.py"],
             "verificationHint": "Run the tests",
@@ -269,8 +279,8 @@ def full_steps() -> list[WorkflowStepDef]:
 
 def full_contents() -> dict[str, list[dict[str, Any]]]:
     return {
-        "spec": [md(GOOD_SPEC)],
-        "plan": [md(GOOD_PLAN)],
+        "spec": [md(REVIEWED_SPEC)],
+        "plan": [md(REVIEWED_PLAN)],
         "task": [TASK_CONTENT],
         "implement": [{"text": "code"}],
     }
@@ -310,7 +320,7 @@ def test_revise_loop_feedback_reaches_producer_and_revisions_count() -> None:
         gated("spec", "spec", "SPEC", []),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC), md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[rc_reply(), RESOLVED_REPLY], contents=contents)
     run = harness.start()
     run = harness.drive(run.id)
@@ -333,7 +343,7 @@ def test_revise_loop_feedback_reaches_producer_and_revisions_count() -> None:
 
 def test_exhaustion_escalates_with_max_revisions_reason_and_resume_works() -> None:
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=1)]
-    contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC), md(GOOD_SPEC)]}
+    contents = {"spec": [md(REVIEWED_SPEC), md(REVIEWED_SPEC), md(REVIEWED_SPEC)]}
     replies = [rc_reply(), rc_reply("STILL_OPEN"), APPROVE_REPLY]
     harness = Harness(steps, replies=replies, contents=contents)
     run = harness.start(context=ESCALATE)
@@ -349,7 +359,7 @@ def test_exhaustion_escalates_with_max_revisions_reason_and_resume_works() -> No
 
 def test_accept_with_warnings_continues_at_exhaustion() -> None:
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=1)]
-    contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC)]}
+    contents = {"spec": [md(REVIEWED_SPEC), md(REVIEWED_SPEC)]}
     harness = Harness(
         steps,
         replies=[rc_reply(severity="MAJOR"), rc_reply("STILL_OPEN", severity="MAJOR")],
@@ -374,9 +384,9 @@ def test_accept_with_warnings_continues_at_exhaustion() -> None:
 
 
 def test_stagnation_escalates_no_progress_on_a_trivial_edit() -> None:
-    trivial = GOOD_SPEC.replace("Build a calculator.", "Build a calculator!")
+    trivial = REVIEWED_SPEC.replace("Build a calculator.", "Build a calculator!")
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=3)]
-    contents = {"spec": [md(GOOD_SPEC), md(trivial)]}
+    contents = {"spec": [md(REVIEWED_SPEC), md(trivial)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply("STILL_OPEN")], contents=contents)
     run = harness.start(context=ESCALATE)
     run = harness.drive(run.id)
@@ -390,9 +400,9 @@ def test_stagnation_escalates_no_progress_on_a_trivial_edit() -> None:
 def test_stagnation_reports_warnings_instead_of_parking_the_run() -> None:
     # The product default: the loop still reviews and reports, but a
     # stalled review never waits for a human decision.
-    trivial = GOOD_SPEC.replace("Build a calculator.", "Build a calculator!")
+    trivial = REVIEWED_SPEC.replace("Build a calculator.", "Build a calculator!")
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=3)]
-    contents = {"spec": [md(GOOD_SPEC), md(trivial)]}
+    contents = {"spec": [md(REVIEWED_SPEC), md(trivial)]}
     harness = Harness(
         steps,
         replies=[rc_reply(severity="MAJOR"), rc_reply("STILL_OPEN", severity="MAJOR")],
@@ -413,7 +423,7 @@ def test_stagnation_reports_warnings_instead_of_parking_the_run() -> None:
 def test_mechanical_blocker_short_circuits_the_model() -> None:
     broken = GOOD_SPEC.replace("## Open questions\nNone.\n", "")
     steps = [gated("spec", "spec", "SPEC", [])]
-    contents = {"spec": [md(broken), md(GOOD_SPEC)]}
+    contents = {"spec": [md(broken), md(REVIEWED_SPEC)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents)
     run = harness.start()
     run = harness.drive(run.id)
@@ -425,7 +435,7 @@ def test_mechanical_blocker_short_circuits_the_model() -> None:
     assert "[M-section-b701ad5b][BLOCKER][COMPLETENESS]" in feedback[0].comment
 
 
-def test_reviewer_schema_exhausted_blocks_without_orchestrator_retry() -> None:
+def test_reviewer_schema_exhausted_falls_back_to_human_immediately() -> None:
     steps = [gated("spec", "spec", "SPEC", [])]
     harness = Harness(
         steps,
@@ -434,12 +444,20 @@ def test_reviewer_schema_exhausted_blocks_without_orchestrator_retry() -> None:
     )
     run = harness.start()
     harness.engine.tick(run.id)  # producer -> SPEC_REVIEW
-    harness.engine.tick(run.id)  # bounded repair exhausts -> BLOCKED immediately
+    harness.engine.tick(run.id)  # bounded repair exhausts -> PENDING for human
     run = harness.engine.get(run.id)
-    assert run.state.stage == "BLOCKED"
-    assert run.blocked_reason == "REVIEWER_SCHEMA_EXHAUSTED"
-    blocked = harness.events(run.id, "WORKFLOW_BLOCKED")
-    assert blocked and blocked[-1].metadata["blockedReason"] == "REVIEWER_SCHEMA_EXHAUSTED"
+    assert run.state.stage == "SPEC_REVIEW"
+    assert run.retry_at is None
+    assert run.approval_id is not None
+    req = harness.engine.pending_approval(run.id)
+    assert req.status == "PENDING"
+    assert req.metadata["aiReviewFallback"]["code"] == "LLM_INVALID_RESPONSE"
+    comments = req.metadata["comments"]
+    assert len(comments) == 1
+    assert "LLM_INVALID_RESPONSE" in comments[0]["text"]
+    assert comments[0]["at"]
+    fallback_events = harness.events(run.id, "AI_REVIEW_FALLBACK_TO_HUMAN")
+    assert fallback_events and fallback_events[-1].metadata["code"] == "LLM_INVALID_RESPONSE"
     assert all(d.decision != "APPROVED" for d in harness.decisions())
 
 
@@ -521,13 +539,13 @@ def test_reviewer_failure_without_provider_details_blocks_cleanly() -> None:
         replies=[],
         contents=full_contents(),
         gateway_wrapper=lambda _inner: _RaisingModels(
-            ModelGatewayError("LLM_TIMEOUT", "provider exploded quietly")
+            ModelGatewayError("LLM_RATE_LIMITED", "provider exploded quietly")
         ),
     )
     run = _drive_reviewer_failure(harness)
     assert run.state.stage == "BLOCKED"
     assert run.blocked_reason == "PROVIDER_UNAVAILABLE"
-    assert run.errors[-1].code == "LLM_TIMEOUT"
+    assert run.errors[-1].code == "LLM_RATE_LIMITED"
 
 
 def test_reviewer_failure_comment_event_and_error_carry_no_secrets() -> None:
@@ -565,32 +583,41 @@ def test_reviewer_failure_comment_is_byte_identical_without_secrets() -> None:
         replies=[],
         contents=full_contents(),
         gateway_wrapper=lambda _inner: _RaisingModels(
-            ModelGatewayError("LLM_TIMEOUT", "provider exploded quietly")
+            ModelGatewayError("LLM_RATE_LIMITED", "provider exploded quietly")
         ),
     )
     run = _drive_reviewer_failure(harness)
     assert run.state.stage == "BLOCKED"
     assert run.errors[-1].message == (
-        "AI reviewer failed after 2 attempts: LLM_TIMEOUT: provider exploded quietly"
+        "AI reviewer failed after 2 attempts: LLM_RATE_LIMITED: provider exploded quietly"
     )
 
 
-def test_reviewer_invalid_reply_blocks_with_its_error_code() -> None:
+@pytest.mark.parametrize("code", ["LLM_TIMEOUT", "INTEGRATION_UNAVAILABLE"])
+def test_reviewer_provider_fallback_leaves_approval_pending_for_human(code: str) -> None:
     steps = [gated("spec", "spec", "SPEC", [])]
     harness = Harness(
         steps,
-        replies=["not json", "still not json", "nope"],
+        replies=[],
         contents=full_contents(),
+        gateway_wrapper=lambda _inner: _RaisingModels(ModelGatewayError(code, f"simulated {code}")),
     )
     run = harness.start()
     harness.engine.tick(run.id)  # producer -> SPEC_REVIEW
-    harness.engine.tick(run.id)  # bounded repair exhausts -> BLOCKED
+    harness.engine.tick(run.id)  # first AI review failure -> immediate human fallback
     run = harness.engine.get(run.id)
-    assert run.state.stage == "BLOCKED"
-    assert run.blocked_reason == "REVIEWER_SCHEMA_EXHAUSTED"
-    blocked = harness.events(run.id, "WORKFLOW_BLOCKED")
-    assert blocked and blocked[-1].metadata["blockedReason"] == "REVIEWER_SCHEMA_EXHAUSTED"
-    assert blocked[-1].metadata["code"] == "LLM_INVALID_RESPONSE"
+    assert run.state.stage == "SPEC_REVIEW"
+    assert run.retry_at is None
+    assert f"ai-review:{run.approval_id}" not in run.attempts
+    assert run.approval_id is not None
+    req = harness.engine.pending_approval(run.id)
+    assert req.status == "PENDING"
+    assert req.metadata["aiReviewFallback"]["code"] == code
+    assert code in req.metadata["comments"][0]["text"]
+    # Subsequent tick does not re-claim AI review; human can approve directly.
+    results_before = len(run.results)
+    harness.engine.tick(run.id)
+    assert len(harness.engine.get(run.id).results) == results_before
 
 
 def test_short_error_message_redacts_before_capping() -> None:
@@ -609,7 +636,7 @@ def test_short_error_message_redacts_before_capping() -> None:
 
 def test_other_escalation_events_carry_no_error_cause() -> None:
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=1)]
-    contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC)]}
+    contents = {"spec": [md(REVIEWED_SPEC), md(REVIEWED_SPEC)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply()], contents=contents)
     run = harness.start(context=ESCALATE)
     run = harness.drive(run.id)
@@ -623,7 +650,7 @@ def test_other_escalation_events_carry_no_error_cause() -> None:
         gated("spec", "spec", "SPEC", []),
         gated("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents)
     run = harness.start(context={"approval": {"maxReviewRounds": 1}})
     run = harness.drive(run.id)
@@ -633,9 +660,9 @@ def test_other_escalation_events_carry_no_error_cause() -> None:
     assert "errorCode" not in escalated[-1].metadata
     assert "errorMessage" not in escalated[-1].metadata
 
-    trivial = GOOD_SPEC.replace("Build a calculator.", "Build a calculator!")
+    trivial = REVIEWED_SPEC.replace("Build a calculator.", "Build a calculator!")
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=3)]
-    contents = {"spec": [md(GOOD_SPEC), md(trivial)]}
+    contents = {"spec": [md(REVIEWED_SPEC), md(trivial)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply("STILL_OPEN")], contents=contents)
     run = harness.start(context=ESCALATE)
     run = harness.drive(run.id)
@@ -651,7 +678,7 @@ def test_review_round_budget_escalates_with_budget_reason() -> None:
         gated("spec", "spec", "SPEC", []),
         gated("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents)
     run = harness.start(context={"approval": {"maxReviewRounds": 1}})
     run = harness.drive(run.id)
@@ -663,7 +690,7 @@ def test_review_round_budget_escalates_with_budget_reason() -> None:
 
 def test_a_decision_landing_during_review_wins_over_the_reviewer() -> None:
     steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     holder: dict[str, Any] = {}
 
     def decide_first(gateway: ScriptedModelGateway) -> Any:
@@ -703,7 +730,7 @@ def test_a_decision_landing_during_review_wins_over_the_reviewer() -> None:
 def test_crash_between_claim_and_commit_does_not_double_count_the_round() -> None:
     store = InMemoryStore()
     steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents, store=store)
     run = harness.start()
     harness.engine.tick(run.id)
@@ -726,7 +753,7 @@ def test_crash_between_claim_and_commit_does_not_double_count_the_round() -> Non
 def test_unreadable_previous_review_emits_degraded_and_still_completes() -> None:
     store = InMemoryStore()
     steps = [gated("spec", "spec", "SPEC", [])]
-    contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC)]}
+    contents = {"spec": [md(REVIEWED_SPEC), md(REVIEWED_SPEC)]}
     harness = Harness(steps, replies=[rc_reply(), APPROVE_REPLY], contents=contents, store=store)
     run = harness.start()
     harness.engine.tick(run.id)  # producer
@@ -748,7 +775,7 @@ def test_unreadable_previous_review_emits_degraded_and_still_completes() -> None
 
 def test_human_mode_parks_exactly_as_before() -> None:
     steps = [gated("spec", "spec", "SPEC", [], mode="human")]
-    harness = Harness(steps, replies=[], contents={"spec": [md(GOOD_SPEC)]})
+    harness = Harness(steps, replies=[], contents={"spec": [md(REVIEWED_SPEC)]})
     run = harness.start()
     run = harness.drive(run.id)
     assert run.state.stage == "SPEC_REVIEW"
@@ -762,7 +789,7 @@ def test_human_mode_parks_exactly_as_before() -> None:
 
 def test_mode_none_skips_the_gate_without_a_request() -> None:
     steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[], contents=contents)
     run = harness.start(context={"approval": {"overrides": {"mode": "none"}}})
     run = harness.drive(run.id)
@@ -775,7 +802,7 @@ def test_profile_policy_and_ai_policy_reach_the_request() -> None:
     human = Harness(
         [gated("spec", "spec", "SPEC", [], mode="human")],
         replies=[],
-        contents={"spec": [md(GOOD_SPEC)]},
+        contents={"spec": [md(REVIEWED_SPEC)]},
     )
     context = {
         "approval": {
@@ -806,7 +833,7 @@ def test_profile_policy_and_ai_policy_reach_the_request() -> None:
 
 def test_human_approve_on_an_ai_gate_advances_without_a_reviewer_call() -> None:
     steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents)
     run = harness.start()
     harness.engine.tick(run.id)
@@ -829,7 +856,7 @@ def test_human_approve_on_an_ai_gate_advances_without_a_reviewer_call() -> None:
 
 def test_human_reject_on_an_ai_gate_revises_with_the_human_comment() -> None:
     steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents)
     run = harness.start()
     harness.engine.tick(run.id)
@@ -854,7 +881,7 @@ def test_human_reject_on_an_ai_gate_revises_with_the_human_comment() -> None:
 
 def test_reviewer_result_after_a_human_reject_stands_down() -> None:
     steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     holder: dict[str, Any] = {}
 
     def decide_first(gateway: ScriptedModelGateway) -> Any:
@@ -905,7 +932,7 @@ def test_approve_anyway_advances_an_escalated_gate_with_a_human_decision() -> No
         gated("spec", "spec", "SPEC", [], max_revisions=1),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply()], contents=contents)
     run = harness.drive(harness.start(context=ESCALATE).id)
     assert run.state.stage == "SPEC_ESCALATED"
@@ -931,7 +958,7 @@ def test_approve_anyway_advances_an_escalated_gate_with_a_human_decision() -> No
 
 def test_approve_anyway_requires_an_escalated_gate() -> None:
     steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[APPROVE_REPLY], contents=contents)
     run = harness.start()
     harness.engine.tick(run.id)
@@ -971,7 +998,7 @@ def test_approve_anyway_works_on_a_pre_phase12_pinned_definition() -> None:
         }
     )
     steps = [plain("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[], contents=contents, definition=pinned)
     run = harness.start()
     for _ in range(4):
@@ -995,7 +1022,7 @@ def test_resume_guidance_reaches_the_producer_as_feedback() -> None:
         gated("spec", "spec", "SPEC", [], max_revisions=1),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply(), RESOLVED_REPLY], contents=contents)
     run = harness.drive(harness.start(context=ESCALATE).id)
     assert run.state.stage == "SPEC_ESCALATED"
@@ -1014,7 +1041,7 @@ def test_approve_anyway_clears_the_escalation_feedback() -> None:
         gated("spec", "spec", "SPEC", [], max_revisions=1),
         plain("plan", "plan", "PLAN", ["SPEC"]),
     ]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply()], contents=contents)
     run = harness.drive(harness.start(context=ESCALATE).id)
     assert run.state.stage == "SPEC_ESCALATED"
@@ -1032,7 +1059,7 @@ def test_approve_anyway_clears_the_escalation_feedback() -> None:
 
 def test_dispatch_never_sends_feedback_without_a_previous_artifact() -> None:
     steps = [plain("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
-    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    contents = {"spec": [md(REVIEWED_SPEC)], "plan": [md(GOOD_PLAN)]}
     harness = Harness(steps, replies=[], contents=contents)
     run = harness.start()
     harness.engine.tick(run.id)
@@ -1049,3 +1076,48 @@ def test_dispatch_never_sends_feedback_without_a_previous_artifact() -> None:
     run = harness.drive(run.id)
     assert run.state.stage == "COMPLETED"
     assert harness.requests["plan"][0].feedback == []
+
+
+def test_small_spec_auto_approves_without_llm_and_records_trail() -> None:
+    steps = [gated("spec", "spec", "SPEC", []), plain("plan", "plan", "PLAN", ["SPEC"])]
+    contents = {"spec": [md(GOOD_SPEC)], "plan": [md(GOOD_PLAN)]}
+    harness = Harness(steps, replies=[], contents=contents)
+    run = harness.start()
+    run = harness.drive(run.id)
+    assert run.state.stage == "COMPLETED"
+    assert len(harness.gateway.requests) == 0
+    approved = [d for d in harness.decisions() if d.decision == "APPROVED"]
+    assert approved and approved[0].comment == "auto-approved: small spec, mechanical checks passed"
+
+
+def test_spec_over_char_limit_still_calls_ai_review() -> None:
+    steps = [gated("spec", "spec", "SPEC", [])]
+    oversize_spec = GOOD_SPEC + ("\nAdditional context line." * 400)
+    assert len(oversize_spec) > 6_000
+    harness = Harness(steps, replies=[APPROVE_REPLY], contents={"spec": [md(oversize_spec)]})
+    run = harness.start()
+    run = harness.drive(run.id)
+    assert run.state.stage == "COMPLETED"
+    assert len(harness.gateway.requests) == 1
+
+
+def test_small_spec_failing_mechanical_checks_is_not_auto_approved() -> None:
+    steps = [gated("spec", "spec", "SPEC", [])]
+    broken = GOOD_SPEC.replace("## Open questions\nNone.\n", "")
+    harness = Harness(
+        steps, replies=[APPROVE_REPLY], contents={"spec": [md(broken), md(GOOD_SPEC)]}
+    )
+    run = harness.start()
+    run = harness.drive(run.id)
+    assert run.state.stage == "COMPLETED"
+    assert run.state.revisions.get("spec") == 1
+    assert len(harness.gateway.requests) == 0
+
+
+def test_small_spec_with_high_risk_context_still_calls_ai_review() -> None:
+    steps = [gated("spec", "spec", "SPEC", [])]
+    harness = Harness(steps, replies=[APPROVE_REPLY], contents={"spec": [md(GOOD_SPEC)]})
+    run = harness.start(context={"highRisk": True})
+    run = harness.drive(run.id)
+    assert run.state.stage == "COMPLETED"
+    assert len(harness.gateway.requests) == 1

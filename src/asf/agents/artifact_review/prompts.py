@@ -13,7 +13,12 @@ from asf.agents._shared.harness import (
     assemble_base_prompt,
     guardrails_memory_section,
 )
-from asf.agents._shared.rules import rules_section
+from asf.agents._shared.rules import (
+    MAX_DESIGN_RULES_BUDGET,
+    RulesFilterOptions,
+    detect_task_stack,
+    rules_section,
+)
 from asf.agents._shared.skills import skills_section
 from asf.contracts.models import AgentRequest, Artifact, ModelMessage
 
@@ -235,7 +240,13 @@ def _system_message(
     )
     if checklist.strip():
         system += f"\n\n{checklist.strip()}"
-    system += rules_section(project, _RULES_INTRO, agent="artifact-review")
+    if target.stage in ("spec", "plan"):
+        tech = project.get("technology") or project.get("technologies")
+        stack = detect_task_stack(None, tech)
+        opts = RulesFilterOptions(agent=target.stage, stack=stack, budget=MAX_DESIGN_RULES_BUDGET)
+        system += rules_section(project, _RULES_INTRO, opts)
+    else:
+        system += rules_section(project, _RULES_INTRO, agent="artifact-review")
     system += guardrails_memory_section(components)
     system += skills_section(project, "artifact-review")
     system += agent_skills_section(components)

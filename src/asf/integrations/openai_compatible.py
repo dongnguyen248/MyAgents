@@ -28,6 +28,7 @@ from asf.common.constants.llm import (
     DEFAULT_MAX_OUTPUT_TOKENS,
 )
 from asf.contracts.models import ModelRequest, ModelResponse, ModelUsage
+from asf.integrations.llm_trace import AttemptLog, log_llm_attempt, log_llm_retry, write_llm_trace
 from asf.integrations.retry import (
     backoff_delay,
     effective_timeout,
@@ -157,6 +158,93 @@ def _lower_headers(headers: Any) -> dict[str, str]:
     return {str(key).lower(): str(value) for key, value in headers.items()}
 
 
+def _format_messages(request: ModelRequest, prompt_cache: bool) -> list[dict[str, Any]]:
+    prefix = 0
+    if prompt_cache:
+        hint = request.metadata.get("cachePrefixMessages")
+        if isinstance(hint, int) and not isinstance(hint, bool) and hint > 0:
+            prefix = min(hint, len(request.messages))
+    formatted: list[dict[str, Any]] = []
+    for index, message in enumerate(request.messages):
+        content: Any = message.content
+        if index < prefix:
+            content = [
+                {
+                    "type": "text",
+                    "text": message.content,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ]
+        formatted.append({"role": message.role, "content": content})
+    return formatted
+
+
+_RESPONSE_PARSE_ERRORS = (
+    UnicodeDecodeError,
+    json.JSONDecodeError,
+    KeyError,
+    IndexError,
+    TypeError,
+    ValueError,
+)
+
+
+def _parse_completion_response(
+    raw: bytes, model: str, metadata: Mapping[str, Any], in_chars: int
+) -> ModelResponse:
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
+        if not isinstance(content, str):
+            raise TypeError("content is not a string")
+        usage = data.get("usage") or {}
+        return ModelResponse(
+            content=content,
+            model=str(data.get("model") or model),
+            usage=ModelUsage(
+                prompt_tokens=int(usage.get("prompt_tokens", 0)),
+                completion_tokens=int(usage.get("completion_tokens", 0)),
+            ),
+            finish_reason=str(choice.get("finish_reason") or "stop"),
+        )
+    except _RESPONSE_PARSE_ERRORS as error:
+        info = AttemptLog(1, 0.0, in_chars, len(raw), "parse_error")
+        log_llm_attempt(metadata, info)
+        raise ModelGatewayError(
+            "LLM_INVALID_RESPONSE",
+            f"Model provider returned an unexpected response: {error}",
+        ) from None
+
+
+def _record_post_error(
+    ctx: tuple[Mapping[str, Any], int, int],
+    started: float,
+    req_info: Mapping[str, Any],
+    error: ModelGatewayError,
+) -> None:
+    metadata, attempt_num, in_chars = ctx
+    dur = time.monotonic() - started
+    outcome = "timeout" if error.code == "LLM_TIMEOUT" else error.code.lower()
+    log_llm_attempt(metadata, AttemptLog(attempt_num, dur, in_chars, 0, outcome))
+    write_llm_trace(metadata, attempt_num, req_info, {"duration_s": dur, "error": error.code})
+
+
+def _record_post_ok(
+    ctx: tuple[Mapping[str, Any], int, int],
+    started: float,
+    req_info: Mapping[str, Any],
+    result: tuple[int, bytes],
+) -> None:
+    metadata, attempt_num, in_chars = ctx
+    status, raw = result
+    dur = time.monotonic() - started
+    outcome = "ok" if status < 400 else f"HTTP {status}"
+    log_llm_attempt(metadata, AttemptLog(attempt_num, dur, in_chars, len(raw), outcome))
+    resp_info = {"duration_s": dur, "status": status, "raw_text": raw.decode("utf-8", "replace")}
+    write_llm_trace(metadata, attempt_num, req_info, resp_info)
+
+
 class OpenAICompatibleGateway:
     def __init__(
         self,
@@ -194,32 +282,10 @@ class OpenAICompatibleGateway:
         # agents' cachePrefixMessages hint is ignored, as designed.
         self._prompt_cache = prompt_cache
 
-    def complete(self, request: ModelRequest) -> ModelResponse:
-        model = request.model or self._model
-        prefix = 0
-        if self._prompt_cache:
-            hint = request.metadata.get("cachePrefixMessages")
-            if isinstance(hint, int) and not isinstance(hint, bool) and hint > 0:
-                prefix = min(hint, len(request.messages))
+    def _build_payload(self, request: ModelRequest, model: str) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [
-                {
-                    "role": message.role,
-                    "content": (
-                        [
-                            {
-                                "type": "text",
-                                "text": message.content,
-                                "cache_control": {"type": "ephemeral"},
-                            }
-                        ]
-                        if index < prefix
-                        else message.content
-                    ),
-                }
-                for index, message in enumerate(request.messages)
-            ],
+            "messages": _format_messages(request, self._prompt_cache),
         }
         temperature = request.parameters.get("temperature")
         if isinstance(temperature, (int, float)) and not isinstance(temperature, bool):
@@ -231,90 +297,72 @@ class OpenAICompatibleGateway:
         user = conversation_key(request.metadata)
         if user is not None:
             payload["user"] = user
+        return payload
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        model = request.model or self._model
+        payload = self._build_payload(request, model)
+        in_chars = sum(len(m.content) for m in request.messages)
+        timeout_sec = effective_timeout(self._timeout, request)
         status, _headers, raw = self._post_with_retries(
-            payload,
-            timeout_seconds=effective_timeout(self._timeout, request),
+            payload, timeout_seconds=timeout_sec, metadata=request.metadata, in_chars=in_chars
         )
         if status >= 400:
             _raise_provider_error(status, raw)
+        return _parse_completion_response(raw, model, request.metadata, in_chars)
+
+    def _single_post(
+        self,
+        payload: dict[str, Any],
+        body: bytes,
+        timeout_seconds: float,
+        ctx: tuple[Mapping[str, Any], int, int],
+    ) -> tuple[int, Mapping[str, str], bytes]:
+        url = f"{self._base}/chat/completions"
+        headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
+        req_info = {"url": url, "headers": headers, "payload": payload}
+        started = time.monotonic()
         try:
-            data = json.loads(raw.decode("utf-8"))
-            choice = data["choices"][0]
-            content = choice["message"]["content"]
-            if not isinstance(content, str):
-                raise TypeError("content is not a string")
-            usage = data.get("usage") or {}
-            return ModelResponse(
-                content=content,
-                model=str(data.get("model") or model),
-                usage=ModelUsage(
-                    prompt_tokens=int(usage.get("prompt_tokens", 0)),
-                    completion_tokens=int(usage.get("completion_tokens", 0)),
-                ),
-                finish_reason=str(choice.get("finish_reason") or "stop"),
+            status, resp_headers, raw = self._transport.post(
+                url, headers=headers, body=body, timeout_seconds=timeout_seconds
             )
-        except (
-            UnicodeDecodeError,
-            json.JSONDecodeError,
-            KeyError,
-            IndexError,
-            TypeError,
-            ValueError,
-        ) as error:
-            raise ModelGatewayError(
-                "LLM_INVALID_RESPONSE",
-                f"Model provider returned an unexpected response: {error}",
-            ) from None
+        except ModelGatewayError as error:
+            _record_post_error(ctx, started, req_info, error)
+            raise
+        _record_post_ok(ctx, started, req_info, (status, raw))
+        return status, resp_headers, raw
 
     def _post_with_retries(
         self,
         payload: dict[str, Any],
         *,
         timeout_seconds: float,
+        metadata: Mapping[str, Any] | None = None,
+        in_chars: int = 0,
     ) -> tuple[int, Mapping[str, str], bytes]:
-        """POST, retrying transient failures with shared backoff.
-
-        Retryable transport errors (timeout, unreachable host) and
-        HTTP 429/5xx are transient by nature; everything else returns
-        at once — a 401 will still be a 401 after a nap. Delays honor
-        the provider's Retry-After header, else full-jitter
-        exponential backoff (see asf.integrations.retry). After the
-        retries run out, the last transport error is re-raised, or
-        the last error status is returned for the caller to classify.
-        """
+        """POST, retrying transient failures with shared backoff."""
         body = json.dumps(payload).encode("utf-8")
+        meta = metadata or {}
         retries = 0
         while True:
             try:
-                status, headers, raw = self._transport.post(
-                    f"{self._base}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {self._api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    body=body,
-                    timeout_seconds=timeout_seconds,
+                status, headers, raw = self._single_post(
+                    payload, body, timeout_seconds, (meta, retries + 1, in_chars)
                 )
             except ModelGatewayError as error:
                 if not error.retryable or retries >= self._max_retries:
                     raise
-                self._sleep(
-                    backoff_delay(
-                        retries,
-                        retry_after=None,
-                        rand=self._rand,
-                    )
-                )
+                delay = backoff_delay(retries, retry_after=None, rand=self._rand)
+                log_llm_retry(meta, retries + 1, error.code, delay)
+                self._sleep(delay)
                 retries += 1
                 continue
             if (status == 429 or status >= 500) and retries < self._max_retries:
-                self._sleep(
-                    backoff_delay(
-                        retries,
-                        retry_after=parse_retry_after(headers),
-                        rand=self._rand,
-                    )
+                delay = backoff_delay(
+                    retries, retry_after=parse_retry_after(headers), rand=self._rand
                 )
+                log_llm_retry(meta, retries + 1, f"HTTP {status}", delay)
+                self._sleep(delay)
                 retries += 1
                 continue
             return status, headers, raw

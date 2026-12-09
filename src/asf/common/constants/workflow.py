@@ -62,3 +62,7 @@ QUICK_PROFILES: Final[frozenset[str]] = frozenset(
 )
 
 QUEUE_REASON_WORKSPACE_BUSY: Final[str] = "workspace-busy"
+
+# Thresholds for auto-approving small SPEC artifacts after mechanical checks pass
+SMALL_SPEC_MAX_REQUIREMENTS: Final[int] = 8
+SMALL_SPEC_MAX_CHARS: Final[int] = 6_000

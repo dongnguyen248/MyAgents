@@ -283,3 +283,36 @@ def test_resolved_path_check_with_new_path_check_not_stagnation() -> None:
         check_task_target_roots(_task_art(["bad/b.py"], "t2"), {"src/asf"}), "hash-r2", 0.5
     )
     assert detect_stagnation(r1, r2) is False
+
+
+def test_minor_only_findings_approve_immediately_while_major_requests_changes() -> None:
+    minor_only = [
+        finding("F-001", "MINOR"),
+        finding("F-002", "NIT"),
+    ]
+    assert derive_verdict(minor_only, round_number=1) == "APPROVE"
+
+    missing_core = [finding("F-003", "MAJOR")]
+    assert derive_verdict(missing_core, round_number=1) == "REQUEST_CHANGES"
+
+
+def test_mechanical_blockers_still_request_changes_after_b3() -> None:
+    missing_section = run_mechanical_checks(
+        "spec", _spec_art("## Background / Goal\nOnly goal.\n", "s1"), {}
+    )
+    assert any(f.severity == "BLOCKER" for f in missing_section)
+    assert derive_verdict(missing_section, round_number=1) == "REQUEST_CHANGES"
+    assert derive_verdict(missing_section, round_number=2) == "REQUEST_CHANGES"
+
+    dup_req_text = (
+        "## Background / Goal\nGoal.\n"
+        "## Scope (in / out)\nIn.\n"
+        "## Functional requirements\n- REQ-05: A.\n- REQ-05: B.\n"
+        "## Non-functional requirements\nN/A: pure.\n"
+        "## Acceptance criteria\n- AC-01: REQ-05.\n"
+        "## Open questions\nNone.\n"
+        "## Revision history\n- v1.\n"
+    )
+    dup_findings = run_mechanical_checks("spec", _spec_art(dup_req_text, "s2"), {})
+    assert any(f.severity == "BLOCKER" and f.category == "CONSISTENCY" for f in dup_findings)
+    assert derive_verdict(dup_findings, round_number=2) == "REQUEST_CHANGES"

@@ -342,3 +342,38 @@ def test_max_mechanical_findings_cap_preserved() -> None:
     tasks = [task_item(id=f"T{i}", title="") for i in range(1, 26)]
     findings = run_mechanical_checks("task", artifact("TASK", {"tasks": tasks}, "task-1"), upstream)
     assert len(findings) == MAX_MECHANICAL_FINDINGS
+
+
+def test_spec_cross_reference_req_id_is_not_flagged_as_duplicate() -> None:
+    text = (
+        "## Background / Goal\nAdd helper.\n"
+        "## Scope (in / out)\nIn: add.\n"
+        "## Functional requirements\n"
+        "- REQ-01: Add numbers.\n"
+        "- REQ-02: Validate operand types per REQ-05.\n"
+        "- REQ-05: Raise TypeError for non-numbers.\n"
+        "## Non-functional requirements\nN/A: pure utility.\n"
+        "## Acceptance criteria\n- AC-01: REQ-01, REQ-02, REQ-05 pass.\n"
+        "## Open questions\nNone.\n"
+        "## Revision history\n- v2: revised.\n"
+    )
+    assert run_mechanical_checks("spec", spec_artifact(text), {}) == []
+
+
+def test_spec_actual_duplicate_req_definition_reports_both_lines() -> None:
+    text = (
+        "## Background / Goal\nAdd helper.\n"
+        "## Scope (in / out)\nIn: add.\n"
+        "## Functional requirements\n"
+        "- REQ-05: First definition.\n"
+        "- REQ-05: Second definition.\n"
+        "## Non-functional requirements\nN/A: pure utility.\n"
+        "## Acceptance criteria\n- AC-01: REQ-05 passes.\n"
+        "## Open questions\nNone.\n"
+        "## Revision history\n- v2: revised.\n"
+    )
+    findings = run_mechanical_checks("spec", spec_artifact(text), {})
+    assert len(findings) == 1
+    assert findings[0].severity == "BLOCKER"
+    assert findings[0].category == "CONSISTENCY"
+    assert "lines 1, 2" in findings[0].problem

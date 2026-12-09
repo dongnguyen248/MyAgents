@@ -180,6 +180,8 @@ class AiReviewStage:
         request = service.get(run.approval_id)
         if request.status != "PENDING" or AI_REVIEWER not in request.reviewers:
             return None
+        if request.metadata.get("aiReviewFallback"):
+            return None
         if run.retry_at is not None and engine._now() < run.retry_at:
             return None
         if self._budget_exhausted(run, step):
