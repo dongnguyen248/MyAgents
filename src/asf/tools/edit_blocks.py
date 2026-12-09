@@ -469,6 +469,17 @@ def parse_edit_blocks(
                     content=content,
                 )
             )
+    return _build_changeset(changes)
+
+
+def _build_changeset(changes: list[FileChange]) -> ChangeSet:
+    if not changes:
+        noop_err = EditBlockError(
+            "All CREATE sections match existing files (no changes proposed)",
+            safe_message="No changes proposed",
+        )
+        noop_err.details["reason"] = "noop-create"
+        raise noop_err
     try:
         return ChangeSet(changes=changes)
     except ValueError as error:
