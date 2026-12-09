@@ -406,3 +406,29 @@ def test_command_cwd_runs_inside_subdir_and_rejects_escapes(tmp_path: Path):
         return
     with pytest.raises(SandboxError, match="escapes"):
         _run(sandbox, CommandSpec(argv=(PYTHON, "-c", "pass"), cwd="escape_link"))
+
+
+def test_local_sandbox_runs_dependency_setup_and_surfaces_apply_error(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from asf.tools.ports import SandboxApplyError
+
+    sub = tmp_path / "apps" / "dashboard"
+    sub.mkdir(parents=True)
+    sandbox = LocalSandbox(tmp_path)
+    with patch("asf.tools.local.ensure_worktree_dependencies") as mock_setup:
+        (result,) = _run(
+            sandbox,
+            CommandSpec(argv=(PYTHON, "-c", "print('ok')"), cwd="apps/dashboard"),
+        )
+        assert result.stdout.strip() == "ok"
+        assert mock_setup.call_count == 1
+
+    with (
+        patch(
+            "asf.tools.local.ensure_worktree_dependencies",
+            side_effect=SandboxApplyError("Dependency setup (npm ci) failed"),
+        ),
+        pytest.raises(SandboxApplyError, match="npm ci"),
+    ):
+        _run(sandbox, CommandSpec(argv=(PYTHON, "-c", "pass"), cwd="apps/dashboard"))

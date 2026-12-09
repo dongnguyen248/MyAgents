@@ -139,6 +139,7 @@ from asf.tools.sandbox_python import (  # noqa: F401
     scan_missing_modules_chunk,
 )
 from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, is_git_repo, run_git
+from asf.tools.worktree_deps import ensure_worktree_dependencies
 
 logger = logging.getLogger(__name__)
 
@@ -398,19 +399,23 @@ class LocalSandbox:
         options: SandboxRunOptions,
     ) -> SandboxResult:
         relabels = apply_changeset(self._root, changes, self._allow_relabel, options.on_file)
-        return self._run_commands(commands, options, relabels)
+        return self._run_commands(
+            commands, options, relabels, tuple(c.path for c in changes.changes)
+        )
 
     def _run_commands(
         self,
         commands: Sequence[CommandSpec],
         options: SandboxRunOptions | None = None,
         relabels: tuple[AppliedRelabel, ...] = (),
+        changed_paths: tuple[str, ...] = (),
     ) -> SandboxResult:
         opts = options or SandboxRunOptions()
         # One fresh home per call: tools that cache into $HOME
         # cannot leak state (or read the real home) across runs.
         with tempfile.TemporaryDirectory(prefix="asf-sandbox-") as home:
             env = self._build_env(home)
+            ensure_worktree_dependencies(self._root, commands, env, changed_paths=changed_paths)
             outcomes = self._execute_all(commands, env, opts)
         return SandboxResult(commands=tuple(outcomes), relabels=relabels)
 
