@@ -19,7 +19,7 @@ import { OperatorControls } from '../../components/workflows/OperatorControls';
 import { WorkflowErrorBanner } from '../../components/workflows/WorkflowErrorBanner';
 import { WorkflowStatusBadge } from '../../components/workflows/WorkflowStatusBadge';
 import { WorkflowStepper } from '../../components/workflows/WorkflowStepper';
-import { cancelWorkflow, resumeWorkflow, retryWorkflow, useRunLiveRefetch, useRunReviews, useWorkflowDetail } from '../../features/workflow-monitoring';
+import { cancelWorkflow, isLiveRunStatus, resumeWorkflow, retryWorkflow, useRunLiveRefetch, useRunReviews, useWorkflowDetail } from '../../features/workflow-monitoring';
 import { titleCase } from '../../utils/format';
 
 export function WorkflowDetailPage() {
@@ -49,10 +49,7 @@ export function WorkflowDetailPage() {
   };
   useRunLiveRefetch(
     detail.data?.workflow?.taskId,
-    workflowStatus === 'RUNNING' ||
-      workflowStatus === 'WAITING_RETRY' ||
-      workflowStatus === 'AI_REVIEWING' ||
-      workflowStatus === 'ESCALATED',
+    isLiveRunStatus(workflowStatus),
     reloadAll,
   );
 

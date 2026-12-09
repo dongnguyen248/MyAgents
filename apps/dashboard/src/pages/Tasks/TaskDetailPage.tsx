@@ -13,7 +13,7 @@ import { WorkflowStatusBadge } from '../../components/workflows/WorkflowStatusBa
 import { WorkflowStepper } from '../../components/workflows/WorkflowStepper';
 import { useAgents } from '../../features/agent-management';
 import { useTaskDetail } from '../../features/task-monitoring';
-import { cancelWorkflow, resumeWorkflow, retryWorkflow, useRunLiveRefetch } from '../../features/workflow-monitoring';
+import { cancelWorkflow, isLiveRunStatus, resumeWorkflow, retryWorkflow, useRunLiveRefetch } from '../../features/workflow-monitoring';
 import { dateTime, duration, titleCase } from '../../utils/format';
 
 export function TaskDetailPage() {
@@ -33,7 +33,7 @@ export function TaskDetailPage() {
   // the activity stream reports an event for this task, with a slow
   // watchdog poll only if the stream itself goes silent.
   const workflowStatus = detail.data?.workflow?.status;
-  useRunLiveRefetch(taskId, workflowStatus === 'RUNNING' || workflowStatus === 'WAITING_RETRY', detail.reload);
+  useRunLiveRefetch(taskId, isLiveRunStatus(workflowStatus), detail.reload);
 
   const runAgain = async (runId: string) => {
     setRetryError(undefined);
