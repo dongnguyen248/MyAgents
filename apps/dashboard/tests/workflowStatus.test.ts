@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { workflowStatusBadge, workflowTraceabilityRows } from '../src/lib/workflowStatus.ts';
-import type { Workflow } from '../src/types/workflow.ts';
+import { isLiveRunStatus, workflowStatusBadge, workflowTraceabilityRows } from '../src/lib/workflowStatus.ts';
+import type { Workflow, WorkflowStatus } from '../src/types/workflow.ts';
 
 test('known statuses keep their tone, icon and label', () => {
   assert.deepEqual(workflowStatusBadge('RUNNING'), {
@@ -62,4 +63,33 @@ test('workflowTraceabilityRows surfaces branch, commit, CR url, and excludedFile
     { label: 'Change request', value: 'https://gitlab.example.com/mr/1' },
     { label: 'Excluded files', value: 'debug.log, tmp.bin' },
   ]);
+});
+
+test('isLiveRunStatus stays true across AI_REVIEWING -> RUNNING and on ESCALATED/WAITING_RETRY', () => {
+  const liveStatuses: WorkflowStatus[] = ['AI_REVIEWING', 'RUNNING', 'WAITING_RETRY', 'ESCALATED'];
+  for (const status of liveStatuses) {
+    assert.equal(isLiveRunStatus(status), true);
+  }
+  const terminalOrIdle: Array<WorkflowStatus | undefined> = [
+    undefined,
+    'QUEUED',
+    'WAITING_APPROVAL',
+    'PAUSED',
+    'BLOCKED',
+    'COMPLETED',
+    'COMPLETED_WITH_WARNINGS',
+    'FAILED',
+    'CANCELLED',
+  ];
+  for (const status of terminalOrIdle) {
+    assert.equal(isLiveRunStatus(status), false);
+  }
+
+  const taskPageSrc = readFileSync(new URL('../src/pages/Tasks/TaskDetailPage.tsx', import.meta.url), 'utf8');
+  const workflowPageSrc = readFileSync(
+    new URL('../src/pages/Workflows/WorkflowDetailPage.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(taskPageSrc, /useRunLiveRefetch\([^)]*isLiveRunStatus\(workflowStatus\)/);
+  assert.match(workflowPageSrc, /useRunLiveRefetch\([^)]*isLiveRunStatus\(workflowStatus\)/);
 });

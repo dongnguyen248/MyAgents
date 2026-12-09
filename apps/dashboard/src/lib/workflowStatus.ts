@@ -16,6 +16,18 @@ export interface StatusBadge {
   label: string;
 }
 
+const LIVE_RUN_STATUSES: ReadonlySet<WorkflowStatus> = new Set([
+  'RUNNING',
+  'WAITING_RETRY',
+  'AI_REVIEWING',
+  'ESCALATED',
+]);
+
+/** Whether a run status represents a live run that should keep detail pages refreshing. */
+export function isLiveRunStatus(status: WorkflowStatus | undefined): boolean {
+  return status !== undefined && LIVE_RUN_STATUSES.has(status);
+}
+
 const MAP: Record<WorkflowStatus, [Tone, string]> = {
   QUEUED: ['neutral', '⋯'],
   RUNNING: ['info', '◐'],

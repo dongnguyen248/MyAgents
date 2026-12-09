@@ -24,3 +24,4 @@ export const failWorkflow = svc.failWorkflow;
 export const pauseWorkflow = svc.pauseWorkflow;
 export const continueWorkflow = svc.continueWorkflow;
 export { useRunLiveRefetch } from './useRunLiveRefetch';
+export { isLiveRunStatus } from '../../lib/workflowStatus';
