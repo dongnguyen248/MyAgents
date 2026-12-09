@@ -121,6 +121,40 @@ def test_plan_adapter_is_harness_sensitive_with_aware_gateway(tmp_path: Path) ->
     assert adapter.delivered(marked_dir)
 
 
+def test_plan_adapter_self_rescues_from_off_task_reply(tmp_path: Path) -> None:
+    from asf.contracts.models import ModelResponse, ModelUsage
+
+    class OffTaskThenValidGateway(HarnessAwareGateway):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, request):  # type: ignore[override]
+            self.calls += 1
+            if self.calls == 1:
+                return ModelResponse(
+                    content="Do you want me to draft the plan here?",
+                    model="off-task-then-valid",
+                    usage=ModelUsage(prompt_tokens=10, completion_tokens=8),
+                    finish_reason="stop",
+                    metadata={},
+                )
+            marked_req = request.model_copy(
+                update={
+                    "messages": [
+                        request.messages[0].model_copy(
+                            update={"content": f"{request.messages[0].content}\n{SOLVER_MARKER}"}
+                        ),
+                        *request.messages[1:],
+                    ]
+                }
+            )
+            return super().complete(marked_req)
+
+    adapter = PlanTaskAdapter(runs_root=tmp_path, gateway_factory=OffTaskThenValidGateway)
+    rescued_dir = adapter.execute("calculator", None, run_id="calculator-rescue-0")
+    assert adapter.delivered(rescued_dir)
+
+
 def test_execute_is_idempotent_by_run_id(tmp_path: Path) -> None:
     calls = {"count": 0}
 
