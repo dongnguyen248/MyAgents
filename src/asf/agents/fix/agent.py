@@ -464,6 +464,11 @@ class FixAgent(BaseAgent):
                 replaceable_paths=paths,
             )
         except EditBlockError as error:
+            if error.details.get("reason") == "noop-create":
+                raise invalid_response(
+                    "Fix không đề xuất thay đổi; xem TEST_REPORT",
+                    details={"reason": "FIX_NO_PROGRESS"},
+                ) from None
             raise RepairableOutputError(
                 error.safe_message,
                 model_message=enrich_parse_error(

@@ -1137,24 +1137,141 @@ def test_fix_create_on_real_git_base_file_still_collides(tmp_path: Path):
     assert result.errors[0].code == "LLM_INVALID_RESPONSE"
 
 
-def test_fix_noop_changeset_is_rejected_as_repairable_error():
+def test_fix_noop_changeset_escalates_without_repair():
     same_reply = make_valid_changeset_reply()
-    fixed_reply = json.dumps(
-        {
-            "changes": [
-                {
-                    "path": "src/calculator.py",
-                    "operation": "create",
-                    "content": "def add(a, b):\n    return a + b + 0\n",
-                }
-            ]
-        }
-    )
-    agent, gw = fix_agent([same_reply, fixed_reply], repair_attempts=1)
+    agent, gw = fix_agent([same_reply], repair_attempts=1)
     result = agent.execute(fix_request())
-    assert result.status == "SUCCESS"
-    assert len(gw.requests) == 2
-    assert "exact same changeset" in gw.requests[1].messages[-1].content
+    assert result.status == "FAILED"
+    assert len(gw.requests) == 1
+    assert result.errors[0].code == "LLM_INVALID_RESPONSE"
+    assert result.errors[0].message == "Fix không đề xuất thay đổi; xem TEST_REPORT"
+    assert result.errors[0].details.get("reason") == "FIX_NO_PROGRESS"
+
+
+def test_fix_identical_create_only_escalates_without_repair_while_implement_repairs():
+    existing_utils = "def add(a, b):\n    return a + b\n"
+    noop_create_reply = (
+        "````text\n"
+        "CREATE: utils.py\n"
+        "<<<<<<< FILE\n"
+        f"{existing_utils}"
+        ">>>>>>> FILE\n"
+        "````\n"
+    )
+    repo = InMemoryRepository({"main": {"utils.py": existing_utils}})
+    agent, gw = fix_agent_blocks([noop_create_reply], repair_attempts=1, repository=repo)
+    req = fix_request_with(
+        [{"path": "src/other.py", "operation": "create", "content": "x = 1\n"}],
+        ["utils.py", "src/other.py"],
+    )
+    result = agent.execute(req)
+    assert result.status == "FAILED"
+    assert len(gw.requests) == 1
+    assert result.errors[0].code == "LLM_INVALID_RESPONSE"
+    assert result.errors[0].message == "Fix không đề xuất thay đổi; xem TEST_REPORT"
+    assert result.errors[0].details.get("reason") == "FIX_NO_PROGRESS"
+
+    impl_good = (
+        "````text\n"
+        "CREATE: src/new_file.py\n"
+        "<<<<<<< FILE\n"
+        "x = 1\n"
+        ">>>>>>> FILE\n"
+        "````\n"
+    )
+    from asf.agents.implement.agent import ImplementAgent, ImplementSettings
+    from asf.agents.loading import load_implement_prompts
+
+    impl_gw = ScriptedModelGateway([noop_create_reply, impl_good])
+    impl_agent = ImplementAgent(
+        runtime=AgentRuntime(models=impl_gw, new_id=counter_id("impl-"), clock=lambda: T_AWARE),
+        repository=repo,
+        settings=ImplementSettings(
+            prompts=load_implement_prompts(),
+            edit_format="blocks",
+            repair_attempts=1,
+        ),
+    )
+    impl_res = impl_agent.execute(
+        make_implement_request(expected_files=["utils.py", "src/new_file.py"])
+    )
+    assert impl_res.status == "SUCCESS"
+    assert len(impl_gw.requests) == 2
+
+
+def test_fix_noop_escalates_run_with_fix_no_progress():
+    from asf.contracts.models import AgentResult, RunMetrics
+    from asf.orchestrator.code_loop import ESCALATED_STAGE
+    from tests.unit.test_fix_diagnostics import (
+        _approve_review,
+        _build_orchestrator,
+        _code_artifact,
+        _drive,
+        _start_run,
+        _test_artifact,
+    )
+
+    same_reply = make_valid_changeset_reply()
+    agent, gw = fix_agent([same_reply], repair_attempts=1)
+    fix_res = agent.execute(fix_request())
+    assert fix_res.status == "FAILED"
+    assert len(gw.requests) == 1
+
+    def _run_fix(req: AgentRequest, _n: int) -> AgentResult:
+        return fix_res.model_copy(update={"request_id": req.request_id})
+
+    orch, _ = _build_orchestrator(
+        implement_fn=lambda req, _n: AgentResult(
+            request_id=req.request_id,
+            agent_id="agent-implement",
+            status="SUCCESS",
+            output={},
+            artifacts=[
+                _code_artifact(
+                    req,
+                    artifact_id="code-1",
+                    version="1",
+                    changes=[{"path": "src/app.py", "operation": "create", "content": "x = 1\n"}],
+                )
+            ],
+            metrics=RunMetrics(durationSeconds=0.01, revisionCount=1, attempt=1),
+        ),
+        review_fn=_approve_review,
+        test_fn=lambda req, n: AgentResult(
+            request_id=req.request_id,
+            agent_id="agent-test",
+            status="SUCCESS",
+            output={"verdict": "FAIL"},
+            artifacts=[
+                _test_artifact(
+                    req,
+                    artifact_id=f"rep-{n}",
+                    verdict="FAIL",
+                    commands=[
+                        {
+                            "argv": ["pytest", "-q"],
+                            "exitCode": 1,
+                            "stdout": "",
+                            "stderr": "FAILED tests/test_app.py::test_x - AssertionError",
+                        }
+                    ],
+                )
+            ],
+            metrics=RunMetrics(durationSeconds=0.01, revisionCount=1, attempt=1),
+        ),
+        fix_fn=_run_fix,
+    )
+    started = _start_run(orch)
+    run = _drive(orch, started.id)
+    assert run.state.stage == ESCALATED_STAGE
+    escalated_events = [
+        o.event
+        for o in run.observations
+        if o.event and o.event.event_type == "WORKFLOW_ESCALATED"
+    ]
+    assert escalated_events
+    assert escalated_events[-1].metadata.get("reason") == "FIX_NO_PROGRESS"
+    assert "Fix không đề xuất thay đổi; xem TEST_REPORT" in escalated_events[-1].message
 
 
 def test_fix_round_one_has_empty_attempt_history_and_records_prompt_metrics():
