@@ -33,7 +33,6 @@ from asf.agents._shared.paths import validate_relative_path
 from asf.agents._shared.repair import (
     CodeGenerationCall,
     RepairableOutputError,
-    enrich_parse_error,
     run_code_generation_with_telemetry,
 )
 from asf.agents._shared.repomap import build_repo_map
@@ -49,6 +48,7 @@ from asf.agents.base import (
 )
 from asf.agents.fix.compose import (
     BaseSnapshotRepository,
+    block_parse_error,
     check_completeness,
     check_delete_targets,
     check_non_noop_fix,
@@ -464,28 +464,7 @@ class FixAgent(BaseAgent):
                 replaceable_paths=paths,
             )
         except EditBlockError as error:
-            if error.details.get("reason") == "noop-create":
-                raise AgentExecutionError(
-                    "LLM_INVALID_RESPONSE",
-                    "Fix không đề xuất thay đổi; xem TEST_REPORT",
-                    AgentErrorOptions(
-                        category="LLM",
-                        retryable=False,
-                        details={"reason": "FIX_NO_PROGRESS"},
-                    ),
-                ) from None
-            raise RepairableOutputError(
-                error.safe_message,
-                model_message=enrich_parse_error(
-                    str(error), path=error.path, existing_content=error.existing_content
-                ),
-                details={
-                    **error.details,
-                    "cause": error.safe_message,
-                    "replyChars": len(reply),
-                    "finishReason": response.finish_reason,
-                },
-            ) from None
+            raise block_parse_error(error, reply, response.finish_reason) from None
 
     def _validate_replacement(
         self, run: _FixRun, changeset: ChangeSet, stats: Any = None
