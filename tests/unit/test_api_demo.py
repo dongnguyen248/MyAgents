@@ -188,8 +188,21 @@ def test_project_skills_missing_file_fails_loudly(tmp_path: Path):
 
 def test_run_context_carries_the_projects_enabled_skills(tmp_path: Path):
     service, engine, _store = build_demo(tmp_path, ephemeral=True)
-    project_id = service.list_projects()[0]["id"]
-    enabled = service._project_profiles[project_id]["enabledSkills"]
+    repo_dir = tmp_path / "skills-repo"
+    repo_dir.mkdir()
+    project_id = "tmp-skills-proj"
+    enabled = ["python", "testing"]
+    service.create_project(
+        {
+            "id": project_id,
+            "name": "Temp Skills Project",
+            "repository": {"provider": "local", "path": str(repo_dir)},
+            "technology": {"backend": ["python"]},
+            "workflow": "software-development",
+            "enabledSkills": enabled,
+            "configuration": {"approval": {"channel": "teams"}},
+        }
+    )
     run = service.start_run(
         "skills-task",
         project_id,
