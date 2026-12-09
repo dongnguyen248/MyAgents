@@ -9,7 +9,6 @@ from fnmatch import fnmatch
 from pathlib import PurePosixPath
 from typing import Any
 
-from asf.agents._shared.model_errors import invalid_response
 from asf.agents._shared.repair import RepairableOutputError
 from asf.agents.base import AgentErrorOptions, AgentExecutionError
 from asf.contracts.models import AgentRequest
@@ -34,9 +33,14 @@ def check_non_noop_fix(previous: ChangeSet, replacement: ChangeSet) -> None:
     prev_map = {c.path: (c.operation, c.content) for c in previous.changes}
     next_map = {c.path: (c.operation, c.content) for c in replacement.changes}
     if prev_map == next_map:
-        raise invalid_response(
+        raise AgentExecutionError(
+            "LLM_INVALID_RESPONSE",
             "Fix không đề xuất thay đổi; xem TEST_REPORT",
-            details={"reason": "FIX_NO_PROGRESS"},
+            AgentErrorOptions(
+                category="LLM",
+                retryable=False,
+                details={"reason": "FIX_NO_PROGRESS"},
+            ),
         )
 
 

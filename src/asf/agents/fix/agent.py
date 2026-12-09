@@ -465,9 +465,14 @@ class FixAgent(BaseAgent):
             )
         except EditBlockError as error:
             if error.details.get("reason") == "noop-create":
-                raise invalid_response(
+                raise AgentExecutionError(
+                    "LLM_INVALID_RESPONSE",
                     "Fix không đề xuất thay đổi; xem TEST_REPORT",
-                    details={"reason": "FIX_NO_PROGRESS"},
+                    AgentErrorOptions(
+                        category="LLM",
+                        retryable=False,
+                        details={"reason": "FIX_NO_PROGRESS"},
+                    ),
                 ) from None
             raise RepairableOutputError(
                 error.safe_message,
