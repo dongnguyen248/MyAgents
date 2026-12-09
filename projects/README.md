@@ -19,7 +19,7 @@ Keys in a project profile YAML file map directly (1:1) to the `Project` contract
 - `description` (string, optional): Description of the project. Defaults to `""`.
 - `enabledAgents` (array of strings, optional): List of agent identifiers enabled for this project. Defaults to `[]`.
 - `enabledSkills` (array of strings, optional): List of skill identifiers enabled for this project. Defaults to `[]`.
-- `configuration` (object, optional): Project-specific configuration mapping (e.g., approval channels, custom parameters). Defaults to `{}`.
+- `configuration` (object, optional): Project-specific configuration mapping (e.g., approval channels, custom parameters, `testCommands` with optional `cwd`, `paths`, `stage`, and `timeoutSeconds`). Defaults to `{}`.
 - `status` (string, optional): Lifecycle status. Allowed values: `ACTIVE`, `INACTIVE`, `ARCHIVED`. Defaults to `ACTIVE`.
 
 ### Secret Handling Rule

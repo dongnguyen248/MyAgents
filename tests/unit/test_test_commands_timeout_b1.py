@@ -110,6 +110,56 @@ def test_checked_test_commands_round_trips_cwd_and_paths() -> None:
     ]
 
 
+def test_myagent_scoped_test_commands_profile_configuration_validates() -> None:
+    profile = ProjectProfile.model_validate(
+        {
+            "id": "myagent",
+            "name": "MyAgent",
+            "repository": {"provider": "github", "url": "https://github.com/example/myagents.git"},
+            "technology": {"backend": ["python"], "frontend": ["react", "typescript"]},
+            "workflow": "software-development",
+            "configuration": {
+                "testCommands": [
+                    {
+                        "argv": ["npm", "test"],
+                        "cwd": "apps/dashboard",
+                        "paths": ["apps/dashboard/**"],
+                        "timeoutSeconds": 120,
+                        "stage": "gate",
+                    },
+                    {
+                        "argv": ["npm", "run", "lint"],
+                        "cwd": "apps/dashboard",
+                        "paths": ["apps/dashboard/**"],
+                        "timeoutSeconds": 120,
+                        "stage": "gate",
+                    },
+                    {
+                        "argv": ["npm", "run", "typecheck"],
+                        "cwd": "apps/dashboard",
+                        "paths": ["apps/dashboard/**"],
+                        "timeoutSeconds": 120,
+                        "stage": "gate",
+                    },
+                    {
+                        "argv": ["python", "-m", "pytest", "-q", "-x", "-m", "not slow"],
+                        "timeoutSeconds": 600,
+                        "stage": "gate",
+                    },
+                    {
+                        "argv": ["python", "-m", "pytest", "-q", "-m", "slow"],
+                        "timeoutSeconds": 1800,
+                        "stage": "full",
+                    },
+                ]
+            },
+        }
+    )
+    specs = checked_test_commands(profile.configuration["testCommands"])
+    assert len(specs) == 5
+    assert [s.cwd for s in specs[:3]] == ["apps/dashboard", "apps/dashboard", "apps/dashboard"]
+
+
 def test_checked_test_step_timeout_bounds() -> None:
     assert checked_test_step_timeout(None) is None
     assert checked_test_step_timeout(5) == 5
