@@ -83,7 +83,10 @@ def make_request(
         workflow_id="software-development",
         agent_id="agent-artifact-review",
         input={"stage": stage, "round": round_number},
-        context={"project": {"name": "Demo", "technology": {"backend": ["python"]}}},
+        context={
+            "highRisk": True,
+            "project": {"name": "Demo", "technology": {"backend": ["python"]}},
+        },
         artifacts=arts,
     )
 

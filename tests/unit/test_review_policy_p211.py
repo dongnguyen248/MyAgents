@@ -24,7 +24,10 @@ def test_accept_with_warnings_escalates_when_open_blocker_remains() -> None:
     steps = [gated("spec", "spec", "SPEC", [], max_revisions=1)]
     contents = {"spec": [md(GOOD_SPEC), md(GOOD_SPEC)]}
     harness = Harness(steps, replies=[rc_reply(), rc_reply("STILL_OPEN")], contents=contents)
-    context = {"approval": {"overrides": {"onExhausted": "accept_with_warnings"}}}
+    context = {
+        "highRisk": True,
+        "approval": {"overrides": {"onExhausted": "accept_with_warnings"}},
+    }
     run = harness.start(context=context)
     run = harness.drive(run.id)
     assert run.state.stage == "SPEC_ESCALATED"

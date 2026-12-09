@@ -47,7 +47,11 @@ SOLVER_MARKER = "Harness marker: complete-output"
 def _template_headings(user_text: str) -> list[str]:
     start = user_text.index("## Template\n") + len("## Template\n")
     segment = user_text[start:]
-    for suffix in ("\n## Previous specification", "\n## Reviewer feedback"):
+    for suffix in (
+        "\n## Previous specification",
+        "\n## Reviewer feedback",
+        "\n## Output instruction",
+    ):
         if suffix in segment:
             segment = segment[: segment.index(suffix)]
     return [line for line in segment.splitlines() if line.startswith("## ")]
