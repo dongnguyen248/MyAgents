@@ -88,7 +88,13 @@ def _comparable_settings(settings: dict[str, Any]) -> dict[str, Any]:
     comparable = dict(settings)
     code_loop = comparable.get("codeLoop")
     if isinstance(code_loop, dict):
-        comparable["codeLoop"] = {**code_loop, "max_fixes": 0}
+        # Mask runtime retry/triage tuning fields so old stored runs do not
+        # fail load-time policy comparison when new defaults are introduced.
+        comparable["codeLoop"] = {
+            "max_fixes": 0,
+            "all_task_items": code_loop.get("all_task_items", True),
+            "fix_retry_policy": code_loop.get("fix_retry_policy"),
+        }
     return comparable
 
 
