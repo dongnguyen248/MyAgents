@@ -12,10 +12,40 @@ from asf.api.service import FactoryService
 from asf.api.service.escalation_ops import (
     retest_escalated_run,
     retrigger_ci_escalation,
+    rewind_escalated_run,
     send_ci_to_fix,
 )
+from asf.orchestrator.operator_actions import RewindRequest
 
 _MAX_REASON_CHARS = 500
+_MAX_GUIDANCE_CHARS = 4000
+_MAX_EXTRA_FIXES = 20
+
+
+def validate_resume_fields(payload: dict[str, Any]) -> tuple[str | None, int | None] | JSONResponse:
+    """Validate optional guidance and extraFixes fields on escalation resume."""
+    guidance = payload.get("guidance")
+    if guidance is not None and (
+        not isinstance(guidance, str) or len(guidance) > _MAX_GUIDANCE_CHARS
+    ):
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": f"guidance must be a string of at most {_MAX_GUIDANCE_CHARS} characters"
+            },
+        )
+    extra_fixes = payload.get("extraFixes")
+    if extra_fixes is not None and (
+        not isinstance(extra_fixes, int)
+        or isinstance(extra_fixes, bool)
+        or extra_fixes < 1
+        or extra_fixes > _MAX_EXTRA_FIXES
+    ):
+        return JSONResponse(
+            status_code=422,
+            content={"detail": f"extraFixes must be an integer between 1 and {_MAX_EXTRA_FIXES}"},
+        )
+    return guidance, extra_fixes
 
 
 async def _parse_escalation_request(
@@ -98,6 +128,52 @@ def _register_ci_routes(app: FastAPI, service: FactoryService) -> None:
         )
 
 
+def handle_resume_escalation(
+    service: FactoryService,
+    run_id: str,
+    payload: dict[str, Any],
+    meta: tuple[str, str],
+) -> Any:
+    """Validate and execute escalation resume."""
+    from asf.api.service.escalation_ops import EscalationResume, resume_escalated_run
+
+    checked = validate_resume_fields(payload)
+    if isinstance(checked, JSONResponse):
+        return checked
+    guidance, extra_fixes = checked
+    reason, operator = meta
+    return _run_escalation_op(
+        lambda: resume_escalated_run(
+            service,
+            EscalationResume(run_id, reason, operator, guidance, extra_fixes),
+        )
+    )
+
+
+def _register_rewind_route(app: FastAPI, service: FactoryService) -> None:
+    @app.post("/runs/{run_id}/escalation/rewind")
+    async def rewind_escalation(run_id: str, request: Request) -> Any:
+        payload = await request.json()
+        parsed = await _parse_escalation_request(request)
+        if isinstance(parsed, JSONResponse):
+            return parsed
+        target_stage = payload.get("targetStage") if isinstance(payload, dict) else None
+        if target_stage not in ("IMPLEMENTING", "PLAN"):
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "targetStage must be 'IMPLEMENTING' or 'PLAN'"},
+            )
+        reason, operator = parsed
+        return _run_escalation_op(
+            lambda: rewind_escalated_run(
+                service,
+                RewindRequest(
+                    run_id=run_id, target_stage=target_stage, reason=reason, operator=operator
+                ),
+            )
+        )
+
+
 def register_retest_route(app: FastAPI, service: FactoryService) -> None:
     """Register escalation retest, CI retrigger/send-to-fix, and sandbox diagnostics routes."""
     from asf.api.sandbox_diagnostics import register_sandbox_diagnostics_route
@@ -105,6 +181,7 @@ def register_retest_route(app: FastAPI, service: FactoryService) -> None:
     register_sandbox_diagnostics_route(app, service)
     _register_project_branches_route(app, service)
     _register_ci_routes(app, service)
+    _register_rewind_route(app, service)
 
     @app.post("/runs/{run_id}/escalation/retest")
     async def retest_escalation(run_id: str, request: Request) -> Any:

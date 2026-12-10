@@ -114,10 +114,13 @@ def _latest_test_verdict(run: WorkflowExecution) -> str | None:
 
 def _require_no_tests_escalation(run: WorkflowExecution) -> None:
     _require_test_escalation(run, "skipped")
-    if _latest_escalation_reason(run) != "NO_TESTS":
+    reason = _latest_escalation_reason(run)
+    if reason == "TEST_ISSUE":
+        return
+    if reason != "NO_TESTS":
         raise ValueError(
-            "Only a verified NO_TESTS stop can be skipped; "
-            "missing or non-NO_TESTS escalation reason"
+            "Only a verified NO_TESTS or TEST_ISSUE stop can be skipped; "
+            "missing or unsupported escalation reason"
         )
     verdict = _latest_test_verdict(run)
     if verdict != "NO_TESTS":
@@ -227,10 +230,14 @@ def skip_tests(engine: Orchestrator, request: SkipRequest) -> WorkflowExecution:
                 "at": engine._now().isoformat(),
                 "itemId": _current_item(run),
             }
-        apply_skip_decision(
+        app = SkipApplication(reason=cleaned, operator=request.operator, scope=request.scope)
+        apply_skip_decision(engine, run, app)
+        from asf.orchestrator.operator_actions import OperatorAction, record_operator_action
+
+        record_operator_action(
             engine,
             run,
-            SkipApplication(reason=cleaned, operator=request.operator, scope=request.scope),
+            OperatorAction("skip", request.operator, cleaned, {"scope": request.scope}),
         )
     return engine.get(request.run_id)
 
