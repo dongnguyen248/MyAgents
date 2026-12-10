@@ -266,3 +266,32 @@ def test_configured_gateway_and_model_catalogue_posco_pgpt() -> None:
 
     with pytest.raises(ModelCatalogueError, match="reported no models"):
         list_models("posco-pgpt", api_key=jwt, fetch=lambda _u, _h, _t: (200, b"[]"))
+
+
+def test_llm_profiles_allows_spaces_only_for_posco_pgpt(tmp_path: Path) -> None:
+    from asf.api.llm_profiles import LlmProfiles
+
+    store = LlmProfiles(tmp_path / "llm-profiles.json")
+    saved = store.save(
+        "posco-spec",
+        {
+            "name": "SPEC",
+            "provider": "posco-pgpt",
+            "model": "Claude Sonnet 4.6",
+            "models": ["Claude Sonnet 4.5", "Claude Sonnet 4.6", "GPT-5.2-Thinking"],
+            "apiKey": "env",
+        },
+    )
+    assert saved["model"] == "Claude Sonnet 4.6"
+    assert "Claude Sonnet 4.5" in saved["models"]
+
+    with pytest.raises(ValueError, match="U\\+0020"):
+        store.save(
+            "openai-bad",
+            {
+                "name": "OpenAI",
+                "provider": "openai",
+                "model": "Claude Sonnet 4.6",
+                "apiKey": "sk-test",
+            },
+        )

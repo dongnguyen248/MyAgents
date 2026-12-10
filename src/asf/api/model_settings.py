@@ -148,8 +148,12 @@ class ModelSettings:
                 self._agent_models, self._agent_connections = _load_overrides(stored)
                 self._agent_fallbacks = load_agent_fallbacks(stored.get("agentFallbacks"))
 
-    @staticmethod
-    def _clean_agent_models(raw: Any, *, strict: bool) -> dict[str, str]:
+    def _allow_spaces_for(self, name: str) -> bool:
+        conn = self._agent_connections.get(name)
+        conn_provider = conn.get("provider") if isinstance(conn, Mapping) else None
+        return (conn_provider or self._data.get("provider")) == "posco-pgpt"
+
+    def _clean_agent_models(self, raw: Any, *, strict: bool) -> dict[str, str]:
         """Validate/normalize an agentModels mapping.
 
         Keys are agent types (``agent-spec`` ids are normalized too);
@@ -174,7 +178,12 @@ class ModelSettings:
                         f"expected one of {', '.join(MODEL_AGENTS)}",
                     )
                 continue
-            model = checked_model_id(f"agentModels.{name}", value) if strict else value.strip()
+            allow_spaces = self._allow_spaces_for(name)
+            model = (
+                checked_model_id(f"agentModels.{name}", value, allow_spaces=allow_spaces)
+                if strict
+                else value.strip()
+            )
             if model:
                 cleaned[name] = model
         return cleaned
