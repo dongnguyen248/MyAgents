@@ -47,7 +47,9 @@ from urllib.parse import urlsplit
 from asf.api.agent_connections import (
     CleanContext,
     Profile,
+    allow_model_spaces,
     check_profiles,
+    clean_agent_model_entry,
     clean_connections,
     load_connections,
     public_connections,
@@ -148,41 +150,28 @@ class ModelSettings:
                 self._agent_models, self._agent_connections = _load_overrides(stored)
                 self._agent_fallbacks = load_agent_fallbacks(stored.get("agentFallbacks"))
 
-    def _allow_spaces_for(self, name: str) -> bool:
-        conn = self._agent_connections.get(name)
-        conn_provider = conn.get("provider") if isinstance(conn, Mapping) else None
-        return (conn_provider or self._data.get("provider")) == "posco-pgpt"
-
-    def _clean_agent_models(self, raw: Any, *, strict: bool) -> dict[str, str]:
-        """Validate/normalize an agentModels mapping.
-
-        Keys are agent types (``agent-spec`` ids are normalized too);
-        blank values mean "no override" and drop out. In strict mode
-        (user input via the API) a malformed mapping or an unknown
-        agent raises ValueError; when loading from disk, bad entries
-        are skipped so one corrupt entry cannot brick the settings.
-        """
+    def _clean_agent_models(
+        self, raw: Any, *, strict: bool, connections: Mapping[str, Profile] | None = None
+    ) -> dict[str, str]:
+        """Validate/normalize an agentModels mapping."""
         if raw is None:
             return {}
         if not isinstance(raw, Mapping):
             if strict:
                 raise ValueError("agentModels must be an object keyed by agent")
             return {}
+        conns = connections if connections is not None else self._agent_connections
         cleaned: dict[str, str] = {}
         for key, value in raw.items():
-            name = agent_key(key)
-            if name is None or not isinstance(value, str):
-                if strict:
-                    raise ValueError(
-                        f"Unknown agent {key!r} in agentModels; "
-                        f"expected one of {', '.join(MODEL_AGENTS)}",
-                    )
+            entry = clean_agent_model_entry(key, value, strict=strict)
+            if entry is None:
                 continue
-            allow_spaces = self._allow_spaces_for(name)
+            name, raw_model = entry
+            allow = allow_model_spaces(name, conns, self._data)
             model = (
-                checked_model_id(f"agentModels.{name}", value, allow_spaces=allow_spaces)
+                checked_model_id(f"agentModels.{name}", raw_model, allow_spaces=allow)
                 if strict
-                else value.strip()
+                else raw_model.strip()
             )
             if model:
                 cleaned[name] = model
@@ -316,13 +305,15 @@ class ModelSettings:
         self,
         payload: Mapping[str, Any],
     ) -> tuple[dict[str, str], dict[str, Profile]]:
-        agent_models = self._agent_models
-        if "agentModels" in payload:
-            agent_models = self._clean_agent_models(payload["agentModels"], strict=True)
         connections = self._agent_connections
         if "agentConnections" in payload:
             context = CleanContext(connections, MODEL_AGENTS, PROVIDERS, agent_key)
             connections = clean_connections(payload["agentConnections"], context)
+        agent_models = self._agent_models
+        if "agentModels" in payload:
+            agent_models = self._clean_agent_models(
+                payload["agentModels"], strict=True, connections=connections
+            )
         return agent_models, connections
 
     def _check_profiles(

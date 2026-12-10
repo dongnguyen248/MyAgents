@@ -311,3 +311,34 @@ def test_effective_settings_drops_shared_base_url_when_provider_changes() -> Non
     eff = effective_settings(shared, profile)  # type: ignore[arg-type]
     assert eff["provider"] == "posco-pgpt"
     assert eff["baseUrl"] == ""
+
+
+def test_model_settings_allows_spaces_when_switching_agent_to_posco_pgpt(tmp_path: Path) -> None:
+    from asf.api.model_settings import ModelSettings
+
+    settings = ModelSettings(tmp_path / "model-settings.json")
+    settings.update(
+        {
+            "provider": "meta",
+            "baseUrl": "http://127.0.0.1:18610/v1",
+            "model": "muse-chat",
+            "apiKey": "k1",
+            "agentConnections": {
+                "implement": {
+                    "provider": "custom",
+                    "baseUrl": "http://127.0.0.1:18620/v1",
+                    "apiKey": "k2",
+                }
+            },
+            "agentModels": {"implement": "muse-chat"},
+        }
+    )
+    updated = settings.update(
+        {
+            "agentConnections": {
+                "implement": {"provider": "posco-pgpt", "baseUrl": "", "apiKey": "alice:pw"}
+            },
+            "agentModels": {"implement": "Claude Sonnet 4.6"},
+        }
+    )
+    assert updated["agentModels"]["implement"] == "Claude Sonnet 4.6"
