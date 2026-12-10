@@ -213,9 +213,21 @@ def handle_fix_budget_exhausted(
             metadata={"used": next_used, "hardCap": hard_cap},
         )
         return
+    _escalate_exhausted(engine, run, (used, budget, hard_cap))
+
+
+def _escalate_exhausted(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    caps: tuple[int, int, int],
+) -> None:
+    from asf.orchestrator.handoff_report import record_handoff_report
+
+    used, budget, hard_cap = caps
     msg = (
         f"Reached hard cap ({used}/{hard_cap}) — waiting for operator"
         if used >= hard_cap and hard_cap > budget
         else f"Fix budget exhausted ({used}/{budget}) — waiting for operator"
     )
+    record_handoff_report(run, msg)
     engine._event(run, "WORKFLOW_ESCALATED", msg)

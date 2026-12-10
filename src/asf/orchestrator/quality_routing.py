@@ -120,12 +120,16 @@ def _complete_test_pass(engine: Orchestrator, run: WorkflowExecution) -> None:
 
 
 def _escalate_flaky_confirmed(engine: Orchestrator, run: WorkflowExecution) -> None:
+    from asf.orchestrator.handoff_report import record_handoff_report
+
+    msg = "Flaky test confirmed (passed on rerun without code change) — waiting for operator"
     run.context["_lastTriageClass"] = TRIAGE_TEST_ISSUE
     run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    record_handoff_report(run, msg)
     engine._event(
         run,
         "WORKFLOW_ESCALATED",
-        "Flaky test confirmed (passed on rerun without code change) — waiting for operator",
+        msg,
         metadata={
             "reason": TRIAGE_TEST_ISSUE,
             "suggestedActions": ["skip_tests", "retest", "cancel"],
@@ -161,11 +165,15 @@ def _env_escalation_metadata(summary: Any) -> dict[str, Any]:
 
 
 def _escalate_spec_or_plan(engine: Orchestrator, run: WorkflowExecution, reason: str) -> None:
+    from asf.orchestrator.handoff_report import record_handoff_report
+
+    safe_reason = redact_text(reason)
     run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    record_handoff_report(run, safe_reason)
     engine._event(
         run,
         "WORKFLOW_ESCALATED",
-        redact_text(reason),
+        safe_reason,
         metadata={
             "reason": TRIAGE_SPEC_OR_PLAN_ISSUE,
             "suggestedActions": ["rewind_plan", "rewind_implement", "cancel"],

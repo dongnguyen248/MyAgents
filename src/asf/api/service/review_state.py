@@ -16,6 +16,7 @@ from asf.orchestrator.ci_escalation import CI_ESCALATED_STAGE
 from asf.orchestrator.code_loop import TEST_ESCALATED_STAGE
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.fix_diagnostics import build_fix_diagnostics
+from asf.orchestrator.handoff_report import attach_escalation_handoff
 from asf.orchestrator.preflight_port import PROVIDER_UNREACHABLE
 from asf.workflow.definition import WorkflowStepDef
 
@@ -241,10 +242,10 @@ def escalation_waiting(
         if escalated.metadata.get("hostPort"):
             waiting["hostPort"] = _sanitize_host_port(escalated.metadata["hostPort"])
     reason, open_blockers = escalation_detail(run, step)
-    waiting["escalationReason"] = reason
-    waiting["openBlockers"] = open_blockers
+    waiting["escalationReason"], waiting["openBlockers"] = reason, open_blockers
     if (fix_diag := build_fix_diagnostics(run, reason)) is not None:
         waiting["fixDiagnostics"] = fix_diag
+    attach_escalation_handoff(run, waiting)
     _finalise_actions(run, step, waiting)
     _provider_stop(_env_cause(escalated), waiting)
     return waiting
