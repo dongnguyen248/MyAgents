@@ -73,6 +73,37 @@ def _one_attempt_record(
     return record, sig
 
 
+def _attempt_extras_by_code_id(run: WorkflowExecution) -> dict[str, Mapping[str, Any]]:
+    raw = run.context.get("_fixAttempts")
+    if not isinstance(raw, list):
+        return {}
+    by_id: dict[str, Mapping[str, Any]] = {}
+    for entry in raw:
+        if isinstance(entry, Mapping):
+            cid = str(entry.get("code_artifact_id") or "").strip()
+            if cid:
+                by_id[cid] = entry
+    return by_id
+
+
+_EXTRA_FIELDS = (
+    "outcome",
+    "analysis_summary",
+    "rollback_note",
+    "triage_class",
+    "passed_after",
+    "failed_after",
+)
+
+
+def _merge_extra(record: dict[str, Any], extra: Mapping[str, Any] | None) -> None:
+    if extra is None:
+        return
+    for field in _EXTRA_FIELDS:
+        if field in extra and extra[field] not in (None, ""):
+            record[field] = extra[field]
+
+
 def build_attempt_history_records(run: WorkflowExecution) -> list[dict[str, Any]]:
     """Build deterministic attempt summary records for all CODE artifacts older than current."""
     current_code = run.artifacts.get("CODE")
@@ -81,10 +112,12 @@ def build_attempt_history_records(run: WorkflowExecution) -> list[dict[str, Any]
         for art in run.artifact_history.values()
         if art.type == "CODE" and (current_code is None or art.id != current_code.id)
     ]
+    extras = _attempt_extras_by_code_id(run)
     records: list[dict[str, Any]] = []
     prev_sig = ""
     for idx, code_art in enumerate(older_codes, start=1):
         record, prev_sig = _one_attempt_record(idx, code_art, run, prev_sig)
+        _merge_extra(record, extras.get(code_art.id))
         records.append(record)
     return records
 
