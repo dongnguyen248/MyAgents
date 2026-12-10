@@ -469,6 +469,17 @@ def parse_edit_blocks(
                     content=content,
                 )
             )
+    return _build_changeset(changes)
+
+
+def _build_changeset(changes: list[FileChange]) -> ChangeSet:
+    if not changes:
+        noop_err = EditBlockError(
+            "All CREATE sections match existing files (no changes proposed)",
+            safe_message="No changes proposed",
+        )
+        noop_err.details["reason"] = "noop-create"
+        raise noop_err
     try:
         return ChangeSet(changes=changes)
     except ValueError as error:
@@ -514,15 +525,18 @@ def _create_change(
             section.path,
         )
     if section.path in existing_files and section.path not in replaceable_paths:
-        if section.file_content == existing_files[section.path]:
+        existing_content = existing_files[section.path]
+        if section.file_content == existing_content:
             return None
+        if not existing_content.strip():
+            return FileChange(path=section.path, operation="modify", content=section.file_content)
         raise _path_error(
             "Cannot create {path}: the file already"
             " exists; use a FILE section with SEARCH/REPLACE"
             " blocks to modify it",
             section.path,
             path_attr=section.path,
-            existing_content=existing_files[section.path],
+            existing_content=existing_content,
         )
     return FileChange(
         path=section.path,

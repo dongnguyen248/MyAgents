@@ -19,7 +19,7 @@ Keys in a project profile YAML file map directly (1:1) to the `Project` contract
 - `description` (string, optional): Description of the project. Defaults to `""`.
 - `enabledAgents` (array of strings, optional): List of agent identifiers enabled for this project. Defaults to `[]`.
 - `enabledSkills` (array of strings, optional): List of skill identifiers enabled for this project. Defaults to `[]`.
-- `configuration` (object, optional): Project-specific configuration mapping (e.g., approval channels, custom parameters). Defaults to `{}`.
+- `configuration` (object, optional): Project-specific configuration mapping (e.g., approval channels, custom parameters, `testCommands` with optional `cwd`, `paths`, `stage`, and `timeoutSeconds`). Defaults to `{}`.
 - `status` (string, optional): Lifecycle status. Allowed values: `ACTIVE`, `INACTIVE`, `ARCHIVED`. Defaults to `ACTIVE`.
 
 ### Secret Handling Rule
@@ -124,4 +124,31 @@ configuration:
     minApprovals: 1
     expiresInSeconds: 86400
 ```
+
+## Sandbox Python (3.12+) & path-scoped testCommands
+
+```yaml
+configuration:
+  # Point sandboxPython at a Python 3.12+ interpreter matching requires-python >= 3.12
+  # (e.g. an external venv such as E:\develops\JAVA\.venv312\Scripts\python.exe on Windows
+  # or /path/to/.venv312/bin/python on POSIX).
+  sandboxPython: E:\develops\JAVA\.venv312\Scripts\python.exe
+  testCommands:
+    - argv: [npm, test]
+      cwd: apps/dashboard
+      paths: [apps/dashboard/**]
+      timeoutSeconds: 120
+      stage: gate
+    - argv: [npm, run, lint]
+      cwd: apps/dashboard
+      paths: [apps/dashboard/**]
+      timeoutSeconds: 120
+      stage: gate
+    - argv: [npm, run, typecheck]
+      cwd: apps/dashboard
+      paths: [apps/dashboard/**]
+      timeoutSeconds: 120
+      stage: gate
+```
+
 

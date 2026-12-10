@@ -9,23 +9,57 @@ from fnmatch import fnmatch
 from pathlib import PurePosixPath
 from typing import Any
 
-from asf.agents._shared.repair import RepairableOutputError
+from asf.agents._shared.repair import RepairableOutputError, enrich_parse_error
 from asf.agents.base import AgentErrorOptions, AgentExecutionError
 from asf.contracts.models import AgentRequest
 from asf.tools.changeset import ChangeSet
+from asf.tools.edit_blocks import EditBlockError
 from asf.tools.ports import RepositoryPort
 
 __all__ = [
     "BaseSnapshotRepository",
+    "block_parse_error",
     "check_completeness",
     "check_delete_targets",
     "check_non_noop_fix",
     "compose_replacement",
     "effective_existing",
     "fix_metadata",
+    "fix_no_progress_error",
     "replaceable_paths",
     "resolve_base_provenance",
 ]
+
+
+def fix_no_progress_error() -> AgentExecutionError:
+    """Build the non-retryable escalation error for no-op fix replies."""
+    return AgentExecutionError(
+        "LLM_INVALID_RESPONSE",
+        "Fix không đề xuất thay đổi; xem TEST_REPORT",
+        AgentErrorOptions(
+            category="LLM",
+            retryable=False,
+            details={"reason": "FIX_NO_PROGRESS"},
+        ),
+    )
+
+
+def block_parse_error(error: EditBlockError, reply: str, finish_reason: str | None) -> Exception:
+    """Convert an EditBlockError into either FIX_NO_PROGRESS or a repairable error."""
+    if error.details.get("reason") == "noop-create":
+        return fix_no_progress_error()
+    return RepairableOutputError(
+        error.safe_message,
+        model_message=enrich_parse_error(
+            str(error), path=error.path, existing_content=error.existing_content
+        ),
+        details={
+            **error.details,
+            "cause": error.safe_message,
+            "replyChars": len(reply),
+            "finishReason": finish_reason,
+        },
+    )
 
 
 def check_non_noop_fix(previous: ChangeSet, replacement: ChangeSet) -> None:
@@ -33,14 +67,7 @@ def check_non_noop_fix(previous: ChangeSet, replacement: ChangeSet) -> None:
     prev_map = {c.path: (c.operation, c.content) for c in previous.changes}
     next_map = {c.path: (c.operation, c.content) for c in replacement.changes}
     if prev_map == next_map:
-        raise RepairableOutputError(
-            "Fix replacement makes no changes compared to the previous changeset",
-            model_message=(
-                "Your fix produced the exact same changeset as the previous attempt. "
-                "Modify the code to actually fix the failing tests or review issues."
-            ),
-            details={"reason": "noop-fix"},
-        )
+        raise fix_no_progress_error()
 
 
 def effective_existing(existing: dict[str, str], previous_changeset: ChangeSet) -> dict[str, str]:

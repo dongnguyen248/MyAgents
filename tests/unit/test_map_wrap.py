@@ -620,6 +620,103 @@ class MapWrapTests(unittest.TestCase):
             self.assertEqual(repo.read_file("src/a.py", "main"), "content")
             self.assertEqual(transport("GET", "https://api.github.com/x", {}, None).status, 200)
 
+    def test_read_base_file_and_provenance_forwarding(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from asf.tools.local import LocalRepository
+        from asf.tools.ports import FileNotFoundInRepository
+
+        fallback_repo = MapRepository(FakeRepository())
+        self.assertEqual(fallback_repo.read_base_file("src/a.py", "main"), "content")
+        self.assertIsNone(fallback_repo.base_snapshot_provenance("main"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "config", "user.email", "t@example.com"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Test"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+            (root / "tracked.py").write_text("v = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "tracked.py"], cwd=root, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True
+            )
+            (root / "utils.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+            wrapped = MapRepository(LocalRepository(root))
+            self.assertEqual(wrapped.read_base_file("tracked.py", "HEAD"), "v = 1\n")
+            with self.assertRaises(FileNotFoundInRepository):
+                wrapped.read_base_file("utils.py", "HEAD")
+            self.assertIsNotNone(wrapped.base_snapshot_provenance("HEAD"))
+
+    def test_fix_agent_with_wrapped_git_worktree_untracked_create(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from asf.tools.local import LocalRepository
+        from tests.unit.test_fix_agent import fix_agent_blocks, fix_request_with
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "config", "user.email", "t@example.com"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Test"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+            (root / "tracked.py").write_text("v = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "tracked.py"], cwd=root, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True
+            )
+            (root / "utils.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+            wrapped = MapRepository(LocalRepository(root))
+            fix_reply = (
+                "````text\n"
+                "FILE: utils.py\n"
+                "<<<<<<< SEARCH\n"
+                "    return a + b\n"
+                "=======\n"
+                "    return a + b + 0\n"
+                ">>>>>>> REPLACE\n"
+                "````\n"
+            )
+            agent, _gw = fix_agent_blocks([fix_reply], repair_attempts=1, repository=wrapped)
+            req = fix_request_with(
+                [
+                    {
+                        "path": "utils.py",
+                        "operation": "create",
+                        "content": "def add(a, b):\n    return a + b\n",
+                    }
+                ],
+                ["utils.py"],
+            )
+            result = agent.execute(req)
+            self.assertEqual(result.status, "SUCCESS")
+            changes = result.artifacts[0].content["changeSet"]["changes"]
+            self.assertEqual(changes[0]["operation"], "create")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -97,6 +97,8 @@ class CommandSpec:
     timeout_seconds: int = DEFAULT_COMMAND_TIMEOUT_SECONDS
     output_limit_bytes: int = MAX_COMMAND_OUTPUT_BYTES
     stage: str = "gate"
+    cwd: str | None = None
+    paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

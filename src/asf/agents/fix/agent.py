@@ -31,9 +31,9 @@ from asf.agents._shared.limits import MAX_FILE_SIZE_BYTES
 from asf.agents._shared.parsing import ParseError, parse_json
 from asf.agents._shared.paths import validate_relative_path
 from asf.agents._shared.repair import (
+    EDIT_BLOCKS_FORMAT_NAME,
     CodeGenerationCall,
     RepairableOutputError,
-    enrich_parse_error,
     run_code_generation_with_telemetry,
 )
 from asf.agents._shared.repomap import build_repo_map
@@ -49,6 +49,7 @@ from asf.agents.base import (
 )
 from asf.agents.fix.compose import (
     BaseSnapshotRepository,
+    block_parse_error,
     check_completeness,
     check_delete_targets,
     check_non_noop_fix,
@@ -312,7 +313,9 @@ class FixAgent(BaseAgent):
                 request=model_request,
                 parse=lambda response: self._parse_reply(run, response, stats),
                 repair_attempts=self._settings.repair_attempts,
-                format_name="edit-block" if self._settings.edit_format == "blocks" else "JSON",
+                format_name=(
+                    EDIT_BLOCKS_FORMAT_NAME if self._settings.edit_format == "blocks" else "JSON"
+                ),
                 syntax_stats=stats,
             ),
             request,
@@ -464,18 +467,7 @@ class FixAgent(BaseAgent):
                 replaceable_paths=paths,
             )
         except EditBlockError as error:
-            raise RepairableOutputError(
-                error.safe_message,
-                model_message=enrich_parse_error(
-                    str(error), path=error.path, existing_content=error.existing_content
-                ),
-                details={
-                    **error.details,
-                    "cause": error.safe_message,
-                    "replyChars": len(reply),
-                    "finishReason": response.finish_reason,
-                },
-            ) from None
+            raise block_parse_error(error, reply, response.finish_reason) from None
 
     def _validate_replacement(
         self, run: _FixRun, changeset: ChangeSet, stats: Any = None

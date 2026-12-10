@@ -146,11 +146,13 @@ def _maybe_escalate_fix_invalid(
         return False
     run.errors.extend(error.model_copy(deep=True) for error in result.errors)
     run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    reason = result.errors[0].details.get("reason") if result.errors[0].details else None
+    event_reason = "FIX_NO_PROGRESS" if reason == "FIX_NO_PROGRESS" else ERR_LLM_INVALID_RESPONSE
     engine._event(
         run,
         "WORKFLOW_ESCALATED",
         redact_text(result.errors[0].message),
-        metadata={"reason": ERR_LLM_INVALID_RESPONSE},
+        metadata={"reason": event_reason},
     )
     return True
 

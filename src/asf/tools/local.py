@@ -132,12 +132,14 @@ from asf.tools.ports import (
 )
 from asf.tools.sandbox_python import (  # noqa: F401
     build_command_result,
+    prepare_spawn,
     prepend_python_path,
     resolve_sandbox_python,
     resolve_spawn_argv,
     scan_missing_modules_chunk,
 )
 from asf.tools.worktree import GitWorktreeWorkspace, WorktreeError, is_git_repo, run_git
+from asf.tools.worktree_deps import ensure_worktree_dependencies
 
 logger = logging.getLogger(__name__)
 
@@ -397,19 +399,23 @@ class LocalSandbox:
         options: SandboxRunOptions,
     ) -> SandboxResult:
         relabels = apply_changeset(self._root, changes, self._allow_relabel, options.on_file)
-        return self._run_commands(commands, options, relabels)
+        return self._run_commands(
+            commands, options, relabels, tuple(c.path for c in changes.changes)
+        )
 
     def _run_commands(
         self,
         commands: Sequence[CommandSpec],
         options: SandboxRunOptions | None = None,
         relabels: tuple[AppliedRelabel, ...] = (),
+        changed_paths: tuple[str, ...] = (),
     ) -> SandboxResult:
         opts = options or SandboxRunOptions()
         # One fresh home per call: tools that cache into $HOME
         # cannot leak state (or read the real home) across runs.
         with tempfile.TemporaryDirectory(prefix="asf-sandbox-") as home:
             env = self._build_env(home)
+            ensure_worktree_dependencies(self._root, commands, env, changed_paths=changed_paths)
             outcomes = self._execute_all(commands, env, opts)
         return SandboxResult(commands=tuple(outcomes), relabels=relabels)
 
@@ -461,14 +467,6 @@ class LocalSandbox:
                 failed = True
         return outcomes
 
-    def _resolve_argv(
-        self, argv: list[str], env: Mapping[str, str], spec: CommandSpec
-    ) -> list[str]:
-        try:
-            return resolve_spawn_argv(argv, env, self._settings.python_executable, cwd=self._root)
-        except ValueError as error:
-            raise SandboxError(str(error), command=spec) from None
-
     def _run_one(
         self,
         spec: CommandSpec,
@@ -482,8 +480,6 @@ class LocalSandbox:
             raise SandboxError("Command argv must not be empty", command=spec)
         _validate_argv0(argv[0], self._root, spec)
         started = time.monotonic()
-        if not self._root.is_dir():
-            raise missing_working_directory(self._root, spec)
         process = self._spawn_process(argv, env, spec, started)
         readers = [
             _CappedReader(process.stdout, spec.output_limit_bytes),
@@ -508,9 +504,15 @@ class LocalSandbox:
         started: float,
     ) -> subprocess.Popen[bytes]:
         try:
+            spawn_argv, cwd = prepare_spawn(self._root, spec, env, self._settings.python_executable)
+        except FileNotFoundError as error:
+            raise missing_working_directory(Path(str(error)), spec) from None
+        except ValueError as error:
+            raise SandboxError(str(error), command=spec) from None
+        try:
             process = subprocess.Popen(
-                self._resolve_argv(argv, env, spec),
-                cwd=self._root,
+                spawn_argv,
+                cwd=cwd,
                 env=dict(env),
                 shell=False,
                 stdout=subprocess.PIPE,
@@ -519,9 +521,9 @@ class LocalSandbox:
             )
         except OSError as error:
             elapsed = int((time.monotonic() - started) * 1000)
-            raise spawn_failure(error, spec, self._root, elapsed) from None
+            raise spawn_failure(error, spec, cwd, elapsed) from None
         if process.stdout is None or process.stderr is None:
-            raise capture_failure(spec, self._root, int((time.monotonic() - started) * 1000))
+            raise capture_failure(spec, cwd, int((time.monotonic() - started) * 1000))
         return process
 
     def _spawn_kwargs(self) -> dict:

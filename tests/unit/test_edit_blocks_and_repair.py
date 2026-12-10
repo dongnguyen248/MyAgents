@@ -693,3 +693,62 @@ def test_parse_edit_blocks_unmatched_outer_fence_raises_and_unfenced_still_works
         cs = parse_edit_blocks(unfenced, existing_files={})
     assert "fenceStripped=True" not in caplog.text
     assert cs.changes[0].content == "x = 1\n"
+
+
+def test_implement_and_fix_repair_prompts_include_four_backtick_hint():
+    bad_impl = "CREATE: src/util.py\n<<<<<<< FILE\ndef add(a, b):\n    return a + b\n"
+    good_impl = f"````text\n{GOOD_BLOCKS}````\n"
+    impl_agent, impl_gw = _implement_agent(
+        [_response(bad_impl), _response(good_impl)],
+        _repo_with_calc(),
+    )
+    impl_result = impl_agent.execute(make_implement_request())
+    assert impl_result.status == "SUCCESS"
+    assert len(impl_gw.requests) == 2
+    assert "four-backtick" in impl_gw.requests[1].messages[-1].content
+
+    bad_fix = "FILE: src/calculator.py\n<<<<<<< SEARCH\nmissing\n=======\nx\n>>>>>>> REPLACE\n"
+    good_fix = (
+        "````text\n"
+        "FILE: src/calculator.py\n"
+        "<<<<<<< SEARCH\n"
+        "    return a + b\n"
+        "=======\n"
+        "    return a + b  # fixed\n"
+        ">>>>>>> REPLACE\n"
+        "````\n"
+    )
+    fix_agent, fix_gw = _fix_agent([_response(bad_fix), _response(good_fix)])
+    fix_result = fix_agent.execute(_fix_request())
+    assert fix_result.status == "SUCCESS"
+    assert len(fix_gw.requests) == 2
+    assert "four-backtick" in fix_gw.requests[1].messages[-1].content
+
+
+def test_create_on_empty_or_whitespace_file_becomes_modify_while_nonempty_still_fails():
+    reply = (
+        "````text\n"
+        "CREATE: utils.py\n"
+        "<<<<<<< FILE\n"
+        "def add(a, b):\n"
+        "    return a + b\n"
+        ">>>>>>> FILE\n"
+        "````\n"
+    )
+    for existing in ("", "\n", "   \t\n"):
+        cs = parse_edit_blocks(reply, existing_files={"utils.py": existing})
+        assert len(cs.changes) == 1
+        assert cs.changes[0].path == "utils.py"
+        assert cs.changes[0].operation == "modify"
+        assert cs.changes[0].content == "def add(a, b):\n    return a + b\n"
+
+    with pytest.raises(EditBlockError, match="already exists"):
+        parse_edit_blocks(reply, existing_files={"utils.py": "x = 1\n"})
+
+    repo = InMemoryRepository({"main": {"utils.py": ""}})
+    impl_agent, _impl_gw = _implement_agent([_response(reply)], repo)
+    impl_res = impl_agent.execute(make_implement_request(expected_files=["utils.py"]))
+    assert impl_res.status == "SUCCESS"
+    changes = impl_res.artifacts[0].content["changeSet"]["changes"]
+    assert changes[0]["path"] == "utils.py"
+    assert changes[0]["operation"] == "modify"
