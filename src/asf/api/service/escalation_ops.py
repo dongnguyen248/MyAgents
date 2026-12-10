@@ -202,6 +202,17 @@ def _deliver_resume_guidance(
         service._record_approval_decision(run, agent_id, "REQUEST_CHANGES")
 
 
+def _call_engine_resume(service: Any, request: EscalationResume) -> Any:
+    if request.extra_fixes is not None:
+        return service._engine.resume(
+            request.run_id,
+            reason=request.reason,
+            operator=request.operator,
+            extra_fixes=request.extra_fixes,
+        )
+    return service._engine.resume(request.run_id, reason=request.reason, operator=request.operator)
+
+
 def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, Any] | None:
     """Grant an escalated run a fresh fix budget and drive it on."""
     run_id = request.run_id
@@ -222,13 +233,7 @@ def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, A
     refresh_test_configuration(service, run)
     agent_id = escalated_agent_id(service, run)
     view = service._operator_call(
-        "escalation resume",
-        lambda: service._engine.resume(
-            run_id,
-            reason=request.reason,
-            operator=request.operator,
-            extra_fixes=request.extra_fixes,
-        ),
+        "escalation resume", lambda: _call_engine_resume(service, request)
     )
     _deliver_resume_guidance(service, run, agent_id, request)
     service._drive_in_background(run_id)

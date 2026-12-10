@@ -119,7 +119,7 @@ def _require_no_tests_escalation(run: WorkflowExecution) -> None:
         return
     if reason != "NO_TESTS":
         raise ValueError(
-            "Only a verified NO_TESTS or TEST_ISSUE stop can be skipped; "
+            "Only a verified NO_TESTS stop can be skipped (or TEST_ISSUE); "
             "missing or unsupported escalation reason"
         )
     verdict = _latest_test_verdict(run)

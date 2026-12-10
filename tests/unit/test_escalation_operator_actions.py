@@ -206,7 +206,7 @@ def test_skip_tests_allows_test_issue_and_rejects_code_bug(tmp_path) -> None:
     _seed_escalated_run(
         service, run_id="run-code-bug", stage=TEST_ESCALATED_STAGE, reason="CODE_BUG"
     )
-    with pytest.raises(ValueError, match="NO_TESTS or TEST_ISSUE"):
+    with pytest.raises(ValueError, match="TEST_ISSUE"):
         skip_tests(
             service._engine,
             SkipRequest(run_id="run-code-bug", reason="Try to skip code bug"),

@@ -295,7 +295,13 @@ class FixAgent(BaseAgent):
                 required={"SPEC", "PLAN", "TASK", "CODE"},
                 optional={"CODE_REVIEW", "TEST_REPORT", "CI_REPORT"},
                 require_ref=True,
-                extra_input={"previousFixError", "attemptHistory"},
+                extra_input={
+                    "previousFixError",
+                    "attemptHistory",
+                    "fixAttempt",
+                    "rollbackNote",
+                    "operatorGuidance",
+                },
             ),
         )
         issues.extend(_check_previous_error(request))

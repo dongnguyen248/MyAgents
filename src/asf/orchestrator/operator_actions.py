@@ -94,6 +94,23 @@ def apply_fix_resume_budget(
     return next_slot, grant
 
 
+def _apply_resume_stage_budget(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    prev_fix_used: int,
+    extra_fixes: int | None,
+) -> dict[str, Any]:
+    if run.state.stage != FIX_STAGE:
+        return {}
+    if engine._code_loop is None or engine._code_loop.max_fixes == 0:
+        raise ValueError("A zero Fix budget cannot be resumed")
+    if extra_fixes is not None:
+        _, granted = apply_fix_resume_budget(run, extra_fixes, previous_used=prev_fix_used)
+        return {"extraFixes": granted}
+    run.state = RunState(stage=run.state.stage, revisions={**run.state.revisions, FIX_STEP: 1})
+    return {}
+
+
 def apply_resume_budget_and_audit(
     engine: Orchestrator,
     run: WorkflowExecution,
@@ -103,12 +120,10 @@ def apply_resume_budget_and_audit(
     """Apply Trigger.RESUME, preserve fix attempts, grant extra budget, and emit audit."""
     prev_fix_used = int(run.state.revisions.get(FIX_STEP, 0))
     run.state = apply(engine._graph, run.state, Trigger.RESUME)
-    params = dict(entry.params or {})
-    if run.state.stage == FIX_STAGE:
-        if engine._code_loop is None or engine._code_loop.max_fixes == 0:
-            raise ValueError("A zero Fix budget cannot be resumed")
-        _, granted = apply_fix_resume_budget(run, extra_fixes, previous_used=prev_fix_used)
-        params["extraFixes"] = granted
+    params = {
+        **dict(entry.params or {}),
+        **_apply_resume_stage_budget(engine, run, prev_fix_used, extra_fixes),
+    }
     run.retry_attempts = 0
     run.recovery_notes.append(entry.reason)
     record_operator_action(
