@@ -24,11 +24,12 @@ from asf.agents.test.agent import PYTEST_NO_TESTS_EXIT_CODE
 from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult
 from asf.orchestrator.ci_push_state import maybe_run_post_test_integration
+from asf.orchestrator.code_loop import CodeLoopPolicy
 from asf.orchestrator.env_failure import classify_test_env_failure_details
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.fix_budget import evaluate_test_failure
 from asf.orchestrator.fix_diagnostics import (
     escalate_no_progress,
-    is_unchanged_test_failure,
     is_unrelated_collection_loop,
 )
 from asf.orchestrator.test_ops import apply_skip_decision, run_scoped_skip
@@ -160,12 +161,11 @@ def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
             "Collection error repeated without progress — escalating (FIX_NO_PROGRESS)",
         )
         return
-    if is_unchanged_test_failure(run, report):
-        note = (
-            "Warning: test failure signature did not change after fix; continuing within max_fixes"
-        )
-        logger.warning("Run %s: %s", run.id, note)
-        run.recovery_notes.append(note)
+    policy = engine._code_loop or CodeLoopPolicy()
+    early_stop = evaluate_test_failure(engine, run, report, policy)
+    if early_stop is not None:
+        escalate_no_progress(engine, run, early_stop)
+        return
     engine._request_fix(run)
 
 

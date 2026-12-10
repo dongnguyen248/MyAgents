@@ -853,16 +853,14 @@ class Orchestrator:
         return True
 
     def _request_fix(self, run: WorkflowExecution) -> None:
+        from asf.orchestrator.fix_budget import handle_fix_budget_exhausted
+
         run.state = apply(self._graph, run.state, Trigger.REQUEST_CHANGES)
         run.state = apply(self._graph, run.state, Trigger.REVISE)
         used = run.state.revisions.get(FIX_STEP, 0)
         budget = self._graph.max_revisions.get(FIX_STEP, used)
         if run.state.stage == ESCALATED_STAGE:
-            self._event(
-                run,
-                "WORKFLOW_ESCALATED",
-                f"Fix budget exhausted ({used}/{budget}) — waiting for operator",
-            )
+            handle_fix_budget_exhausted(self, run, used, budget)
         else:
             self._event(
                 run,
