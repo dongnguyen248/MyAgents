@@ -160,6 +160,61 @@ export interface WorkflowWaiting {
   hostPort?: string | null;
   /** For CI_ESCALATED: structured CI failure report with bounded redacted logs. */
   ciReport?: CiReportView | null;
+  /** Structured operator handoff report when the fix loop escalates. */
+  handoffReport?: HandoffReport | null;
+  /** Structured per-attempt fix history. */
+  fixAttempts?: FixAttemptEntry[];
+  /** Live fix-loop progress metrics. */
+  fixProgress?: FixProgress | null;
+}
+
+export interface FixAttemptEntry {
+  attempt: number;
+  timestamp?: string | null;
+  model?: string | null;
+  outcome: string;
+  failed_count_before?: number;
+  failed_count_after?: number;
+  delta?: number;
+  error_signature?: string;
+  rollback_note?: string | null;
+  analysis_summary?: string | null;
+  failed_tests?: string[];
+}
+
+export interface HandoffReportTimelineItem {
+  attempt: number;
+  timestamp?: string | null;
+  model?: string | null;
+  outcome: string;
+  failedBefore: number;
+  failedAfter: number;
+  delta: number;
+  errorSignature: string;
+  rollbackNote?: string | null;
+  analysisSummary?: string | null;
+}
+
+export interface HandoffReport {
+  statusSummary: string;
+  attemptsTimeline: HandoffReportTimelineItem[];
+  rootCauseHypothesis: string;
+  confidence: 'high' | 'medium' | 'low' | string;
+  topFiles: string[];
+  suggestedNextSteps: string[];
+  markdown: string;
+}
+
+export interface FixProgress {
+  used: number;
+  baseBudget: number;
+  hardCap: number;
+  extraBudget: number;
+  effectiveMax: number;
+  lastOutcome?: string | null;
+  stalledCount: number;
+  flakyRerunsUsed: number;
+  triageClass?: string | null;
 }
 
 export interface CiFailedJob {
@@ -395,4 +450,7 @@ export interface Workflow {
   changeRequestUrl?: string | null;
   excludedFiles?: string[];
   artifacts?: WorkflowArtifact[];
+  fixProgress?: FixProgress | null;
+  fixAttempts?: FixAttemptEntry[];
+  handoffReport?: HandoffReport | null;
 }

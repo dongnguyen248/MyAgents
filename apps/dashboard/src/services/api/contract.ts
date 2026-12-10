@@ -76,7 +76,9 @@ export interface FactoryApi {
   /** Cancel an active run; a run mid-step stops once that step returns. */
   cancelRun(runId: string): Promise<Workflow>;
   /** Grant an escalated run a fresh fix budget and drive it on (reason required; guidance reaches the producer as feedback). */
-  resumeEscalation(runId: string, reason: string, guidance?: string): Promise<Workflow>;
+  resumeEscalation(runId: string, reason: string, guidance?: string, extraFixes?: number): Promise<Workflow>;
+  /** Rewind an escalated run into a new child run at IMPLEMENTING or PLAN. */
+  rewindEscalation(runId: string, targetStage: 'IMPLEMENTING' | 'PLAN', reason: string): Promise<Workflow>;
   /** Re-run tests/preflight for an ENV_FAILURE, PROVIDER_UNREACHABLE, or TEST_ESCALATED run without entering Fix. */
   retestEscalation(runId: string, reason?: string): Promise<Workflow>;
   /** Retrigger CI pipeline for a CI_ESCALATED run. */

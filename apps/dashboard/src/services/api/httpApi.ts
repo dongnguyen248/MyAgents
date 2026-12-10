@@ -124,10 +124,16 @@ export function createHttpApi(baseUrl: string): FactoryApi {
     retryRun: (runId) => send<Workflow>(`/runs/${runId}/retry`, 'POST'),
     resumeRun: (runId) => send<Workflow>(`/runs/${runId}/resume`, 'POST'),
     cancelRun: (runId) => send<Workflow>(`/runs/${runId}/cancel`, 'POST'),
-    resumeEscalation: (runId, reason, guidance) =>
+    resumeEscalation: (runId, reason, guidance, extraFixes) =>
       send<Workflow>(`/runs/${runId}/escalation/resume`, 'POST', {
         reason,
         ...(guidance ? { guidance } : {}),
+        ...(extraFixes !== undefined ? { extraFixes } : {}),
+      }),
+    rewindEscalation: (runId, targetStage, reason) =>
+      send<Workflow>(`/runs/${runId}/escalation/rewind`, 'POST', {
+        targetStage,
+        reason,
       }),
     retestEscalation: (runId, reason) =>
       send<Workflow>(`/runs/${runId}/escalation/retest`, 'POST', {
