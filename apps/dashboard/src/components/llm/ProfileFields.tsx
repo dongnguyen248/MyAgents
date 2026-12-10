@@ -8,6 +8,7 @@ import {
   PROFILE_NAME_INPUT_NAME,
   modelTextInputAttrs,
 } from '../settings/modelFormAttrs';
+import { PoscoCredentialsField } from './PoscoCredentialsField';
 
 export interface DraftProps {
   draft: ProfileDraft;
@@ -82,6 +83,11 @@ function ClearKeyToggle({ draft, patch }: DraftProps) {
 
 /** Write-only key: a blank field keeps whatever the backend already stores. */
 export function KeyField({ draft, patch, profile }: DraftProps & { profile: LlmProfile | null }) {
+  const clearToggle = profile?.keyConfigured ? <ClearKeyToggle draft={draft} patch={patch} /> : null;
+  if (draft.provider === 'posco-pgpt') {
+    return <PoscoCredentialsField draft={draft} patch={patch} profile={profile} clearToggle={clearToggle} />;
+  }
+  const placeholder = profile?.keyConfigured ? 'Leave blank to keep the stored key' : 'Paste the API key';
   return (
     <>
       <label className="field">
@@ -94,12 +100,10 @@ export function KeyField({ draft, patch, profile }: DraftProps & { profile: LlmP
           type="password"
           value={draft.apiKey}
           onChange={(event) => patch({ apiKey: event.target.value })}
-          placeholder={
-            profile?.keyConfigured ? 'Leave blank to keep the stored key' : 'Paste the API key'
-          }
+          placeholder={placeholder}
         />
       </label>
-      {profile?.keyConfigured && <ClearKeyToggle draft={draft} patch={patch} />}
+      {clearToggle}
     </>
   );
 }
