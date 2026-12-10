@@ -14,7 +14,7 @@ __all__ = ["MODEL_AGENTS", "PROVIDERS", "agent_key"]
 
 #: Model providers the settings record may name. ``custom`` is any
 #: OpenAI-compatible endpoint (a local proxy such as muse2api included).
-PROVIDERS = ("scripted", "gemini", "openai", "github-models", "meta", "custom")
+PROVIDERS = ("scripted", "gemini", "openai", "github-models", "meta", "posco-pgpt", "custom")
 
 #: Agents that call a model and may carry a per-agent model override.
 #: Test (no model calls) and the decomposer (complex tier: always the

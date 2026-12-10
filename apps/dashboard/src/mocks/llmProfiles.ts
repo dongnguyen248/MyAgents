@@ -53,6 +53,7 @@ export const MODELS_BY_PROVIDER: Record<string, string[]> = {
   gemini: ['gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'],
   'github-models': ['openai/gpt-4o', 'meta/llama-3.3-70b', 'mistral/mistral-large'],
   meta: ['muse-spark-1.3', 'muse-chat'],
+  'posco-pgpt': ['gpt-5.2', 'gpt-5.2-thinking', 'gpt-4.1', 'gpt-4o'],
   custom: ['muse-chat', 'qwen-coder', 'deepseek-v3', 'llama-3.3-70b'],
   scripted: ['demo'],
 };

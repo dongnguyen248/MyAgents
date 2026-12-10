@@ -65,6 +65,23 @@ DEFAULT_GEMINI_BASE_URL: Final[str] = "https://generativelanguage.googleapis.com
 # Default GitHub REST API base URL (URL, endpoint)
 DEFAULT_GITHUB_API_BASE_URL: Final[str] = "https://api.github.com"
 
+# Default POSCO P-GPT API base URL (URL, endpoint)
+DEFAULT_POSCO_PGPT_BASE_URL: Final[str] = "http://aigpt.posco.net/gpgpta01-gpt"
+
+# Default POSCO EP Lite login URLs (URL, auth)
+DEFAULT_POSCO_LOGIN_URL: Final[str] = "https://one.posco.net/"
+DEFAULT_POSCO_LOGIN_PROC_URL: Final[str] = (
+    "https://one.posco.net/idms/webapps/jsp/one/login/login_proc.jsp"
+)
+DEFAULT_POSCO_PGPT_SSO_URL: Final[str] = (
+    "https://one.posco.net/idms/webapps/jsp/one/one_redirect.jsp"
+    "?redir_url=http://aigpt.posco.net/gpgpta01-gpt/service/loginV2"
+)
+
+# Default POSCO P-GPT room id and request timeout (id, seconds)
+DEFAULT_POSCO_PGPT_ROOM_ID: Final[str] = "5020105"
+DEFAULT_POSCO_PGPT_TIMEOUT_SECONDS: Final[float] = 120.0
+
 # Default context window assumed for unknown models (tokens, input+output)
 DEFAULT_CONTEXT_WINDOW_TOKENS: Final[int] = _int_env("ASF_DEFAULT_CONTEXT_WINDOW_TOKENS", 128_000)
 

@@ -21,6 +21,8 @@ from asf.common.constants.llm import (
     DEFAULT_LLM_TIMEOUT_SECONDS,
     DEFAULT_META_BASE_URL,
     DEFAULT_OPENAI_BASE_URL,
+    DEFAULT_POSCO_PGPT_BASE_URL,
+    DEFAULT_POSCO_PGPT_TIMEOUT_SECONDS,
 )
 from asf.integrations.conversational_prompt import wrap_prompt_style
 from asf.integrations.gemini import GeminiModelGateway
@@ -31,6 +33,7 @@ from asf.integrations.openai_compatible import (
     OpenAICompatibleGateway,
     UrlLibTransport,
 )
+from asf.integrations.posco_pgpt import PoscoPgptConfig, PoscoPgptGateway
 from asf.models.ports import ModelGateway
 
 __all__ = ["DEFAULT_BASE_URLS", "build_configured_gateway"]
@@ -39,6 +42,7 @@ DEFAULT_BASE_URLS = {
     "openai": DEFAULT_OPENAI_BASE_URL,
     "github-models": DEFAULT_GITHUB_MODELS_BASE_URL,
     "meta": DEFAULT_META_BASE_URL,
+    "posco-pgpt": DEFAULT_POSCO_PGPT_BASE_URL,
 }
 
 _DEFAULT_TIMEOUT_SECONDS = DEFAULT_LLM_TIMEOUT_SECONDS
@@ -63,6 +67,8 @@ def build_configured_gateway(
     args = _GatewayArgs(model, api_key, injected, timeout)
     if provider == "gemini":
         return _build_gemini(settings, args)
+    if provider == "posco-pgpt":
+        return _build_posco_pgpt(settings, args, transport, _profile_max_retries(settings))
     gateway = _build_openai(settings, args, transport, _profile_max_retries(settings))
     return wrap_prompt_style(gateway, settings)
 
@@ -144,3 +150,31 @@ def _build_gemini(
     if args.timeout is not None:
         kwargs["timeout_seconds"] = args.timeout
     return GeminiModelGateway(**kwargs)
+
+
+def _build_posco_pgpt(
+    settings: Mapping[str, Any],
+    args: _GatewayArgs,
+    transport: HttpTransport | None,
+    max_retries: int | None,
+) -> PoscoPgptGateway:
+    base_url = (settings.get("baseUrl") or "").strip() or DEFAULT_POSCO_PGPT_BASE_URL
+    headers = settings.get("headers")
+    cleaned_headers = (
+        {str(k): str(v) for k, v in headers.items()}
+        if isinstance(headers, Mapping) and headers
+        else None
+    )
+    return PoscoPgptGateway(
+        PoscoPgptConfig(
+            base_url=base_url,
+            model=args.model or "gpt-5.2",
+            api_key=args.api_key,
+            timeout_seconds=(
+                args.timeout if args.timeout is not None else DEFAULT_POSCO_PGPT_TIMEOUT_SECONDS
+            ),
+            max_retries=max_retries if max_retries is not None else DEFAULT_LLM_MAX_RETRIES,
+            extra_headers=cleaned_headers,
+            transport=transport,
+        )
+    )
