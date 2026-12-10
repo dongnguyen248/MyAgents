@@ -5,7 +5,7 @@ export interface LlmProfile {
   id: string;
   /** Operator-facing name, e.g. "OpenAI · GPT-4o" or "Local proxy". */
   name: string;
-  /** scripted | gemini | openai | github-models | meta | custom */
+  /** scripted | gemini | openai | github-models | meta | posco-pgpt | custom */
   provider: string;
   baseUrl: string;
   model: string;
