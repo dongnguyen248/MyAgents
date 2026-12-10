@@ -22,6 +22,10 @@ from asf.orchestrator.env_failure import (  # noqa: F401
     summarize_env_failure,
 )
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.failure_fingerprint import (  # noqa: F401
+    FailureFingerprint,
+    failure_fingerprint,
+)
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
 
