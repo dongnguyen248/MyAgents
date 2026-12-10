@@ -46,9 +46,9 @@ from asf.agents.task.repair import (
     run_task_generation,
 )
 from asf.agents.task.repo_listing import (
-    expected_file_warnings,
     log_expected_file_warnings,
     repository_listing,
+    resolve_expected_files,
 )
 from asf.common.constants import limits as _limits
 from asf.contracts.models import (
@@ -487,8 +487,10 @@ class TaskAgent(BaseAgent):
     ) -> tuple[dict[str, Any], list[Artifact]]:
         previous = run.previous
         version = str(int(previous.version) + 1) if previous is not None else "1"
+        tasks, warnings = resolve_expected_files(gen.tasks, listing)
+        log_expected_file_warnings(warnings)
         rendered = render_task_markdown(
-            gen.tasks, run.plan.milestones, run.spec_art.id, run.spec_art.version
+            tasks, run.plan.milestones, run.spec_art.id, run.spec_art.version
         )
         if len(rendered) > MAX_TASK_TEXT_CHARS:
             raise invalid_response(
@@ -498,10 +500,8 @@ class TaskAgent(BaseAgent):
                     {"charCount": len(rendered), "limit": MAX_TASK_TEXT_CHARS},
                 ),
             )
-        warnings = expected_file_warnings(gen.tasks, listing)
-        log_expected_file_warnings(warnings)
         metadata = self._artifact_metadata(run, gen, warnings)
-        artifact = self._task_artifact(gen.tasks, rendered, version, metadata)
+        artifact = self._task_artifact(tasks, rendered, version, metadata)
         summary = "Task breakdown revised" if previous is not None else "Task breakdown created"
         output = {"summary": summary, "artifactId": artifact.id, "version": version}
         return output, [artifact]

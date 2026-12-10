@@ -176,3 +176,39 @@ def test_task_without_repository_has_no_listing_and_no_warnings() -> None:
     result = agent.execute(_request())
     assert "## Repository files" not in gateway.requests[0].messages[1].content
     assert "expectedFileWarnings" not in result.artifacts[0].metadata
+
+
+def test_task_auto_resolves_unique_wrong_folder_expected_file() -> None:
+    repo = InMemoryRepository(
+        {
+            "HEAD": {
+                "apps/dashboard/src/components/tasks/TaskTable.tsx": "export const T = 1;",
+                "apps/dashboard/src/pages/Tasks/TasksPage.tsx": "export function TasksPage() {}",
+            }
+        }
+    )
+    agent, _gateway = _agent(
+        _reply(["apps/dashboard/src/pages/Tasks/TaskTable.tsx"]),
+        repo,
+    )
+    result = agent.execute(_request())
+    artifact = result.artifacts[0]
+    assert artifact.content["tasks"][0]["expectedFiles"] == [
+        "apps/dashboard/src/components/tasks/TaskTable.tsx"
+    ]
+    assert "apps/dashboard/src/components/tasks/TaskTable.tsx" in artifact.content["text"]
+
+
+def test_task_does_not_auto_resolve_ambiguous_basename() -> None:
+    repo = InMemoryRepository(
+        {
+            "HEAD": {
+                "apps/a/index.ts": "export const a = 1;",
+                "apps/b/index.ts": "export const b = 2;",
+            }
+        }
+    )
+    agent, _gateway = _agent(_reply(["apps/wrong/index.ts"]), repo)
+    result = agent.execute(_request())
+    artifact = result.artifacts[0]
+    assert artifact.content["tasks"][0]["expectedFiles"] == ["apps/wrong/index.ts"]
