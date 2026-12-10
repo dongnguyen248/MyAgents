@@ -127,7 +127,9 @@ def prepare_fix_step_inputs(
     agent_id: str,
     inputs: dict[str, Any],
 ) -> None:
-    """Attach previousFixError and compacted attemptHistory inputs for FIX_STEP."""
+    """Attach previousFixError, fixAttempt, guidance, rollbackNote, and attemptHistory."""
+    from asf.orchestrator.code_loop import FIX_STEP
+
     latest_fix = next((r for r in reversed(run.results) if r.agent_id == agent_id), None)
     if latest_fix is not None and latest_fix.status != "SUCCESS" and latest_fix.errors:
         error = latest_fix.errors[0]
@@ -138,3 +140,8 @@ def prepare_fix_step_inputs(
     history = build_attempt_history_records(run)
     if history:
         inputs["attemptHistory"] = history
+    inputs["fixAttempt"] = max(1, int(run.state.revisions.get(FIX_STEP, 1)))
+    if rollback := run.context.get("_lastRollbackNote"):
+        inputs["rollbackNote"] = str(rollback)
+    if guidance := run.context.get("_operatorGuidance"):
+        inputs["operatorGuidance"] = str(guidance)

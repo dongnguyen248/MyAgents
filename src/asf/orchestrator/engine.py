@@ -674,6 +674,11 @@ class Orchestrator:
         budget_meta = run_budget_metadata(self._budget, run.results)
         if budget_meta is not None:
             metadata["runBudget"] = budget_meta
+        if step.id == FIX_STEP and self._code_loop is not None:
+            tier_at = self._code_loop.escalate_model_tier_from_attempt
+            fix_attempt = max(1, int(run.state.revisions.get(FIX_STEP, 1)))
+            if tier_at is not None and fix_attempt >= tier_at:
+                metadata["modelTier"] = "complex"
         return metadata
 
     def _apply_result(
