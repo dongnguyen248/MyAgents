@@ -117,21 +117,9 @@ def _register_resume_route(app: FastAPI, service: FactoryService) -> None:
         reason = _reason(payload)
         if isinstance(reason, JSONResponse):
             return reason
-        guidance = payload.get("guidance")
-        if guidance is not None and (not isinstance(guidance, str) or len(guidance) > 4000):
-            return JSONResponse(
-                status_code=422,
-                content={"detail": "guidance must be a string of at most 4000 characters"},
-            )
-        try:
-            view = service.resume_escalation(
-                run_id, reason=reason, operator=_operator(request), guidance=guidance
-            )
-        except KeyError:
-            return _not_found("Run")
-        except ValueError as error:
-            return JSONResponse(status_code=409, content={"detail": str(error)})
-        return view if view is not None else _not_found("Run")
+        from asf.api.escalation_routes import handle_resume_escalation
+
+        return handle_resume_escalation(service, run_id, payload, (reason, _operator(request)))
 
 
 def _register_approve_route(app: FastAPI, service: FactoryService) -> None:

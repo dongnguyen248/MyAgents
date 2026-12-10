@@ -57,6 +57,7 @@ from asf.orchestrator.ci_push_state import run_traceability_fields
 from asf.orchestrator.code_loop import ESCALATED_STAGE, FIX_STAGE, FIX_STEP, REWORK_STAGE
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.handoff_report import fix_loop_fields
 from asf.orchestrator.run_report import detail_run_report
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
@@ -438,7 +439,7 @@ class QueriesMixin(QueueMixin):
         graph = getattr(self._engine, "_graph", None)
         if graph is not None:
             budget = int(graph.max_revisions.get(FIX_STEP, used))
-        return {"used": used, "max": budget}
+        return {"used": used, "max": max(budget, used)}
 
     def _service_now(self, run: WorkflowExecution) -> datetime:
         now = self._now()
@@ -884,13 +885,16 @@ class QueriesMixin(QueueMixin):
         return now_activity.enrich_activity(self, run, activity) if detail else activity
 
     @staticmethod
-    def _split_meta(context: Any) -> tuple[Mapping[str, Any], str | None]:
-        if not isinstance(context, Mapping):
-            return {}, None
-        raw = context.get("split")
+    def _split_view_fields(context: Any) -> dict[str, Any]:
+        raw = context.get("split") if isinstance(context, Mapping) else None
         split = raw if isinstance(raw, Mapping) else {}
-        err = context.get("splitError")
-        return split, err if isinstance(err, str) else None
+        err = context.get("splitError") if isinstance(context, Mapping) else None
+        return {
+            "parentTaskId": split.get("parentTaskId"),
+            "splitIndex": split.get("index"),
+            "splitTotal": split.get("total"),
+            "splitError": err if isinstance(err, str) else None,
+        }
 
     @staticmethod
     def _workflow_artifacts(run: WorkflowExecution, text_fn: Any) -> list[dict[str, Any]]:
@@ -910,7 +914,6 @@ class QueriesMixin(QueueMixin):
         definition = self._definition(run)
         status = self._display_status(run)
         steps = self._step_states(run, definition, status) if definition else []
-        split, split_error = self._split_meta(run.context)
         return {
             "id": run.id,
             "taskId": run.task_id,
@@ -920,6 +923,7 @@ class QueriesMixin(QueueMixin):
             **workflow_dispatch_fields(run),
             "status": status,
             "blockedReason": run.blocked_reason,
+            **self._split_view_fields(run.context),
             "branchName": run.branch_name,
             "targetBranch": run.target_branch,
             "pushedCommitSha": run.pushed_commit_sha,
@@ -928,10 +932,6 @@ class QueriesMixin(QueueMixin):
             "teamsReportStatus": run.teams_report_status,
             "report": detail_run_report(run, definition, status, detail),
             "error": self._run_error(run, status),
-            "parentTaskId": split.get("parentTaskId"),
-            "splitIndex": split.get("index"),
-            "splitTotal": split.get("total"),
-            "splitError": split_error,
             "modelTier": run.context.get("modelTier"),
             "skippedApprovals": self._skip_approvals_of(run),
             "currentActivity": self._current_activity(run, steps, detail=detail),
@@ -942,6 +942,7 @@ class QueriesMixin(QueueMixin):
             "driver": self._driver_view(run.id),
             "workspace": self._workspace_info(run),
             **run_traceability_fields(run),
+            **fix_loop_fields(run, getattr(self._engine, "_code_loop", None)),
             "steps": steps,
             "startedAt": _iso(run.started_at),
             "updatedAt": _iso(run.updated_at),

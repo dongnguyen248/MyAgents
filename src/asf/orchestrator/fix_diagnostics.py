@@ -22,6 +22,10 @@ from asf.orchestrator.env_failure import (  # noqa: F401
     summarize_env_failure,
 )
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.failure_fingerprint import (  # noqa: F401
+    FailureFingerprint,
+    failure_fingerprint,
+)
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
 
@@ -329,8 +333,11 @@ def escalate_no_progress(
     message: str,
 ) -> None:
     """Transition the run to ESCALATED with reason FIX_NO_PROGRESS."""
+    from asf.orchestrator.handoff_report import record_handoff_report
+
     safe_message = redact_text(message)
     run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    record_handoff_report(run, safe_message)
     engine._event(
         run,
         "WORKFLOW_ESCALATED",

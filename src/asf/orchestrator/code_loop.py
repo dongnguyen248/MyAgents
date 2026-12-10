@@ -19,8 +19,23 @@ TEST_ESCALATED_STAGE = "TEST_ESCALATED"
 
 class CodeLoopPolicy(ConfigModel):
     max_fixes: int = Field(default=3, ge=0, le=100)
+    hard_cap_fixes: int = Field(default=6, ge=0, le=100)
+    stalled_stop_after: int = Field(default=2, ge=1, le=20)
+    rollback_on_regression: bool = True
+    flaky_retest_count: int = Field(default=1, ge=0, le=5)
+    triage_llm_enabled: bool = False
+    triage_llm_on_first_stall: bool = True
+    escalate_model_tier_from_attempt: int | None = Field(default=3, ge=1, le=20)
     all_task_items: bool = True
     fix_retry_policy: RetryPolicySettings | None = None
+
+
+def fix_attempts_of(context: dict[str, object]) -> list[dict[str, object]]:
+    """Return stored _fixAttempts entries, or [] for legacy runs without the key."""
+    raw = context.get("_fixAttempts")
+    if not isinstance(raw, list):
+        return []
+    return [dict(entry) for entry in raw if isinstance(entry, dict)]
 
 
 def _find_code_step(

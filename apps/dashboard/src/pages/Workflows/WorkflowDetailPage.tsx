@@ -191,7 +191,13 @@ export function WorkflowDetailPage() {
               cancelBusy={cancelling}
             />
             <div className="grid two-col">
-              <Card title="Steps"><WorkflowStepper steps={workflow.steps} /></Card>
+              <Card title="Steps">
+                <WorkflowStepper
+                  steps={workflow.steps}
+                  fixProgress={workflow.fixProgress}
+                  fixAttempts={workflow.fixAttempts}
+                />
+              </Card>
               <Card title="Execution history"><ActivityFeed events={events} showTask={false} /></Card>
             </div>
             <WorkflowDiagnostics runId={workflow.id} />

@@ -88,7 +88,13 @@ def _comparable_settings(settings: dict[str, Any]) -> dict[str, Any]:
     comparable = dict(settings)
     code_loop = comparable.get("codeLoop")
     if isinstance(code_loop, dict):
-        comparable["codeLoop"] = {**code_loop, "max_fixes": 0}
+        # Mask runtime retry/triage tuning fields so old stored runs do not
+        # fail load-time policy comparison when new defaults are introduced.
+        comparable["codeLoop"] = {
+            "max_fixes": 0,
+            "all_task_items": code_loop.get("all_task_items", True),
+            "fix_retry_policy": code_loop.get("fix_retry_policy"),
+        }
     return comparable
 
 
@@ -668,6 +674,11 @@ class Orchestrator:
         budget_meta = run_budget_metadata(self._budget, run.results)
         if budget_meta is not None:
             metadata["runBudget"] = budget_meta
+        if step.id == FIX_STEP and self._code_loop is not None:
+            tier_at = self._code_loop.escalate_model_tier_from_attempt
+            fix_attempt = max(1, int(run.state.revisions.get(FIX_STEP, 1)))
+            if tier_at is not None and fix_attempt >= tier_at:
+                metadata["modelTier"] = "complex"
         return metadata
 
     def _apply_result(
@@ -847,16 +858,14 @@ class Orchestrator:
         return True
 
     def _request_fix(self, run: WorkflowExecution) -> None:
+        from asf.orchestrator.fix_budget import handle_fix_budget_exhausted
+
         run.state = apply(self._graph, run.state, Trigger.REQUEST_CHANGES)
         run.state = apply(self._graph, run.state, Trigger.REVISE)
         used = run.state.revisions.get(FIX_STEP, 0)
         budget = self._graph.max_revisions.get(FIX_STEP, used)
         if run.state.stage == ESCALATED_STAGE:
-            self._event(
-                run,
-                "WORKFLOW_ESCALATED",
-                f"Fix budget exhausted ({used}/{budget}) — waiting for operator",
-            )
+            handle_fix_budget_exhausted(self, run, used, budget)
         else:
             self._event(
                 run,
@@ -1030,8 +1039,22 @@ class Orchestrator:
         run.state = apply(self._graph, run.state, Trigger.CANCEL)
         run.retry_at = None
         self._event(run, "WORKFLOW_CANCELLED", "Workflow execution cancelled")
+        from asf.orchestrator.operator_actions import OperatorAction, record_operator_action
 
-    def resume(self, run_id: str, *, reason: str, operator: str = "operator") -> WorkflowExecution:
+        record_operator_action(
+            self, run, OperatorAction(action="cancel", reason="Cancelled by operator")
+        )
+
+    def resume(
+        self,
+        run_id: str,
+        *,
+        reason: str,
+        operator: str = "operator",
+        extra_fixes: int | None = None,
+    ) -> WorkflowExecution:
+        from asf.orchestrator.operator_actions import OperatorAction, apply_resume_budget_and_audit
+
         if not reason.strip():
             raise ValueError("An explicit operator reason is required")
         if run_id in self._active:
@@ -1039,26 +1062,8 @@ class Orchestrator:
         with self._edit(run_id) as run:
             if kind_of(self._graph, run.state.stage) != StageKind.ESCALATED:
                 raise InvalidTransition(run.state.stage, Trigger.RESUME.value)
-            run.state = apply(self._graph, run.state, Trigger.RESUME)
-            # RESUME resets the state-machine budget; the next Fix uses its first slot.
-            if run.state.stage == FIX_STAGE:
-                if self._code_loop is None or self._code_loop.max_fixes == 0:
-                    raise ValueError("A zero Fix budget cannot be resumed")
-                run.state = RunState(
-                    stage=run.state.stage,
-                    revisions={**run.state.revisions, FIX_STEP: 1},
-                )
-            run.retry_attempts = 0
-            run.recovery_notes.append(reason)
-            self._event(
-                run,
-                "WORKFLOW_RESUMED",
-                "Operator resumed an escalated execution",
-                metadata={
-                    "reason": reason,
-                    "operator": operator,
-                    "beforeArtifactIds": list(run.artifact_history.keys()),
-                },
+            apply_resume_budget_and_audit(
+                self, run, OperatorAction("resume", operator, reason), extra_fixes
             )
         return self.get(run_id)
 

@@ -65,7 +65,13 @@ from asf.agents.fix.history import (
     metrics_from_fix_request,
     validate_attempt_history_input,
 )
-from asf.agents.fix.prompts import FixMessageOptions, FixPrompts, build_fix_messages
+from asf.agents.fix.prompts import (
+    FIX_EXTRA_INPUT,
+    FixMessageOptions,
+    FixPrompts,
+    build_fix_messages,
+    strategy_fields,
+)
 from asf.agents.implement.prompts import CodeMarkdownContext, render_code_markdown
 from asf.common.constants.workflow import QUICK_PROFILES
 from asf.contracts.models import (
@@ -290,7 +296,7 @@ class FixAgent(BaseAgent):
                 required={"SPEC", "PLAN", "TASK", "CODE"},
                 optional={"CODE_REVIEW", "TEST_REPORT", "CI_REPORT"},
                 require_ref=True,
-                extra_input={"previousFixError", "attemptHistory"},
+                extra_input=set(FIX_EXTRA_INPUT),
             ),
         )
         issues.extend(_check_previous_error(request))
@@ -387,8 +393,6 @@ class FixAgent(BaseAgent):
         return existing
 
     def _build_context(self, run: _FixRun) -> FixContext:
-        spec_text = run.spec.to_contract()["content"]["text"]
-        plan_text = run.plan.to_contract()["content"]["text"]
         prev_err = run.request.input.get("previousFixError")
         attempt_history, error_windows = history_and_windows(run.request, run.existing)
         m_ref = str(run.item["milestoneRef"]) if run.item.get("milestoneRef") else None
@@ -401,8 +405,10 @@ class FixAgent(BaseAgent):
         )
         return FixContext(
             task_id=run.item_id,
-            spec_summary=slice_spec(spec_text, task_title=title, task_description=desc),
-            plan_summary=slice_plan(plan_text, m_ref),
+            spec_summary=slice_spec(
+                run.spec.to_contract()["content"]["text"], task_title=title, task_description=desc
+            ),
+            plan_summary=slice_plan(run.plan.to_contract()["content"]["text"], m_ref),
             task_summary=run.task.to_contract()["content"]["text"],
             expected_files=tuple(run.expected),
             existing_files=run.existing,
@@ -412,6 +418,7 @@ class FixAgent(BaseAgent):
             repo_map=repo_map,
             attempt_history=attempt_history,
             error_windows=error_windows,
+            **strategy_fields(run.request),
         )
 
     def _model_request(self, run: _FixRun) -> ModelRequest:

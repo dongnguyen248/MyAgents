@@ -92,6 +92,9 @@ class FixContext:
     repo_map: str = ""
     attempt_history: tuple[str, ...] = ()
     error_windows: dict[str, str] = field(default_factory=dict)
+    fix_attempt: int = 1
+    rollback_note: str = ""
+    operator_guidance: str = ""
 
 
 def generate_changeset(

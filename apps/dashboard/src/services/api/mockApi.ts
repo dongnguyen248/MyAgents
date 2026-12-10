@@ -752,6 +752,25 @@ export const mockApi: FactoryApi = {
     return delay(workflow);
   },
 
+  rewindEscalation: (runId, targetStage, reason) => {
+    const workflow = workflowStore.find((w) => w.id === runId);
+    if (!workflow) {
+      return Promise.reject(new Error(`Run '${runId}' not found`));
+    }
+    if (!reason.trim()) {
+      return Promise.reject(new Error('reason is required'));
+    }
+    const child: Workflow = {
+      ...workflow,
+      id: `${runId}-rewind-${targetStage.toLowerCase()}`,
+      status: 'RUNNING',
+      waiting: undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    workflowStore.unshift(child);
+    return delay(child);
+  },
+
 
   recoverRun: (runId, reason, retryInterrupted) => {
     const workflow = workflowStore.find((w) => w.id === runId);

@@ -17,6 +17,8 @@ export type EscalationButtonId =
   | 'recheck_ci'
   | 'retrigger_ci'
   | 'send_to_fix'
+  | 'rewind_plan'
+  | 'rewind_implement'
   | 'cancel';
 
 const KNOWN_BUTTONS: readonly string[] = [
@@ -27,8 +29,32 @@ const KNOWN_BUTTONS: readonly string[] = [
   'recheck_ci',
   'retrigger_ci',
   'send_to_fix',
+  'rewind_plan',
+  'rewind_implement',
   'cancel',
 ];
+
+const DEFAULT_EXTRA_FIXES = 2;
+const MIN_EXTRA_FIXES = 1;
+const MAX_EXTRA_FIXES = 20;
+
+export function clampExtraFixes(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_EXTRA_FIXES;
+  }
+  return Math.max(MIN_EXTRA_FIXES, Math.min(MAX_EXTRA_FIXES, Math.trunc(value)));
+}
+
+export function fixStepBadgeLabel(
+  stepLabel: string,
+  fixProgress?: { used: number; effectiveMax: number; lastOutcome?: string | null } | null,
+): string {
+  if (!fixProgress) {
+    return stepLabel;
+  }
+  const outcome = fixProgress.lastOutcome ? ` · ${fixProgress.lastOutcome}` : '';
+  return `Fix code · ${fixProgress.used}/${fixProgress.effectiveMax}${outcome}`;
+}
 
 const CI_ESCALATION_BUTTONS: readonly string[] = [
   'recheck_ci',
