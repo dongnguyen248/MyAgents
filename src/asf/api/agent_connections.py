@@ -426,6 +426,8 @@ def effective_settings(shared: Mapping[str, str], profile: Profile | None) -> di
     effective["maxRetries"] = None
     if profile is None:
         return effective
+    if profile["provider"] and profile["provider"] != shared.get("provider"):
+        effective["baseUrl"] = ""
     for field in ("provider", "baseUrl", "apiKey"):
         if profile[field]:
             effective[field] = profile[field]

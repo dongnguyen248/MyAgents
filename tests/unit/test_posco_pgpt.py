@@ -295,3 +295,19 @@ def test_llm_profiles_allows_spaces_only_for_posco_pgpt(tmp_path: Path) -> None:
                 "apiKey": "sk-test",
             },
         )
+
+
+def test_effective_settings_drops_shared_base_url_when_provider_changes() -> None:
+    from asf.api.agent_connections import effective_settings
+
+    shared = {"provider": "meta", "baseUrl": "http://127.0.0.1:18610/v1", "apiKey": "k1"}
+    profile = {
+        "provider": "posco-pgpt",
+        "baseUrl": "",
+        "apiKey": "alice:pw",
+        "headers": {},
+        "timeoutSeconds": None,
+    }
+    eff = effective_settings(shared, profile)  # type: ignore[arg-type]
+    assert eff["provider"] == "posco-pgpt"
+    assert eff["baseUrl"] == ""
