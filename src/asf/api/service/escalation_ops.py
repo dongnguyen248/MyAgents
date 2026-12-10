@@ -193,8 +193,11 @@ def _deliver_resume_guidance(
     if not (guidance and guidance.strip()):
         return
     cleaned = guidance.strip()
-    with service._engine._edit(request.run_id) as edited:
-        edited.context["_operatorGuidance"] = cleaned
+    if hasattr(service._engine, "_edit"):
+        with service._engine._edit(request.run_id) as edited:
+            edited.context["_operatorGuidance"] = cleaned
+    else:
+        run.context["_operatorGuidance"] = cleaned
     if agent_id is not None:
         deliver_guidance(
             service._engine, request.run_id, guidance=cleaned, operator=request.operator

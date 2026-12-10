@@ -231,3 +231,24 @@ def _escalate_exhausted(
     )
     record_handoff_report(run, msg)
     engine._event(run, "WORKFLOW_ESCALATED", msg)
+
+
+def escalate_fix_stalled(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    message: str,
+) -> None:
+    """Park the run at CODE_FIX_ESCALATED when consecutive fix attempts stall."""
+    from asf.agents._shared.security import redact_text
+    from asf.orchestrator.code_loop import ESCALATED_STAGE
+    from asf.orchestrator.handoff_report import record_handoff_report
+    from asf.state_machine.machine import RunState, apply
+    from asf.state_machine.triggers import Trigger
+
+    safe_message = redact_text(message)
+    if any(s.name == ESCALATED_STAGE for s in engine._graph.stages):
+        run.state = RunState(stage=ESCALATED_STAGE, revisions=dict(run.state.revisions))
+    else:
+        run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    record_handoff_report(run, safe_message)
+    engine._event(run, "WORKFLOW_ESCALATED", safe_message, metadata={"stalled": True})

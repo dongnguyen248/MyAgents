@@ -66,6 +66,7 @@ from asf.agents.fix.history import (
     validate_attempt_history_input,
 )
 from asf.agents.fix.prompts import (
+    FIX_EXTRA_INPUT,
     FixMessageOptions,
     FixPrompts,
     build_fix_messages,
@@ -295,13 +296,7 @@ class FixAgent(BaseAgent):
                 required={"SPEC", "PLAN", "TASK", "CODE"},
                 optional={"CODE_REVIEW", "TEST_REPORT", "CI_REPORT"},
                 require_ref=True,
-                extra_input={
-                    "previousFixError",
-                    "attemptHistory",
-                    "fixAttempt",
-                    "rollbackNote",
-                    "operatorGuidance",
-                },
+                extra_input=set(FIX_EXTRA_INPUT),
             ),
         )
         issues.extend(_check_previous_error(request))

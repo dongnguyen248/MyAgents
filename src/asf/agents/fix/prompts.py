@@ -17,6 +17,10 @@ from asf.agents._shared.skills import skills_section
 from asf.contracts.models import AgentRequest, ModelMessage
 from asf.tools.edit_blocks import BLOCKS_FORMAT_INSTRUCTIONS
 
+FIX_EXTRA_INPUT: frozenset[str] = frozenset(
+    {"previousFixError", "attemptHistory", "fixAttempt", "rollbackNote", "operatorGuidance"}
+)
+
 
 @dataclass(frozen=True)
 class FixPrompts:

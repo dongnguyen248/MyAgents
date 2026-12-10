@@ -421,7 +421,7 @@ def test_unchanged_test_failure_signature_warns_only_and_respects_max_fixes() ->
     )
     run = _start_run(orch)
     final = _drive(orch, run.id, max_ticks=30)
-    assert final.state.stage == TEST_ESCALATED_STAGE, final.errors
+    assert final.state.stage == ESCALATED_STAGE, final.errors
     assert final.state.revisions.get(FIX_STEP) == 2
     assert agents["fix"].calls == 2
     assert agents["test"].calls == 3
@@ -430,7 +430,7 @@ def test_unchanged_test_failure_signature_warns_only_and_respects_max_fixes() ->
         for o in final.observations
         if o.event and o.event.event_type == "WORKFLOW_ESCALATED"
     ]
-    assert esc and esc[-1].metadata.get("reason") == "FIX_NO_PROGRESS"
+    assert esc and esc[-1].metadata.get("stalled") is True
     assert "stalled" in esc[-1].message.lower()
     waiting = escalation_waiting(final, None, {}, {"used": 2, "max": 3})
     diag = waiting["fixDiagnostics"]

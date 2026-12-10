@@ -220,7 +220,9 @@ def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
         return
     policy = engine._code_loop or CodeLoopPolicy()
     if early_stop := evaluate_test_failure(engine, run, report, policy):
-        escalate_no_progress(engine, run, early_stop)
+        from asf.orchestrator.fix_budget import escalate_fix_stalled
+
+        escalate_fix_stalled(engine, run, early_stop)
         return
     _dispatch_triage(engine, run, report, policy)
 
