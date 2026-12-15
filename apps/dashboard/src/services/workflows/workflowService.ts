@@ -15,8 +15,17 @@ export const resumeWorkflow = (id: string) => api.resumeRun(id);
 export const cancelWorkflow = (id: string) => api.cancelRun(id);
 
 /** Grant an escalated run a fresh fix budget; resolves to its workflow. */
-export const resumeEscalation = (id: string, reason: string, guidance?: string) =>
-  api.resumeEscalation(id, reason, guidance);
+export const resumeEscalation = (
+  id: string,
+  reason: string,
+  guidance?: string,
+  extraFixes?: number,
+) => api.resumeEscalation(id, reason, guidance, extraFixes);
+export const rewindEscalation = (
+  id: string,
+  targetStage: 'IMPLEMENTING' | 'PLAN',
+  reason: string,
+) => api.rewindEscalation(id, targetStage, reason);
 export const retestEscalation = (id: string, reason?: string) =>
   api.retestEscalation(id, reason);
 export const retriggerCiEscalation = (id: string, reason: string) =>

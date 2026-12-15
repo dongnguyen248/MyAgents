@@ -42,6 +42,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _ALLOWED = re.compile(r"[A-Za-z0-9._:/-]")
+_ALLOWED_WITH_SPACES = re.compile(r"[A-Za-z0-9._:/ -]")
 
 _FORMAT_CHARS = frozenset({0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF})
 
@@ -70,10 +71,11 @@ def repeated_fragment(value: str) -> str | None:
     return None
 
 
-def model_id_problem(value: str) -> str | None:
+def model_id_problem(value: str, *, allow_spaces: bool = False) -> str | None:
     """Why `value` is not a usable model id, or None when it is."""
+    pattern = _ALLOWED_WITH_SPACES if allow_spaces else _ALLOWED
     for char in value:
-        if not _ALLOWED.match(char):
+        if not pattern.match(char):
             name = unicodedata.name(char, "UNKNOWN")
             return (
                 f"character U+{ord(char):04X} ({name}) is not allowed "
@@ -88,10 +90,10 @@ def model_id_problem(value: str) -> str | None:
     return None
 
 
-def checked_model_id(field: str, value: str) -> str:
+def checked_model_id(field: str, value: str, *, allow_spaces: bool = False) -> str:
     """Normalises `value` and returns it, or raises ValueError."""
     normalized = normalize_model_id(value)
-    problem = model_id_problem(normalized)
+    problem = model_id_problem(normalized, allow_spaces=allow_spaces)
     if problem is not None:
         raise ValueError(f"Invalid model id for {field}: {problem}")
     return normalized

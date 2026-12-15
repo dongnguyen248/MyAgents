@@ -24,14 +24,20 @@ from asf.agents.test.agent import PYTEST_NO_TESTS_EXIT_CODE
 from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import AgentResult
 from asf.orchestrator.ci_push_state import maybe_run_post_test_integration
+from asf.orchestrator.code_loop import CodeLoopPolicy
 from asf.orchestrator.env_failure import classify_test_env_failure_details
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.fix_budget import evaluate_test_failure
 from asf.orchestrator.fix_diagnostics import (
     escalate_no_progress,
-    is_unchanged_test_failure,
     is_unrelated_collection_loop,
 )
 from asf.orchestrator.test_ops import apply_skip_decision, run_scoped_skip
+from asf.orchestrator.test_triage import (
+    TRIAGE_SPEC_OR_PLAN_ISSUE,
+    TRIAGE_TEST_ISSUE,
+    triage_test_failure,
+)
 from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
 from asf.workflow.definition import WorkflowStepDef
@@ -99,6 +105,9 @@ def _advance_complete_or_integrate(engine: Orchestrator, run: WorkflowExecution)
 
 
 def _complete_test_pass(engine: Orchestrator, run: WorkflowExecution) -> None:
+    if run.context.pop("_pendingFlakyCheck", None):
+        _escalate_flaky_confirmed(engine, run)
+        return
     if run.context.pop("_pendingFullTests", None):
         _advance_complete_or_integrate(engine, run)
         return
@@ -108,6 +117,24 @@ def _complete_test_pass(engine: Orchestrator, run: WorkflowExecution) -> None:
         run.context["_pendingFullTests"] = True
         return
     _advance_complete_or_integrate(engine, run)
+
+
+def _escalate_flaky_confirmed(engine: Orchestrator, run: WorkflowExecution) -> None:
+    from asf.orchestrator.handoff_report import record_handoff_report
+
+    msg = "Flaky test confirmed (passed on rerun without code change) — waiting for operator"
+    run.context["_lastTriageClass"] = TRIAGE_TEST_ISSUE
+    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    record_handoff_report(run, msg)
+    engine._event(
+        run,
+        "WORKFLOW_ESCALATED",
+        msg,
+        metadata={
+            "reason": TRIAGE_TEST_ISSUE,
+            "suggestedActions": ["skip_tests", "retest", "cancel"],
+        },
+    )
 
 
 def _has_full_stage_commands(run: WorkflowExecution) -> bool:
@@ -137,36 +164,67 @@ def _env_escalation_metadata(summary: Any) -> dict[str, Any]:
     return metadata
 
 
+def _escalate_spec_or_plan(engine: Orchestrator, run: WorkflowExecution, reason: str) -> None:
+    from asf.orchestrator.handoff_report import record_handoff_report
+
+    safe_reason = redact_text(reason)
+    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+    record_handoff_report(run, safe_reason)
+    engine._event(
+        run,
+        "WORKFLOW_ESCALATED",
+        safe_reason,
+        metadata={
+            "reason": TRIAGE_SPEC_OR_PLAN_ISSUE,
+            "suggestedActions": ["rewind_plan", "rewind_implement", "cancel"],
+        },
+    )
+
+
+def _dispatch_triage(
+    engine: Orchestrator,
+    run: WorkflowExecution,
+    report: Any,
+    policy: CodeLoopPolicy,
+) -> None:
+    decision = triage_test_failure(run, report, policy)
+    run.context["_lastTriageClass"] = decision.triage_class
+    run.context["_lastTriageReason"] = decision.reason
+    if decision.should_retest_flaky:
+        run.context["_flakyRerunsUsed"] = int(run.context.get("_flakyRerunsUsed") or 0) + 1
+        run.context["_pendingFlakyCheck"] = True
+        engine._event(run, "TEST_FLAKY_RETEST", decision.reason)
+        return
+    if decision.should_escalate:
+        _escalate_spec_or_plan(engine, run, decision.reason)
+        return
+    engine._request_fix(run)
+
+
 def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
     run.context.pop("_pendingFullTests", None)
+    run.context.pop("_pendingFlakyCheck", None)
     report = run.artifacts.get("TEST_REPORT")
-    is_env, env_msg, summary = classify_test_env_failure_details(
-        report,
-        run.artifacts.get("CODE"),
-    )
+    is_env, env_msg, summary = classify_test_env_failure_details(report, run.artifacts.get("CODE"))
     if is_env:
+        run.context["_lastTriageClass"] = "ENV_ISSUE"
         run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
         engine._event(
-            run,
-            "WORKFLOW_ESCALATED",
-            env_msg,
-            metadata=_env_escalation_metadata(summary),
+            run, "WORKFLOW_ESCALATED", env_msg, metadata=_env_escalation_metadata(summary)
         )
         return
     if is_unrelated_collection_loop(run, report):
         escalate_no_progress(
-            engine,
-            run,
-            "Collection error repeated without progress — escalating (FIX_NO_PROGRESS)",
+            engine, run, "Collection error repeated without progress — escalating (FIX_NO_PROGRESS)"
         )
         return
-    if is_unchanged_test_failure(run, report):
-        note = (
-            "Warning: test failure signature did not change after fix; continuing within max_fixes"
-        )
-        logger.warning("Run %s: %s", run.id, note)
-        run.recovery_notes.append(note)
-    engine._request_fix(run)
+    policy = engine._code_loop or CodeLoopPolicy()
+    if early_stop := evaluate_test_failure(engine, run, report, policy):
+        from asf.orchestrator.fix_budget import escalate_fix_stalled
+
+        escalate_fix_stalled(engine, run, early_stop)
+        return
+    _dispatch_triage(engine, run, report, policy)
 
 
 def _handle_test_timeout(engine: Orchestrator, run: WorkflowExecution, result: AgentResult) -> None:

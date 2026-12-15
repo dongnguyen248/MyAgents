@@ -160,7 +160,9 @@ def test_audit_2c_aba_cycle_should_be_detected() -> None:
                     artifact_id=f"code-{n + 1}",
                     version=str(n + 1),
                     changes=v_b if n == 1 else v_a,
-                    revision_of=f"code-{n}",
+                    revision_of=(
+                        next((a.id for a in req.artifacts if a.type == "CODE"), f"code-{n}")
+                    ),
                     created_by="agent-fix",
                 )
             ],
@@ -168,6 +170,7 @@ def test_audit_2c_aba_cycle_should_be_detected() -> None:
         ),
     )
     run = _start_run(orch)
+    orch._code_loop = orch._code_loop.model_copy(update={"rollback_on_regression": False})  # type: ignore[union-attr]
     final = _drive(orch, run.id)
     assert final.state.stage == ESCALATED_STAGE
     esc = [
@@ -415,6 +418,7 @@ def test_audit_8a_pytest_exit_2_missing_external_module_blocks_without_fix() -> 
         ),
     )
     run = _start_run(orch)
+    orch._code_loop = orch._code_loop.model_copy(update={"rollback_on_regression": False})  # type: ignore[union-attr]
     final = _drive(orch, run.id)
     assert final.state.stage == TEST_ESCALATED_STAGE
     esc = [

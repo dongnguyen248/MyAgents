@@ -30,6 +30,8 @@ from urllib.parse import quote, urlsplit
 
 from asf.api.configured_gateway import DEFAULT_BASE_URLS
 from asf.common.constants.llm import DEFAULT_GEMINI_BASE_URL
+from asf.integrations.posco_auth import PoscoAuthError
+from asf.integrations.posco_pgpt import list_pgpt_models
 
 __all__ = [
     "LIST_TIMEOUT_SECONDS",
@@ -208,6 +210,14 @@ def list_models(
     is retried once with ``x-api-key``, which is what several
     OpenAI-compatible proxies want instead.
     """
+    if provider == "posco-pgpt":
+        try:
+            pgpt_models = list_pgpt_models(base_url=base_url, api_key=api_key, fetch=fetch)
+        except PoscoAuthError as exc:
+            raise ModelCatalogueError(str(exc)) from None
+        if not pgpt_models:
+            raise ModelCatalogueError("POSCO P-GPT reported no models")
+        return pgpt_models
     get = fetch or _get
     problem = ""
     for url in models_urls(provider, base_url):

@@ -99,7 +99,12 @@ def _api_key(payload: Mapping[str, Any], existing: Mapping[str, Any]) -> str:
     return str(existing.get("apiKey") or "")
 
 
-def _models(payload: Mapping[str, Any], existing: Mapping[str, Any]) -> list[str]:
+def _models(
+    payload: Mapping[str, Any],
+    existing: Mapping[str, Any],
+    *,
+    allow_spaces: bool = False,
+) -> list[str]:
     """The dashboard's cache of the ids this endpoint last reported."""
     value = payload.get("models")
     if value is None:
@@ -110,7 +115,7 @@ def _models(payload: Mapping[str, Any], existing: Mapping[str, Any]) -> list[str
     for entry in value:
         if not isinstance(entry, str):
             raise ValueError("models must be a list of model ids")
-        model = checked_model_id("models", entry)
+        model = checked_model_id("models", entry, allow_spaces=allow_spaces)
         if model and model not in cleaned:
             cleaned.append(model)
     return cleaned[:MAX_MODELS]
@@ -137,14 +142,19 @@ def _clean_profile(
         raise ValueError(
             f"Unknown model provider {provider!r}; expected one of {', '.join(PROVIDERS)}",
         )
+    allow_spaces = provider == "posco-pgpt"
     profile = {
         "id": profile_id,
         "name": _text(payload, "name", existing, default=provider) or provider,
         "provider": provider,
         "baseUrl": _text(payload, "baseUrl", existing),
-        "model": checked_model_id(f"profile {profile_id} model", _text(payload, "model", existing)),
+        "model": checked_model_id(
+            f"profile {profile_id} model",
+            _text(payload, "model", existing),
+            allow_spaces=allow_spaces,
+        ),
         "apiKey": _api_key(payload, existing),
-        "models": _models(payload, existing),
+        "models": _models(payload, existing, allow_spaces=allow_spaces),
         "promptStyle": validated_prompt_style(
             payload.get("promptStyle", existing.get("promptStyle"))
         ),

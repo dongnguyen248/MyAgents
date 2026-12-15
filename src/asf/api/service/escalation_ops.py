@@ -116,6 +116,7 @@ __all__ = [
     "replace_test_commands_run",
     "resume_escalated_run",
     "retest_escalated_run",
+    "rewind_escalated_run",
     "skip_tests_run",
 ]
 
@@ -128,6 +129,7 @@ class EscalationResume:
     reason: str
     operator: str = "operator"
     guidance: str | None = None
+    extra_fixes: int | None = None
 
 
 def escalated_agent_id(service: Any, run: WorkflowExecution) -> str | None:
@@ -181,15 +183,41 @@ def replace_test_commands_run(
     return view
 
 
-def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, Any] | None:
-    """Grant an escalated run a fresh fix budget and drive it on.
+def _deliver_resume_guidance(
+    service: Any,
+    run: WorkflowExecution,
+    agent_id: str | None,
+    request: EscalationResume,
+) -> None:
+    guidance = request.guidance
+    if not (guidance and guidance.strip()):
+        return
+    cleaned = guidance.strip()
+    if hasattr(service._engine, "_edit"):
+        with service._engine._edit(request.run_id) as edited:
+            edited.context["_operatorGuidance"] = cleaned
+    else:
+        run.context["_operatorGuidance"] = cleaned
+    if agent_id is not None:
+        deliver_guidance(
+            service._engine, request.run_id, guidance=cleaned, operator=request.operator
+        )
+        service._record_approval_decision(run, agent_id, "REQUEST_CHANGES")
 
-    Only a run whose stage kind is ESCALATED qualifies — the
-    engine enforces the same rule; the service check exists to
-    answer with a clear operator-facing message. Optional
-    guidance is delivered to the producer as feedback (a human
-    REQUEST_CHANGES decision) on its next dispatch.
-    """
+
+def _call_engine_resume(service: Any, request: EscalationResume) -> Any:
+    if request.extra_fixes is not None:
+        return service._engine.resume(
+            request.run_id,
+            reason=request.reason,
+            operator=request.operator,
+            extra_fixes=request.extra_fixes,
+        )
+    return service._engine.resume(request.run_id, reason=request.reason, operator=request.operator)
+
+
+def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, Any] | None:
+    """Grant an escalated run a fresh fix budget and drive it on."""
     run_id = request.run_id
     run = service._operator_target(run_id)
     _require_escalated(service, run, run_id, "resumed with a new fix budget")
@@ -208,17 +236,29 @@ def resume_escalated_run(service: Any, request: EscalationResume) -> dict[str, A
     refresh_test_configuration(service, run)
     agent_id = escalated_agent_id(service, run)
     view = service._operator_call(
-        "escalation resume",
-        lambda: service._engine.resume(run_id, reason=request.reason, operator=request.operator),
+        "escalation resume", lambda: _call_engine_resume(service, request)
     )
-    guidance = request.guidance
-    if agent_id is not None and guidance and guidance.strip():
-        deliver_guidance(
-            service._engine, run_id, guidance=guidance.strip(), operator=request.operator
-        )
-        service._record_approval_decision(run, agent_id, "REQUEST_CHANGES")
+    _deliver_resume_guidance(service, run, agent_id, request)
     service._drive_in_background(run_id)
     return view
+
+
+def rewind_escalated_run(service: Any, request: Any) -> dict[str, Any] | None:
+    """Rewind an escalated run into a new child run at PLAN or IMPLEMENTING."""
+    from asf.orchestrator.operator_actions import rewind_escalated_execution
+
+    def _do_rewind() -> WorkflowExecution:
+        child_exec = rewind_escalated_execution(service._engine, request)
+        tracked = getattr(service, "_tracked", None)
+        if isinstance(tracked, list) and child_exec.id not in tracked:
+            tracked.append(child_exec.id)
+        return child_exec
+
+    child = service._operator_call("escalation rewind", _do_rewind)
+    if isinstance(child, dict) and isinstance(child.get("id"), str):
+        service._drive_in_background(child["id"])
+        return child
+    return None
 
 
 def _retest_code_fix_env(
@@ -298,10 +338,22 @@ def approve_escalated_run(
             "an approval gate; approve-anyway does not apply"
         )
     agent_id = escalated_agent_id(service, run)
-    view = service._operator_call(
-        "escalation approve",
-        lambda: approve_anyway(service._engine, run_id, reviewer=service._reviewer, comment=reason),
-    )
+
+    def _approve_and_audit() -> WorkflowExecution:
+        approved = approve_anyway(
+            service._engine, run_id, reviewer=service._reviewer, comment=reason
+        )
+        from asf.orchestrator.operator_actions import OperatorAction, record_operator_action
+
+        with service._engine._edit(run_id) as edited:
+            record_operator_action(
+                service._engine,
+                edited,
+                OperatorAction(action="approve", operator=operator, reason=reason),
+            )
+        return approved
+
+    view = service._operator_call("escalation approve", _approve_and_audit)
     service._record_approval_decision(run, agent_id, "APPROVED")
     service._drive_in_background(run_id)
     return view

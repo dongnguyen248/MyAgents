@@ -17,6 +17,10 @@ from asf.agents._shared.skills import skills_section
 from asf.contracts.models import AgentRequest, ModelMessage
 from asf.tools.edit_blocks import BLOCKS_FORMAT_INSTRUCTIONS
 
+FIX_EXTRA_INPUT: frozenset[str] = frozenset(
+    {"previousFixError", "attemptHistory", "fixAttempt", "rollbackNote", "operatorGuidance"}
+)
+
 
 @dataclass(frozen=True)
 class FixPrompts:
@@ -95,30 +99,70 @@ def _system_message(
     return system
 
 
+_ATTEMPT_ROOT_CAUSE = 2
+
+
+def strategy_fields(request: AgentRequest) -> dict[str, Any]:
+    raw = request.input.get("fixAttempt")
+    attempt = raw if isinstance(raw, int) and raw >= 1 else 1
+    return {
+        "fix_attempt": attempt,
+        "rollback_note": str(request.input.get("rollbackNote") or ""),
+        "operator_guidance": str(request.input.get("operatorGuidance") or ""),
+    }
+
+
+def _strategy_instruction(attempt: int) -> str:
+    self_check = (
+        "Before emitting the patch, mentally verify each failing test: "
+        "state how your patch resolves it and check for any risk of breaking passing tests."
+    )
+    if attempt <= 1:
+        return f"Attempt 1: Fix directly from the failing error and errorContext. {self_check}"
+    if attempt == _ATTEMPT_ROOT_CAUSE:
+        return (
+            "Attempt 2: First diagnose the root cause and explain why Attempt 1 was insufficient "
+            f"before writing the patch. Do not repeat Attempt 1's approach. {self_check}"
+        )
+    return (
+        f"Attempt {attempt}: Change approach — form at least 2 distinct alternative hypotheses "
+        "not tried in attemptHistory, pick an untried hypothesis, and inspect related files in "
+        f"repoMap. Do not repeat failed approaches. {self_check}"
+    )
+
+
+def _attach_optional_context(payload: dict[str, Any], context: FixContext) -> None:
+    if context.rollback_note:
+        payload["rollbackWarning"] = context.rollback_note
+    if context.previous_error:
+        payload["previousAttemptError"] = context.previous_error
+    if context.attempt_history:
+        payload["attemptHistory"] = list(context.attempt_history)
+    if context.error_windows:
+        payload["errorContext"] = {
+            "label": "Error context (read-only, numbered)",
+            "windows": dict(context.error_windows),
+        }
+    if context.repo_map:
+        payload["repoMap"] = context.repo_map
+
+
 def _payload(
     request: AgentRequest,
     context: FixContext,
     edit_format: str,
     tool_guidance: str,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "taskItemId": context.task_id,
-        "baseRef": request.input["ref"],
-        "expectedFiles": context.expected_files,
-        "baseFiles": context.existing_files,
-        "artifacts": [artifact.to_contract() for artifact in request.artifacts],
-    }
-    if context.previous_error:
-        # Why the previous fix attempt was rejected; the system prompt
-        # tells the model to correct this specific failure.
-        payload["previousAttemptError"] = context.previous_error
-    if context.attempt_history:
-        payload["attemptHistory"] = list(context.attempt_history)
-    if context.error_windows:
-        label = "Error context (read-only, numbered)"
-        payload["errorContext"] = {"label": label, "windows": dict(context.error_windows)}
-    if context.repo_map:
-        payload["repoMap"] = context.repo_map
+    payload: dict[str, Any] = {}
+    if context.operator_guidance:
+        payload["operatorGuidance"] = context.operator_guidance
+    payload["taskItemId"] = context.task_id
+    payload["baseRef"] = request.input["ref"]
+    payload["expectedFiles"] = context.expected_files
+    payload["baseFiles"] = context.existing_files
+    payload["artifacts"] = [artifact.to_contract() for artifact in request.artifacts]
+    payload["fixStrategy"] = _strategy_instruction(context.fix_attempt)
+    _attach_optional_context(payload, context)
     payload["outputFormat"] = edit_format
     if edit_format == "blocks":
         payload["formatInstructions"] = BLOCKS_FORMAT_INSTRUCTIONS + tool_guidance

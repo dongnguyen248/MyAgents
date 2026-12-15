@@ -37,6 +37,7 @@ from collections.abc import Callable, Collection, Mapping
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
+from asf.api.providers import MODEL_AGENTS, agent_key
 from asf.common.constants.llm import (
     MAX_LLM_MAX_RETRIES,
     MAX_LLM_TIMEOUT_SECONDS,
@@ -426,6 +427,8 @@ def effective_settings(shared: Mapping[str, str], profile: Profile | None) -> di
     effective["maxRetries"] = None
     if profile is None:
         return effective
+    if profile["provider"] and profile["provider"] != shared.get("provider"):
+        effective["baseUrl"] = ""
     for field in ("provider", "baseUrl", "apiKey"):
         if profile[field]:
             effective[field] = profile[field]
@@ -440,3 +443,27 @@ def effective_settings(shared: Mapping[str, str], profile: Profile | None) -> di
     ):
         effective["apiKey"] = ""
     return effective
+
+
+def allow_model_spaces(
+    name: str, connections: Mapping[str, Profile], shared: Mapping[str, str]
+) -> bool:
+    conn = connections.get(name)
+    conn_provider = conn.get("provider") if isinstance(conn, Mapping) else None
+    return (conn_provider or shared.get("provider")) == "posco-pgpt"
+
+
+def clean_agent_model_entry(
+    key: Any,
+    value: Any,
+    *,
+    strict: bool,
+) -> tuple[str, str] | None:
+    name = agent_key(key)
+    if name is not None and isinstance(value, str):
+        return name, value
+    if strict:
+        raise ValueError(
+            f"Unknown agent {key!r} in agentModels; expected {', '.join(MODEL_AGENTS)}"
+        )
+    return None

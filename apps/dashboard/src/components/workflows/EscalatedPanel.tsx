@@ -1,8 +1,13 @@
 import { useState } from 'react';
-import { approveEscalation, resumeEscalation } from '../../features/workflow-monitoring';
+import {
+  approveEscalation,
+  resumeEscalation,
+  rewindEscalation,
+} from '../../features/workflow-monitoring';
 import { escalationReasonError } from '../../lib/approvalSettings';
 import {
   canResumeEscalation,
+  clampExtraFixes,
   escalationButtonsFor,
   escalationSummaryFor,
   isCiEscalation,
@@ -11,7 +16,7 @@ import {
   providerMessageLine,
   type EscalationButtonId,
 } from '../../lib/escalationActions';
-import type { Workflow } from '../../types/workflow';
+import type { HandoffReport, Workflow } from '../../types/workflow';
 import { Card } from '../common/Layout';
 import { CiFailureCard } from './CiFailureCard';
 import { TestStopPanel } from './TestStopPanel';
@@ -23,16 +28,45 @@ interface Props {
   cancelBusy: boolean;
 }
 
-type EscalationAction = 'resume' | 'approve' | 'recheck_ci';
+type EscalationAction =
+  | 'resume'
+  | 'approve'
+  | 'recheck_ci'
+  | 'rewind_plan'
+  | 'rewind_implement';
 
 interface ActParams {
   action: EscalationAction;
   workflowId: string;
   reason: string;
   guidance: string;
+  extraFixes: number;
   onChanged: () => void;
   setError: (error: string | undefined) => void;
   setBusy: (busy: EscalationAction | undefined) => void;
+}
+
+async function dispatchEscalationAction(params: ActParams): Promise<void> {
+  const reason = params.reason.trim();
+  if (params.action === 'resume') {
+    await resumeEscalation(
+      params.workflowId,
+      reason,
+      params.guidance.trim() || undefined,
+      clampExtraFixes(params.extraFixes),
+    );
+    return;
+  }
+  if (params.action === 'recheck_ci') {
+    await resumeEscalation(params.workflowId, reason);
+    return;
+  }
+  if (params.action === 'rewind_plan' || params.action === 'rewind_implement') {
+    const target = params.action === 'rewind_plan' ? 'PLAN' : 'IMPLEMENTING';
+    await rewindEscalation(params.workflowId, target, reason);
+    return;
+  }
+  await approveEscalation(params.workflowId, reason);
 }
 
 async function runEscalationAction(params: ActParams): Promise<void> {
@@ -44,15 +78,7 @@ async function runEscalationAction(params: ActParams): Promise<void> {
   params.setError(undefined);
   params.setBusy(params.action);
   try {
-    if (params.action === 'resume' || params.action === 'recheck_ci') {
-      await resumeEscalation(
-        params.workflowId,
-        params.reason.trim(),
-        params.action === 'resume' ? params.guidance.trim() || undefined : undefined,
-      );
-    } else {
-      await approveEscalation(params.workflowId, params.reason.trim());
-    }
+    await dispatchEscalationAction(params);
     params.onChanged();
   } catch (err) {
     params.setError(err instanceof Error ? err.message : 'The action failed');
@@ -122,24 +148,64 @@ function CodeDiffList({
   );
 }
 
+function HandoffTimeline({ items }: { items: HandoffReport['attemptsTimeline'] }) {
+  if (!items.length) {
+    return null;
+  }
+  return (
+    <ul>
+      {items.map((item) => (
+        <li key={item.attempt}>
+          #{item.attempt} {item.outcome} ({item.failedBefore} → {item.failedAfter},{' '}
+          {item.delta >= 0 ? `+${item.delta}` : item.delta})
+          {item.rollbackNote ? ` — ${item.rollbackNote}` : ''}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function HandoffReportSection({ report }: { report: HandoffReport | null | undefined }) {
+  if (!report) {
+    return null;
+  }
+  return (
+    <div className="stack" data-testid="handoff-report">
+      <div>
+        <strong>Handoff Report</strong> <span className="pill">{report.confidence} confidence</span>
+      </div>
+      <p>{report.statusSummary}</p>
+      <p><strong>Hypothesis:</strong> {report.rootCauseHypothesis}</p>
+      {report.topFiles.length > 0 ? <p><strong>Top files:</strong> {report.topFiles.join(', ')}</p> : null}
+      <HandoffTimeline items={report.attemptsTimeline} />
+    </div>
+  );
+}
+
 function EscalationDiagnostics({ workflow }: { workflow: Workflow }) {
   const diag = workflow.waiting?.fixDiagnostics;
-  if (!diag) {
+  const handoff = workflow.waiting?.handoffReport ?? workflow.handoffReport;
+  if (!diag && !handoff) {
     return null;
   }
   return (
     <div className="stack" data-testid="escalation-diagnostics">
-      <FailingTestList items={diag.testFailures} />
-      <CodeDiffList diffs={diag.codeDiffs} />
-      {diag.suggestedActions.length > 0 ? (
-        <div>
-          <strong>Suggested actions</strong>
-          <ul>
-            {diag.suggestedActions.map((hint, idx) => (
-              <li key={idx}>{hint}</li>
-            ))}
-          </ul>
-        </div>
+      <HandoffReportSection report={handoff} />
+      {diag ? (
+        <>
+          <FailingTestList items={diag.testFailures} />
+          <CodeDiffList diffs={diag.codeDiffs} />
+          {diag.suggestedActions.length > 0 ? (
+            <div>
+              <strong>Suggested actions</strong>
+              <ul>
+                {diag.suggestedActions.map((hint, idx) => (
+                  <li key={idx}>{hint}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </>
       ) : null}
     </div>
   );
@@ -148,33 +214,74 @@ function EscalationDiagnostics({ workflow }: { workflow: Workflow }) {
 interface FieldsProps {
   reason: string;
   guidance: string;
+  extraFixes: number;
   showGuidance: boolean;
   onReason: (value: string) => void;
   onGuidance: (value: string) => void;
+  onExtraFixes: (value: number) => void;
 }
 
-function EscalationFields({ reason, guidance, showGuidance, onReason, onGuidance }: FieldsProps) {
+function ExtraFixesField({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  return (
+    <label className="field">
+      <span>Grant extra fixes (1–20)</span>
+      <input
+        type="number"
+        min={1}
+        max={20}
+        value={value}
+        onChange={(e) => onChange(clampExtraFixes(Number(e.target.value)))}
+      />
+    </label>
+  );
+}
+
+function GuidanceAndBudgetFields({
+  guidance,
+  extraFixes,
+  onGuidance,
+  onExtraFixes,
+}: {
+  guidance: string;
+  extraFixes: number;
+  onGuidance: (value: string) => void;
+  onExtraFixes: (value: number) => void;
+}) {
+  return (
+    <>
+      <label className="field">
+        <span>Guidance for the producer (optional, resume only)</span>
+        <input
+          value={guidance}
+          onChange={(e) => onGuidance(e.target.value)}
+          placeholder="What should the agent do differently?"
+          maxLength={4000}
+        />
+      </label>
+      <ExtraFixesField value={extraFixes} onChange={onExtraFixes} />
+    </>
+  );
+}
+
+function EscalationFields(p: FieldsProps) {
   return (
     <div className="form-grid">
       <label className="field">
         <span>Reason (required, recorded with the decision)</span>
         <input
-          value={reason}
-          onChange={(e) => onReason(e.target.value)}
+          value={p.reason}
+          onChange={(e) => p.onReason(e.target.value)}
           placeholder="Why are you resuming / approving?"
           maxLength={500}
         />
       </label>
-      {showGuidance ? (
-        <label className="field">
-          <span>Guidance for the producer (optional, resume only)</span>
-          <input
-            value={guidance}
-            onChange={(e) => onGuidance(e.target.value)}
-            placeholder="What should the agent do differently?"
-            maxLength={4000}
-          />
-        </label>
+      {p.showGuidance ? (
+        <GuidanceAndBudgetFields
+          guidance={p.guidance}
+          extraFixes={p.extraFixes}
+          onGuidance={p.onGuidance}
+          onExtraFixes={p.onExtraFixes}
+        />
       ) : null}
     </div>
   );
@@ -193,11 +300,13 @@ const BUTTON_META: Record<
   EscalationButtonId,
   { primary?: boolean; label: string; busyLabel: string }
 > = {
-  resume: { primary: true, label: 'Resume with a fresh budget', busyLabel: 'Resuming…' },
+  resume: { primary: true, label: 'Grant extra fixes & resume', busyLabel: 'Resuming…' },
   approve: { label: 'Approve anyway', busyLabel: 'Approving…' },
   recheck_ci: { primary: true, label: 'Re-check CI', busyLabel: 'Re-checking CI…' },
   retrigger_ci: { primary: true, label: 'Retrigger CI', busyLabel: 'Retriggering…' },
   send_to_fix: { label: 'Send to Fix', busyLabel: 'Sending…' },
+  rewind_plan: { label: 'Rewind to Write plan', busyLabel: 'Rewinding…' },
+  rewind_implement: { label: 'Rewind to Implement', busyLabel: 'Rewinding…' },
   cancel: { label: 'Cancel run', busyLabel: 'Cancelling…' },
   skip_tests: { label: 'Skip tests', busyLabel: 'Skipping…' },
   replace_test_commands: { label: 'Replace test commands', busyLabel: 'Replacing…' },
@@ -213,18 +322,37 @@ interface ActionButtonProps {
   onCancel: () => void;
 }
 
+function requiresConfirm(id: EscalationButtonId): boolean {
+  return id === 'cancel' || id === 'rewind_plan' || id === 'rewind_implement';
+}
+
 function EscalationActionButton(p: ActionButtonProps) {
+  const [confirming, setConfirming] = useState(false);
   const meta = BUTTON_META[p.id];
   const isCancel = p.id === 'cancel';
   const isBusy = isCancel ? p.cancelBusy : p.busy === p.id;
+  const handleClick = () => {
+    if (requiresConfirm(p.id) && !confirming) {
+      setConfirming(true);
+      return;
+    }
+    setConfirming(false);
+    if (isCancel) {
+      p.onCancel();
+    } else {
+      p.onAct(p.id as EscalationAction);
+    }
+  };
+  const idleLabel = confirming ? `Confirm ${meta.label}` : meta.label;
   return (
     <button
       type="button"
       className={meta.primary ? 'btn btn-primary' : 'btn'}
-      onClick={isCancel ? p.onCancel : () => p.onAct(p.id as EscalationAction)}
+      onClick={handleClick}
+      onBlur={() => setConfirming(false)}
       disabled={p.disabled || (p.id === 'resume' && !p.canResume)}
     >
-      {isBusy ? meta.busyLabel : meta.label}
+      {isBusy ? meta.busyLabel : idleLabel}
     </button>
   );
 }
@@ -259,11 +387,13 @@ function EscalationButtons({
 interface EscalationForm {
   reason: string;
   guidance: string;
+  extraFixes: number;
   acknowledged: boolean;
   error?: string;
   busy: EscalationAction | undefined;
   setReason: (value: string) => void;
   setGuidance: (value: string) => void;
+  setExtraFixes: (value: number) => void;
   setAcknowledged: (value: boolean) => void;
   setError: (error: string | undefined) => void;
   setBusy: (busy: EscalationAction | undefined) => void;
@@ -272,17 +402,20 @@ interface EscalationForm {
 function useEscalationForm(): EscalationForm {
   const [reason, setReason] = useState('');
   const [guidance, setGuidance] = useState('');
+  const [extraFixes, setExtraFixes] = useState(2);
   const [acknowledged, setAcknowledged] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState<EscalationAction | undefined>();
   return {
     reason,
     guidance,
+    extraFixes,
     acknowledged,
     error,
     busy,
     setReason,
     setGuidance,
+    setExtraFixes,
     setAcknowledged,
     setError,
     setBusy,
@@ -322,9 +455,11 @@ function buildEscalationBodyProps({ workflow, form, cancelBusy, onAct, onCancel 
     fields: {
       reason: form.reason,
       guidance: form.guidance,
+      extraFixes: form.extraFixes,
       showGuidance: !isCiEscalation(workflow) && showResumeAck,
       onReason: form.setReason,
       onGuidance: form.setGuidance,
+      onExtraFixes: form.setExtraFixes,
     },
     btnProps: {
       buttons,
@@ -386,6 +521,7 @@ function GenericEscalationPanel({ workflow, onChanged, onCancel, cancelBusy }: P
       workflowId: workflow.id,
       reason: form.reason,
       guidance: form.guidance,
+      extraFixes: form.extraFixes,
       onChanged,
       setError: form.setError,
       setBusy: form.setBusy,

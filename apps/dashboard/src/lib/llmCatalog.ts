@@ -26,6 +26,12 @@ export const PROVIDERS: ProviderOption[] = [
     baseUrl: 'https://api.meta.ai/v1',
   },
   {
+    value: 'posco-pgpt',
+    label: 'POSCO P-GPT (one.posco.net SSO)',
+    model: 'gpt-5.2',
+    baseUrl: 'http://aigpt.posco.net/gpgpta01-gpt',
+  },
+  {
     value: 'custom',
     label: 'Custom OpenAI-compatible endpoint',
     model: 'model id at your endpoint',

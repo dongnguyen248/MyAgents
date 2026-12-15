@@ -177,7 +177,17 @@ export function TaskDetailPage() {
             )}
             {workflow && <RunLiveActivity workflow={workflow} />}
             <div className="grid two-col">
-              <Card title="Workflow timeline">{workflow ? <WorkflowStepper steps={workflow.steps} /> : <p className="muted">No workflow.</p>}</Card>
+              <Card title="Workflow timeline">
+                {workflow ? (
+                  <WorkflowStepper
+                    steps={workflow.steps}
+                    fixProgress={workflow.fixProgress}
+                    fixAttempts={workflow.fixAttempts}
+                  />
+                ) : (
+                  <p className="muted">No workflow.</p>
+                )}
+              </Card>
               <div className="stack">
                 <Card title="Details">
                   <dl className="stats stats-2">

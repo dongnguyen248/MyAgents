@@ -9,6 +9,7 @@ export const retryWorkflow = svc.retryWorkflow;
 export const resumeWorkflow = svc.resumeWorkflow;
 export const cancelWorkflow = svc.cancelWorkflow;
 export const resumeEscalation = svc.resumeEscalation;
+export const rewindEscalation = svc.rewindEscalation;
 export const retestEscalation = svc.retestEscalation;
 export const retriggerCiEscalation = svc.retriggerCiEscalation;
 export const sendCiToFix = svc.sendCiToFix;
