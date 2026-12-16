@@ -41,4 +41,9 @@ node_modules/
 .vscode/
 .DS_Store
 
+# Graphify local output and agent hooks
+graphify-out/
+.agents/rules/graphify.md
+.agents/workflows/graphify.md
+
 !.env.example
