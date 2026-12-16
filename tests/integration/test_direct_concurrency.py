@@ -3,6 +3,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service.queue import LANE_NEW, Admission, QueueMixin, RunQueue
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)

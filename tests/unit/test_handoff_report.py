@@ -3,6 +3,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.service.review_state import escalation_waiting
 from asf.contracts.models import Artifact
 from asf.orchestrator.code_loop import FIX_STEP, CodeLoopPolicy

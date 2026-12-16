@@ -6,13 +6,14 @@ from typing import Any
 
 from asf.agents.base import AgentRuntime
 from asf.agents.test.agent import TestAgent
+from asf.approval.models import ApprovalPolicy
 from asf.contracts.models import AgentRequest, AgentResult, Artifact, RunMetrics
-from asf.orchestrator.code_loop import CodeLoopPolicy, loop_graph
-from asf.orchestrator.engine import Orchestrator, _attach_test_step_inputs
+from asf.orchestrator.code_loop import CodeLoopPolicy
+from asf.orchestrator.engine import AgentRegistry, Orchestrator, _attach_test_step_inputs
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.quality_routing import apply_quality_result
-from asf.state_machine.graph import build_graph
 from asf.state_machine.machine import RunState
+from asf.storage.memory import InMemoryStore
 from asf.tools.changeset import ChangeSet
 from asf.tools.ports import CommandResult, CommandSpec, SandboxResult
 from asf.workflow.loader import load_workflow
@@ -162,9 +163,15 @@ def test_failed_nodes_extracted_and_rerun_first_fail_fast() -> None:
 
 def test_orchestrator_runs_full_stage_once_after_gate_passes() -> None:
     defn = load_workflow(Path("workflow-definitions/software-development.yaml"))
-    graph = loop_graph(build_graph(defn), defn, CodeLoopPolicy())
-    engine = Orchestrator.__new__(Orchestrator)
-    engine._graph = graph
+    engine = Orchestrator(
+        defn,
+        AgentRegistry(),
+        clock=lambda: datetime(2026, 1, 1, tzinfo=UTC),
+        new_id=lambda: "id-1",
+        store=InMemoryStore(),
+        approval_policy=ApprovalPolicy(reviewers=["reviewer"]),
+        code_loop=CodeLoopPolicy(),
+    )
     engine._event = lambda run, kind, msg, metadata=None: None  # type: ignore[method-assign]
     engine._linked_output = lambda run, step, result: True  # type: ignore[method-assign]
     engine._publish_artifacts = lambda run, result: None  # type: ignore[method-assign]

@@ -195,18 +195,24 @@ def test_sandbox_preflight_direct_helpers() -> None:
     )
     run = engine.start(task_id="T1", project_id="p1")
     with engine._edit(run.id) as edited:
+        from dataclasses import replace
+
         from asf.state_machine.graph import Edge
         from asf.state_machine.machine import RunState
         from asf.state_machine.triggers import Trigger
 
         edited.state = RunState(stage="SPEC_DRAFT", revisions=edited.state.revisions)
-        engine._graph = engine._graph.__class__(
+        custom_graph = engine._graph.__class__(
             stages=engine._graph.stages,
             edges=(*engine._graph.edges, Edge("SPEC_DRAFT", Trigger.ESCALATE, "SPEC_ESCALATED")),
             max_revisions=engine._graph.max_revisions,
         )
-        escalate_sandbox_env_preflight(engine, edited, "Missing fastapi")
-        assert edited.state.stage == "SPEC_ESCALATED"
+        token = engine._active_workflow.set(replace(engine._catalog.default, graph=custom_graph))
+        try:
+            escalate_sandbox_env_preflight(engine, edited, "Missing fastapi")
+            assert edited.state.stage == "SPEC_ESCALATED"
+        finally:
+            engine._active_workflow.reset(token)
 
     import socket
 

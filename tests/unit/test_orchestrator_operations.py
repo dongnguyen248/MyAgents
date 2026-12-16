@@ -278,11 +278,11 @@ def test_retry_schedule_respects_clock_allowlist_bounds_and_restart(tmp_path):
     ],
 )
 def test_retry_never_overrides_nonretryable_or_unlisted_errors(retryable, allowlist):
-    engine, spec, _, _ = make_engine(two_steps=False)
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(
-        update={
+    engine, spec, _, _ = make_engine(
+        two_steps=False,
+        first_step_update={
             "retry_policy": RetryPolicySettings(max_attempts=5, retry_on=allowlist),
-        }
+        },
     )
     spec._run_behavior = AgentExecutionError(
         "REPOSITORY_ERROR",
@@ -298,9 +298,9 @@ def test_retry_never_overrides_nonretryable_or_unlisted_errors(retryable, allowl
 def test_apply_failure_gets_zero_automatic_retries():
     # The error exactly as the Test agent produces it for a
     # deterministic apply-validation failure (FIX-3 item 3b).
-    engine, spec, _, _ = make_engine(two_steps=False)
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(
-        update={"retry_policy": RetryPolicySettings(max_attempts=5)}
+    engine, spec, _, _ = make_engine(
+        two_steps=False,
+        first_step_update={"retry_policy": RetryPolicySettings(max_attempts=5)},
     )
     spec._run_behavior = AgentExecutionError(
         "SANDBOX_APPLY_FAILED",
@@ -314,9 +314,9 @@ def test_apply_failure_gets_zero_automatic_retries():
 
 
 def test_spawn_failure_still_retries_within_its_limit():
-    engine, spec, _, _ = make_engine(two_steps=False)
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(
-        update={"retry_policy": RetryPolicySettings(max_attempts=2)}
+    engine, spec, _, _ = make_engine(
+        two_steps=False,
+        first_step_update={"retry_policy": RetryPolicySettings(max_attempts=2)},
     )
     spec._run_behavior = AgentExecutionError(
         "SANDBOX_ERROR",
@@ -333,11 +333,9 @@ def test_spawn_failure_still_retries_within_its_limit():
 
 
 def test_retry_success_resets_budget_and_retains_attempt_history():
-    engine, spec, _, _ = make_engine(two_steps=False)
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(
-        update={
-            "retry_policy": RetryPolicySettings(max_attempts=2),
-        }
+    engine, spec, _, _ = make_engine(
+        two_steps=False,
+        first_step_update={"retry_policy": RetryPolicySettings(max_attempts=2)},
     )
     original = spec._run_behavior
     spec._run_behavior = ModelGatewayError("LLM_TIMEOUT", "Timeout")
@@ -353,11 +351,11 @@ def test_retry_success_resets_budget_and_retains_attempt_history():
 
 
 def test_backoff_wait_is_capped_and_cancellable():
-    engine, spec, _, _ = make_engine(two_steps=False)
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(
-        update={
+    engine, spec, _, _ = make_engine(
+        two_steps=False,
+        first_step_update={
             "retry_policy": RetryPolicySettings(max_attempts=2, backoff_seconds=1_000_000),
-        }
+        },
     )
     spec._run_behavior = ModelGatewayError("LLM_TIMEOUT", "Timeout")
     run = engine.tick(start(engine).id)
@@ -430,14 +428,14 @@ def test_missing_sinks_leave_outbox_pending():
 
 
 def test_action_handler_executes_through_contract_without_concrete_integration():
-    engine, _, _, _ = make_engine(two_steps=False)
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(
-        update={
+    engine, _, _, _ = make_engine(
+        two_steps=False,
+        first_step_update={
             "action": "test-action",
             "agent_type": None,
             "type": "SYSTEM",
             "produces": [],
-        }
+        },
     )
     from asf.contracts.models import AgentResult, RunMetrics
 

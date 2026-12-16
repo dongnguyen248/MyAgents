@@ -49,7 +49,7 @@ def _start(service) -> str:
     return run.id
 
 
-def _force(engine, run_id: str, stage: str, **updates) -> None:
+def _force(engine, run_id: str, stage: str, service=None, **updates) -> None:
     with engine._edit(run_id) as stored:
         stored.state = RunState(
             stage=stage, revisions=dict(updates.pop("revisions", stored.state.revisions))
@@ -57,6 +57,8 @@ def _force(engine, run_id: str, stage: str, **updates) -> None:
         stored.approval_id = None
         for key, value in updates.items():
             setattr(stored, key, value)
+    if service is not None:
+        service._invalidate_runs_cache()
 
 
 def _events(engine, run_id: str, event_type: str) -> list:
@@ -89,7 +91,9 @@ def test_escalation_resume_grants_exactly_one_fresh_budget(client, demo):
     run_id = _start(service)
     # Paused so the post-resume background drive cannot move the
     # run while the assertions read it back.
-    _force(engine, run_id, "CODE_FIX_ESCALATED", revisions={FIX_STEP: 3}, paused=True)
+    _force(
+        engine, run_id, "CODE_FIX_ESCALATED", service=service, revisions={FIX_STEP: 3}, paused=True
+    )
     response = client.post(
         f"/runs/{run_id}/escalation/resume",
         json={"reason": "fixed the prompt, try again"},
@@ -142,7 +146,7 @@ def test_escalation_resume_rejects_non_escalated_run(client, demo):
 def test_operator_conflict_maps_to_409(demo, monkeypatch):
     service, engine, _store = demo
     run_id = _start(service)
-    _force(engine, run_id, "CODE_FIX_ESCALATED", revisions={FIX_STEP: 3})
+    _force(engine, run_id, "CODE_FIX_ESCALATED", service=service, revisions={FIX_STEP: 3})
 
     def conflict(*args, **kwargs):
         raise ConcurrentModificationError("version moved")
@@ -158,7 +162,7 @@ def test_operator_conflict_maps_to_409(demo, monkeypatch):
 def test_recover_refused_while_drive_is_live(client, demo):
     service, engine, _store = demo
     run_id = _start(service)
-    _force(engine, run_id, "IMPLEMENTING", in_flight="token-live")
+    _force(engine, run_id, "IMPLEMENTING", service=service, in_flight="token-live")
     service._drive_active.add(run_id)
     try:
         response = client.post(f"/runs/{run_id}/recover", json={"reason": "looks stuck"})
@@ -175,6 +179,7 @@ def test_recover_accepted_when_in_flight_is_overdue(client, demo):
         engine,
         run_id,
         "IMPLEMENTING",
+        service=service,
         in_flight="token-stale",
         updated_at=datetime.now(UTC) - timedelta(seconds=2000),
     )
@@ -193,7 +198,7 @@ def test_recover_accepted_when_in_flight_is_overdue(client, demo):
 def test_recover_without_replay_fails_the_run(client, demo):
     service, engine, _store = demo
     run_id = _start(service)
-    _force(engine, run_id, "IMPLEMENTING", in_flight="token-stale")
+    _force(engine, run_id, "IMPLEMENTING", service=service, in_flight="token-stale")
     response = client.post(f"/runs/{run_id}/recover", json={"reason": "do not replay"})
     assert response.status_code == 200
     assert engine.get(run_id).state.stage == "FAILED"
@@ -217,6 +222,7 @@ def test_fail_escalated_run_then_resume_failed_resets_fix_budget(client, demo):
         engine,
         run_id,
         "CODE_FIX_ESCALATED",
+        service=service,
         revisions={"spec": 2, FIX_STEP: 3},
         attempts={FIX_STEP: 4, "spec": 1},
         retry_attempts=5,

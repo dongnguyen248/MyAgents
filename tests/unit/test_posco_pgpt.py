@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.api.configured_gateway import build_configured_gateway
 from asf.api.model_catalogue import ModelCatalogueError, list_models
 from asf.contracts.models import ModelMessage, ModelRequest

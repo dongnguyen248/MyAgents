@@ -1,8 +1,13 @@
 <!--
 Sync Impact Report
-Version: 1.1.0 -> 1.2.0
-Modified principles: II. Security First (explicitly requires security.redact_text/scan_secrets on logs, prompts, and artifacts, plus check_denied_paths and sandbox preflight).
-Added sections: VI. Deterministic-First Execution ($0 > $0.01), VII. Single-Shot Contracted Agents & Bounded Isolation, VIII. Offline & Human-Gated Self-Improvement (D2), IX. Dependency Minimalism, X. Test-First & Measurable Telemetry, XI. Backward Compatibility & Resume Safety.
+Version: 1.2.0 -> 1.3.0
+Modified principles:
+- III. Verification Gates Before Completion (explicitly forbids deleting, skipping, or relaxing tests and requires zero new regressions across ruff, mypy, bandit, check_code_structure, and pytest).
+- IV. Git & PR Discipline (explicitly forbids unsolicited commits in addition to unsolicited pushes or PRs).
+- IX. Dependency Minimalism (explicitly requires small, easily revertible changes, zero new dependencies, and no module splitting outside spec scope).
+- X. Test-First & Measurable Telemetry (requires characterization tests locking existing behavior before modifying code).
+- XI. Backward Compatibility & Resume Safety (explicitly forbids changing behavior, public APIs, import paths, schemas, or stored workflow definitions during refactors unless explicitly specified in spec.md and approved by the owner).
+Added sections: None.
 Removed sections: None.
 Dependent templates: Unchanged; consume this constitution at runtime.
 Deferred items: None.
@@ -28,7 +33,7 @@ This constitution codifies the non-negotiable engineering, security, verificatio
 - **LLM & Agent Safety**: Delimit untrusted data from instructions, authorize tool calls, cap input/output/cost, and scan model output with `scan_secrets`.
 
 ### III. Verification Gates Before Completion
-Every code change must pass the repository's real gates (no skipping, no unapproved `nosec`/`noqa` suppressions):
+Every code change must pass the repository's real gates with zero new errors or regressions (never delete, skip, or relax tests to make a check pass, and never add unapproved `nosec`/`noqa` suppressions):
 - **Python**: `ruff check src tests harness`, `ruff format --check src tests harness`, `mypy src` (strict mode enforced on `asf.orchestrator.*`, `asf.state_machine.*`, `asf.approval.*`), `bandit -c .bandit -r src -q`, `pytest -q` (CI runs `--cov=asf --cov-report=term-missing`), `python scripts/check_code_structure.py --baseline .code-structure-baseline.json`.
 - **Secrets Scan**: `gitleaks git --redact .` (matches `.gitleaks.toml`).
 - **Dashboard (`apps/dashboard`)**: `npm run build`, `npm test`, `npm run lint`, `npm run format:check` (plus `npm audit` when dependencies change).
@@ -37,7 +42,7 @@ Every code change must pass the repository's real gates (no skipping, no unappro
 ### IV. Git & PR Discipline
 - **Branch Safety**: Never reset, rebase, or amend unpushed/shared branches without explicit instruction. Never lose local unpushed branches.
 - **Commits**: Use Conventional Commits (`type(scope): imperative summary`, max 72 chars). Stage and commit files individually; never run `git add -A` or `git commit -a`.
-- **No Unsolicited Push or PR**: Never push to remote or create a PR/MR unless the user explicitly commands it.
+- **No Unsolicited Commit, Push, or PR**: Never commit, push to remote, or create a PR/MR unless the user explicitly commands it.
 - **PR/MR Format**: Every PR/MR description must contain the exact 6 headings in order: `## What`, `## Why`, `## How`, `## Verification`, `## Risk & Rollback` (with `Security impact:` and two-way/one-way door classification), and `## Context`.
 
 ### V. No Hardcoding & Shared Constants
@@ -60,16 +65,17 @@ Every code change must pass the repository's real gates (no skipping, no unappro
 - **Offline Execution Only**: Per decision D2 in `docs/architecture/harness2.md`, any self-improvement mechanism (guardrails, memory consolidation, harness candidates) MUST run offline only.
 - **Human-Gated Patches**: Self-improvement tooling MUST output patch proposals for explicit human review and approval. Automatic modification of prompts, source code, or configuration in production runtime is strictly prohibited.
 
-### IX. Dependency Minimalism
+### IX. Dependency Minimalism & Scoped Changes
 - **Standard Library & Existing Stack First**: New third-party dependencies MUST NOT be added when the Python/Node standard library or an existing repository dependency satisfies the requirement.
+- **Small, Revertible & Spec-Scoped Changes**: Keep every change small and easily revertible; do NOT split or extract modules outside the approved spec scope.
 - **Plan Justification**: Any newly proposed dependency MUST include explicit justification in `plan.md` covering necessity, maintenance status, license, and security audit impact.
 
 ### X. Test-First & Measurable Telemetry
-- **Test-First Requirement**: Every behavior specified in `spec.md` MUST have at least one unit or integration test proving it before completion. Every new metric or telemetry signal MUST have automated test coverage.
+- **Test-First & Behavior-Locking Requirement**: Write tests locking existing behavior BEFORE modifying code in any refactor. Every behavior specified in `spec.md` MUST have at least one unit or integration test proving it before completion, and every new metric or telemetry signal MUST have automated test coverage.
 - **Measurable KPIs**: Every new feature MUST emit measurable before/after telemetry or metrics enabling objective KPI evaluation in reports.
 
 ### XI. Backward Compatibility & Resume Safety
-- **Non-Breaking Schemas**: Existing API and artifact schemas MUST NOT be changed in ways that break historical runs (`resume_compat` MUST remain intact).
+- **Behavior & Contract Preservation**: Refactors MUST NOT change observable behavior, public APIs, import paths, data schemas, or stored workflow definitions (`resume_compat` MUST remain intact) unless explicitly specified in `spec.md` and approved by the owner.
 - **Additive Evolution**: Any newly introduced schema fields MUST be optional or define explicit default values.
 
 ## Development Workflow & Spec Kit Integration
@@ -84,4 +90,4 @@ Every code change must pass the repository's real gates (no skipping, no unappro
 - Amendments follow semantic versioning: `MAJOR` for backward-incompatible principle removals or redefinitions, `MINOR` for new principles or materially expanded guidance, `PATCH` for clarifications or non-semantic refinements.
 - Any exception to code-structure limits requires an explicit one-line justification comment and must fall under allowed exceptions (pure data/config mappings, generated code, dispatch tables, test fixtures).
 
-**Version**: 1.2.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-12-07
+**Version**: 1.3.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-12-16

@@ -476,6 +476,7 @@ def test_adopt_orphans_bounded_at_three(tmp_path, monkeypatch):
     run_id = _start_demo_run(service)
     service.wait_for_drives(timeout=10)
     _force_stage(engine, run_id, "IMPLEMENTING")
+    service._invalidate_runs_cache()
     driven: list[str] = []
     monkeypatch.setattr(service, "_drive_in_background", driven.append)
     for _ in range(5):

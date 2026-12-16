@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from itertools import count
+from typing import Any
 
 import pytest
 
@@ -40,6 +41,7 @@ def make_engine(
     approval: bool = False,
     revisions: int = 2,
     two_steps: bool = True,
+    first_step_update: dict[str, Any] | None = None,
 ) -> tuple[Orchestrator, DummyAgent, DummyAgent, InMemoryApprovalRepository]:
     ids = count(1)
     runtime = AgentRuntime(
@@ -79,12 +81,14 @@ def make_engine(
     registry.register(plan)
     repo = InMemoryApprovalRepository()
     service = ApprovalService(repo, id_factory=runtime.new_id)
+    first_step = step("spec", approval=approval, revisions=revisions)
+    if first_step_update:
+        first_step = first_step.model_copy(update=first_step_update)
     workflow = WorkflowDefinition(
         id="development",
         name="Development",
         version="1",
-        steps=[step("spec", approval=approval, revisions=revisions)]
-        + ([step("plan")] if two_steps else []),
+        steps=[first_step] + ([step("plan")] if two_steps else []),
     )
     engine = Orchestrator(
         workflow,
@@ -295,13 +299,10 @@ def test_quality_verdict_must_match_the_specific_agent_contract(
     verdict,
     expected_stage,
 ):
-    engine, spec, plan, _ = make_engine()
+    engine, spec, plan, _ = make_engine(first_step_update={"agent_type": agent_type})
     engine._registry.unregister(spec.metadata.id)
     spec._metadata = spec.metadata.model_copy(update={"type": agent_type})
     engine._registry.register(spec)
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(
-        update={"agent_type": agent_type},
-    )
     original = spec._run_behavior
     spec._run_behavior = lambda request: ({"verdict": verdict}, original(request)[1])
     run = engine.tick(start(engine).id)
@@ -353,9 +354,8 @@ def test_missing_agent_and_unsupported_action_are_explicit_failures():
     assert run.state.stage == "FAILED"
     assert run.errors[0].code == "AGENT_NOT_REGISTERED"
 
-    engine, _, _, _ = make_engine()
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(
-        update={"action": "run-pipeline", "agent_type": None},
+    engine, _, _, _ = make_engine(
+        first_step_update={"action": "run-pipeline", "agent_type": None},
     )
     run = engine.tick(start(engine).id)
     assert run.state.stage == "FAILED"
@@ -447,8 +447,7 @@ def test_unavailable_agent_is_not_executed():
 
 
 def test_step_timeout_does_not_publish_artifacts():
-    engine, spec, _, _ = make_engine()
-    engine._definition.steps[0] = engine._definition.steps[0].model_copy(update={"timeout": 1})
+    engine, spec, _, _ = make_engine(first_step_update={"timeout": 1})
     spec._runtime = AgentRuntime(
         models=ScriptedModelGateway([]),
         clock=iter([NOW, NOW + timedelta(seconds=2)]).__next__,

@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("fastapi", reason="requires the api extra: pip install -e .[api]")
+
 from asf.agents.base import AgentRuntime
 from asf.agents.implement import build_implement_agent
 from asf.agents.test import build_test_agent

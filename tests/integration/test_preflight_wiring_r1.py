@@ -169,7 +169,7 @@ def _build_service(
     service = DemoFactoryService(
         engine,
         projects={"myagent": proj},
-        projects_dir=_ROOT / "projects",
+        projects_dir=tmp_path / "projects",
     )
     service._preflight = preflight
     return service, gateway, engine
@@ -182,6 +182,7 @@ def test_preflight_blocks_missing_fastapi_with_zero_model_calls(tmp_path: Path) 
         task_id="T1", project_id="myagent", inputs={"spec": {"requirement": "Add ping"}}
     )
     service._drive(run.id)
+    service._invalidate_runs_cache()
     view = service.get_workflow(run.id)
     assert view is not None
     assert view["status"] == "ESCALATED"

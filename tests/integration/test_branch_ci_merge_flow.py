@@ -359,7 +359,20 @@ def test_production_wiring_in_build_demo_wires_integration_and_fails_closed(
     assert engine._teams_reporter is not None
     projects = service.list_projects()
     assert projects
-    pid = projects[0]["id"]
+    service._projects_dir = tmp_path / "projects"
+    service._on_project_created = None
+    empty_repo = tmp_path / "no-repo"
+    empty_repo.mkdir()
+    created_proj = service.create_project(
+        {
+            "id": "no-repo-proj",
+            "name": "No Repo Project",
+            "repository": {"path": str(empty_repo)},
+            "technology": {"languages": ["python"]},
+            "workflow": "software-development",
+        }
+    )
+    pid = created_proj["id"]
     started = service.start_run(
         "task-prod-ref-sync",
         pid,

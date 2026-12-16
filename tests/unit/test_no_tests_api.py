@@ -78,6 +78,7 @@ def _parked_run(
                 f"Test stopped ({reason})",
                 metadata={"reason": reason},
             )
+    service._invalidate_runs_cache()
     return run.id
 
 
@@ -283,6 +284,7 @@ def test_env_failure_blocks_skip_tests_and_allows_retest_or_replace(client, demo
             "Environment/baseline test failure in 'pytest -q'",
             metadata={"reason": "ENV_FAILURE"},
         )
+    service._invalidate_runs_cache()
 
     detail = client.get(f"/workflows/{run_id}").json()
     waiting = detail["waiting"]
@@ -313,6 +315,7 @@ def test_env_failure_blocks_skip_tests_and_allows_retest_or_replace(client, demo
             "Environment failure",
             metadata={"reason": "ENV_FAILURE"},
         )
+    service._invalidate_runs_cache()
     resume_res = client.post(
         f"/runs/{run_id_2}/escalation/resume",
         json={"reason": "installed missing dependency"},
