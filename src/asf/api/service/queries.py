@@ -14,8 +14,10 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+import asf.api.service.now_activity as now_activity
+import asf.api.service.run_selection as run_selection
 from asf.agents._shared.security import redact_text
-from asf.api.service import (
+from asf.api.service._shared import (
     _AGENT_STATUS_MAP,
     _APPROVAL_STEP_IDS,
     _APPROVAL_TYPES,
@@ -33,8 +35,6 @@ from asf.api.service import (
     MetricsProtocol,
     _camelize,
     _iso,
-    now_activity,
-    run_selection,
 )
 from asf.api.service.agent_skill_queries import configured_agent_skills
 from asf.api.service.dispatch_validation import project_delivery_fields, workflow_dispatch_fields

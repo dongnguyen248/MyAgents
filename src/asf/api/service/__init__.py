@@ -18,234 +18,100 @@ runs themselves or from the injected ``clock`` callable.
 
 from __future__ import annotations
 
-import logging
-import re
 import threading
 import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
-from typing import Any, Protocol
+from datetime import datetime
+from typing import Any
 
 from asf.api.hosting_tokens import HostingTokens
 from asf.api.scheduler import RunScheduler
+from asf.api.service._shared import (
+    _AGENT_STATUS_MAP as _AGENT_STATUS_MAP,
+)
+from asf.api.service._shared import (
+    _APPROVAL_STEP_IDS as _APPROVAL_STEP_IDS,
+)
+from asf.api.service._shared import (
+    _APPROVAL_TYPES as _APPROVAL_TYPES,
+)
+from asf.api.service._shared import (
+    _DASHBOARD_STEP_IDS as _DASHBOARD_STEP_IDS,
+)
+from asf.api.service._shared import (
+    _DECISIONS as _DECISIONS,
+)
+from asf.api.service._shared import (
+    _EMPTY_OVERVIEW as _EMPTY_OVERVIEW,
+)
+from asf.api.service._shared import (
+    _EPOCH as _EPOCH,
+)
+from asf.api.service._shared import (
+    _PRIORITIES as _PRIORITIES,
+)
+from asf.api.service._shared import (
+    _PROJECT_ID_PATTERN as _PROJECT_ID_PATTERN,
+)
+from asf.api.service._shared import (
+    _RESULT_STATUS_MAP as _RESULT_STATUS_MAP,
+)
+from asf.api.service._shared import (
+    _STEP_ID_BY_STAGE as _STEP_ID_BY_STAGE,
+)
+from asf.api.service._shared import (
+    _STEP_ID_BY_STEP_ID as _STEP_ID_BY_STEP_ID,
+)
+from asf.api.service._shared import (
+    _TASK_STATUSES as _TASK_STATUSES,
+)
+from asf.api.service._shared import (
+    _TERMINAL_STAGES as _TERMINAL_STAGES,
+)
+from asf.api.service._shared import (
+    _WORKFLOW_TYPES as _WORKFLOW_TYPES,
+)
+from asf.api.service._shared import (
+    _ZERO_AGENT_METRICS as _ZERO_AGENT_METRICS,
+)
+from asf.api.service._shared import (
+    COMPLEX_REQUIREMENT_CHARS as COMPLEX_REQUIREMENT_CHARS,
+)
+from asf.api.service._shared import (
+    SPLIT_REQUIREMENT_CHARS as SPLIT_REQUIREMENT_CHARS,
+)
+from asf.api.service._shared import (
+    MetricsProtocol,
+    ProjectConflictError,
+    ProjectExistsError,
+    ProjectNotFoundError,
+)
+from asf.api.service._shared import (
+    _camelize as _camelize,
+)
+from asf.api.service._shared import (
+    _iso as _iso,
+)
+from asf.api.service._shared import (
+    _parse_iso as _parse_iso,
+)
+from asf.api.service._shared import (
+    logger as logger,
+)
+from asf.api.service.approval_context import approval_settings_view
+from asf.api.service.commands import CommandsMixin
+from asf.api.service.discovery_watch import DiscoveryWatchMixin
+from asf.api.service.driver import DriverMixin
 from asf.api.service.project_rules_view import project_rule_fields, project_rule_fields_from_data
+from asf.api.service.queries import QueriesMixin
 from asf.api.service.queue import RunQueue
 from asf.api.service.status_fallback import valid_test_commands as _valid_test_commands
 from asf.configuration.project import ProjectProfile, keep_changes_on_failure_of, workspace_mode_of
-from asf.contracts.models import ActivityEvent
 from asf.orchestrator.engine import Orchestrator
 from asf.orchestrator.execution import WorkflowExecution
 from asf.state_machine.graph import build_graph
 from asf.state_machine.status import kind_of
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
-
-logger = logging.getLogger("asf.api.service")
-
-
-class MetricsProtocol(Protocol):
-    """The fixed evaluation interface the service programs against.
-
-    Implementations are supplied by the assembly (``asf.evaluation`` or a
-    test fake); this module deliberately does not import that package.
-    """
-
-    def agent_metrics(self, agent_id: str) -> dict[str, Any]: ...
-
-    def overview(self) -> dict[str, Any]: ...
-
-    def events(self) -> list[ActivityEvent]: ...
-
-    def project_outcomes(self, project_id: str) -> dict[str, Any]: ...
-
-
-class ProjectExistsError(Exception):
-    """Raised when creating a project whose id is already registered."""
-
-
-class ProjectNotFoundError(Exception):
-    """Raised when updating or deleting an unknown project id."""
-
-
-class ProjectConflictError(Exception):
-    """Raised when a project cannot change state, e.g. delete with active runs."""
-
-
-_PROJECT_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
-
-# Automatic model routing: a run whose requirement exceeds this many
-# characters is classified "complex" at start (context key modelTier)
-# and every agent call is upgraded to the shared configured model —
-# long requirements produce long specs/plans/code, which are exactly
-# what the economy per-agent models truncate or mis-format. Below the
-# threshold, runs route per agent as configured and stay cheap.
-COMPLEX_REQUIREMENT_CHARS = 6000
-
-# Automatic task splitting: a requirement beyond this size is first
-# decomposed into sub-tasks (child runs under the original task id,
-# executed one at a time in order) when a decomposer is configured.
-# A decomposition failure never blocks the task: it runs whole and
-# the failure is recorded on the run (context key splitError,
-# exposed in the workflow view).
-SPLIT_REQUIREMENT_CHARS = 12_000
-
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-
-_AGENT_STATUS_MAP = {
-    "RUNNING": "BUSY",
-    "IDLE": "IDLE",
-    "WAITING": "WAITING",
-    "ERROR": "ERROR",
-    "DISABLED": "DISABLED",
-    "OFFLINE": "OFFLINE",
-}
-
-_RESULT_STATUS_MAP = {
-    "SUCCESS": "Completed",
-    "FAILED": "Failed",
-    "REJECTED": "Failed",
-    "CANCELLED": "Cancelled",
-    "BLOCKED": "Blocked",
-    "WAITING": "Running",
-}
-
-_TASK_STATUSES = {
-    "NEW",
-    "QUEUED",
-    "SPEC_DRAFT",
-    "SPEC_REVIEW",
-    "SPEC_REJECTED",
-    "SPEC_APPROVED",
-    "PLAN_DRAFT",
-    "PLAN_REVIEW",
-    "PLAN_REJECTED",
-    "PLAN_APPROVED",
-    "TASK_DRAFT",
-    "TASK_REVIEW",
-    "TASK_REJECTED",
-    "TASK_APPROVED",
-    "IMPLEMENTING",
-    "CODE_REVIEW",
-    "TESTING",
-    "CI",
-    "READY_TO_MERGE",
-    "COMPLETED",
-    "FAILED",
-    "CANCELLED",
-    "BLOCKED",
-}
-
-_WORKFLOW_TYPES = {"feature-development", "bug-fix", "refactoring"}
-_PRIORITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
-_APPROVAL_TYPES = {"SPEC", "PLAN", "TASK", "CODE_REVIEW", "DEPLOYMENT"}
-_TERMINAL_STAGES = {"COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED", "CANCELLED", "BLOCKED"}
-
-_DASHBOARD_STEP_IDS = {
-    "spec",
-    "plan",
-    "task",
-    "implementation",
-    "code_review",
-    "testing",
-    "ci",
-    "merge",
-}
-_STEP_ID_BY_STEP_ID = {
-    "spec": "spec",
-    "plan": "plan",
-    "task": "task",
-    "implement": "implementation",
-    "review": "code_review",
-    "test": "testing",
-    "ci": "ci",
-    "merge": "merge",
-}
-_STEP_ID_BY_STAGE = {
-    "SPEC": "spec",
-    "PLAN": "plan",
-    "TASK": "task",
-    "IMPLEMENTING": "implementation",
-    "CODE_REVIEW": "code_review",
-    "TESTING": "testing",
-    "CI": "ci",
-    "READY_TO_MERGE": "merge",
-}
-_APPROVAL_STEP_IDS = {"spec": "spec_approval", "plan": "plan_approval", "task": "task_approval"}
-
-_ZERO_AGENT_METRICS: dict[str, Any] = {
-    "total": 0,
-    "completed": 0,
-    "running": 0,
-    "failed": 0,
-    "cancelled": 0,
-    "successRate": 0.0,
-    "avgDurationSec": 0.0,
-    "avgRevisions": 0.0,
-    "humanApprovalRate": None,
-    "testPassRate": 0.0,
-    "ciPassRate": 0.0,
-}
-
-_EMPTY_OVERVIEW: dict[str, Any] = {
-    "daily": [],
-    "human": {
-        "approvalRate": 0.0,
-        "rejectionRate": 0.0,
-        "avgRevisions": 0.0,
-        "avgApprovalMinutes": 0.0,
-        "daily": [],
-    },
-    "quality": {
-        "codeReviewRejectionRate": 0.0,
-        "testPassRate": 0.0,
-        "ciPassRate": 0.0,
-        "reworkRate": 0.0,
-        "daily": [],
-    },
-    "agents": [],
-}
-
-# Dashboard decision kind -> (engine decision, dashboard approval status)
-_DECISIONS = {
-    "APPROVE": ("APPROVED", "APPROVED"),
-    "REJECT": ("REJECTED", "REJECTED"),
-    "REQUEST_CHANGES": ("REQUEST_CHANGES", "CHANGES_REQUESTED"),
-}
-
-
-def _iso(value: Any) -> str:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    return str(value)
-
-
-def _parse_iso(value: Any) -> datetime | None:
-    """Parses an ISO-8601 timestamp (accepting a trailing 'Z')."""
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else None
-
-
-def _camelize(key: str) -> str:
-    head, _, rest = key.partition("_")
-    while rest:
-        nxt, _, rest = rest.partition("_")
-        head += nxt[:1].upper() + nxt[1:]
-    return head
-
-
-# The mixins import the shared names defined above from this
-# package, so they can only be imported after those definitions.
-from asf.api.service.approval_context import approval_settings_view  # noqa: E402
-from asf.api.service.commands import CommandsMixin  # noqa: E402
-from asf.api.service.discovery_watch import DiscoveryWatchMixin  # noqa: E402
-from asf.api.service.driver import DriverMixin  # noqa: E402
-from asf.api.service.queries import QueriesMixin  # noqa: E402
 
 __all__ = [
     "FactoryService",

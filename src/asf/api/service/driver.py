@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from asf.api.scheduler import RunScheduler
-from asf.api.service import (
+from asf.api.service._shared import (
     _TERMINAL_STAGES,
     logger,
 )

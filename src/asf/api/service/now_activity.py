@@ -42,7 +42,7 @@ from __future__ import annotations
 from typing import Any
 
 from asf.agents._shared.security import redact_text
-from asf.api.service import _iso
+from asf.api.service._shared import _iso
 from asf.orchestrator.code_loop import FIX_STAGE, REWORK_STAGE
 from asf.orchestrator.execution import WorkflowExecution
 

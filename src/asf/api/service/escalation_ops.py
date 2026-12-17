@@ -51,7 +51,7 @@ def list_project_branches_view(service: Any, project_id: str) -> dict[str, Any]:
     from collections.abc import Mapping
     from pathlib import Path
 
-    from asf.api.service import ProjectNotFoundError
+    from asf.api.service._shared import ProjectNotFoundError
     from asf.tools.branch_integration import list_project_branches as _list_repo_branches
 
     if project_id not in service._projects:

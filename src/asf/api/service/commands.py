@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from asf.api.hosting_tokens import HostingTokens
 from asf.api.project_rule_resolution import validate_project_rule_files
 from asf.api.repository_path import validate_repository_path
-from asf.api.service import (
+from asf.api.service._shared import (
     _DECISIONS,
     _PROJECT_ID_PATTERN,
     _TERMINAL_STAGES,

@@ -12,13 +12,11 @@ store can say so — the projects it holds that nobody registered.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from typing import Any
 
+from asf.api.service._shared import logger
 from asf.orchestrator.execution import WorkflowExecution
-
-logger = logging.getLogger("asf.api.service")
 
 _MAX_ORPHAN_IDS = 3
 
