@@ -23,6 +23,7 @@ from asf.common.constants.workflow import (
 from asf.contracts.models import AgentResult
 from asf.integrations.hosting.ci_gate import CommitGateRequest, evaluate_commit_ci_gate
 from asf.orchestrator.execution import WorkflowExecution
+from asf.orchestrator.state_transitions import OverrideTransition, apply_override
 from asf.state_machine import RunState, StageKind, Trigger, kind_of
 from asf.state_machine.machine import InvalidTransition
 from asf.tools.branch_integration import (
@@ -504,7 +505,8 @@ def send_terminal_teams_report(
     run.teams_report_status = "SENT" if sent else "FAILED"
     run.integration_steps["teamsReport"] = run.teams_report_status
     if _should_downgrade_to_warnings(run, kind, sent=sent):
-        run.state = RunState(
-            stage=StageKind.COMPLETED_WITH_WARNINGS.value,
-            revisions=run.state.revisions,
+        apply_override(
+            engine._graph,
+            run,
+            OverrideTransition.COMPLETED_DOWNGRADE_TO_WARNINGS,
         )

@@ -13,7 +13,8 @@ from asf.contracts.models import AgentResult
 from asf.orchestrator.blocked import BlockDetails, block_run
 from asf.orchestrator.code_loop import FIX_STAGE
 from asf.orchestrator.execution import WorkflowExecution
-from asf.state_machine import StageGraph, StageInfo, StageKind, Trigger, apply
+from asf.orchestrator.state_transitions import EscalationSpec, escalate_run, transition
+from asf.state_machine import StageGraph, StageInfo, StageKind, Trigger
 from asf.state_machine.graph import Edge
 from asf.workflow.definition import WorkflowDefinition, WorkflowStepDef
 
@@ -111,12 +112,14 @@ def escalate_ci(
     result: AgentResult | None = None,
 ) -> None:
     """Park the run at CI_ESCALATED and emit WORKFLOW_ESCALATED."""
-    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-    engine._event(
+    escalate_run(
+        engine,
         run,
-        "WORKFLOW_ESCALATED",
-        _CI_ESCALATED_MESSAGE,
-        metadata=_pipeline_meta(result),
+        EscalationSpec(
+            reason=_CI_ESCALATED_MESSAGE,
+            metadata=_pipeline_meta(result),
+            record_handoff=False,
+        ),
     )
 
 
@@ -145,14 +148,16 @@ def _maybe_escalate_fix_invalid(
     ):
         return False
     run.errors.extend(error.model_copy(deep=True) for error in result.errors)
-    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
     reason = result.errors[0].details.get("reason") if result.errors[0].details else None
     event_reason = "FIX_NO_PROGRESS" if reason == "FIX_NO_PROGRESS" else ERR_LLM_INVALID_RESPONSE
-    engine._event(
+    escalate_run(
+        engine,
         run,
-        "WORKFLOW_ESCALATED",
-        redact_text(result.errors[0].message),
-        metadata={"reason": event_reason},
+        EscalationSpec(
+            reason=redact_text(result.errors[0].message),
+            metadata={"reason": event_reason},
+            record_handoff=False,
+        ),
     )
     return True
 
@@ -191,12 +196,14 @@ def _maybe_escalate_integration_unavailable(
     if not can_escalate:
         return False
     run.errors.extend(error.model_copy(deep=True) for error in result.errors)
-    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-    engine._event(
+    escalate_run(
+        engine,
         run,
-        "WORKFLOW_ESCALATED",
-        redact_text(result.errors[0].message),
-        metadata={"reason": "PROVIDER_UNREACHABLE", "errorCode": "INTEGRATION_UNAVAILABLE"},
+        EscalationSpec(
+            reason=redact_text(result.errors[0].message),
+            metadata={"reason": "PROVIDER_UNREACHABLE", "errorCode": "INTEGRATION_UNAVAILABLE"},
+            record_handoff=False,
+        ),
     )
     return True
 
@@ -228,6 +235,6 @@ def apply_non_success(
         return
     if result.errors:
         run.errors.extend(error.model_copy(deep=True) for error in result.errors)
-        run.state = apply(engine._graph, run.state, Trigger.FAIL)
+        transition(engine._graph, run, Trigger.FAIL)
         return
     engine._fail(run, "AGENT_EXECUTION_FAILED", "Agent did not succeed", "AGENT")

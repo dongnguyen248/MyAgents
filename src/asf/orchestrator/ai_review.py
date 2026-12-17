@@ -39,7 +39,7 @@ from asf.contracts.models import (
 )
 from asf.orchestrator.blocked import BlockDetails, block_run
 from asf.orchestrator.execution import WorkflowExecution
-from asf.state_machine.machine import RunState
+from asf.orchestrator.state_transitions import update_revisions
 from asf.state_machine.status import kind_of
 from asf.state_machine.triggers import StageKind
 from asf.workflow.definition import WorkflowStepDef
@@ -365,10 +365,7 @@ class AiReviewStage:
         engine = self._engine
         self._decide(run, "REQUEST_CHANGES", escalation.comment or escalation.reason)
         graph_max = engine._graph.max_revisions.get(step.id, 0)
-        run.state = RunState(
-            stage=run.state.stage,
-            revisions={**run.state.revisions, step.id: graph_max},
-        )
+        update_revisions(run, {step.id: graph_max})
         engine._sync_approval(run)
         metadata: dict[str, str] = {"stepId": step.id, "reason": escalation.reason}
         if escalation.error_code is not None:

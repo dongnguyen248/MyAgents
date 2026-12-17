@@ -10,7 +10,8 @@ from asf.agents._shared.security import redact_text
 from asf.orchestrator.code_loop import FIX_STAGE, FIX_STEP
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.run_lifecycle import _resumed_payload
-from asf.state_machine.machine import RunState, apply
+from asf.orchestrator.state_transitions import transition, update_revisions
+from asf.state_machine.machine import RunState
 from asf.state_machine.status import kind_of
 from asf.state_machine.triggers import StageKind, Trigger
 
@@ -85,10 +86,7 @@ def apply_fix_resume_budget(
         previous_used if previous_used is not None else int(run.state.revisions.get(FIX_STEP, 0))
     )
     next_slot = max(current_used + 1, 1)
-    run.state = RunState(
-        stage=run.state.stage,
-        revisions={**run.state.revisions, FIX_STEP: next_slot},
-    )
+    update_revisions(run, {FIX_STEP: next_slot})
     prev_extra = max(int(run.context.get("_extraFixBudget") or 0), 0)
     run.context["_extraFixBudget"] = prev_extra + grant
     return next_slot, grant
@@ -107,7 +105,7 @@ def _apply_resume_stage_budget(
     if extra_fixes is not None:
         _, granted = apply_fix_resume_budget(run, extra_fixes, previous_used=prev_fix_used)
         return {"extraFixes": granted}
-    run.state = RunState(stage=run.state.stage, revisions={**run.state.revisions, FIX_STEP: 1})
+    update_revisions(run, {FIX_STEP: 1})
     return {}
 
 
@@ -119,7 +117,7 @@ def apply_resume_budget_and_audit(
 ) -> None:
     """Apply Trigger.RESUME, preserve fix attempts, grant extra budget, and emit audit."""
     prev_fix_used = int(run.state.revisions.get(FIX_STEP, 0))
-    run.state = apply(engine._graph, run.state, Trigger.RESUME)
+    transition(engine._graph, run, Trigger.RESUME)
     params = {
         **dict(entry.params or {}),
         **_apply_resume_stage_budget(engine, run, prev_fix_used, extra_fixes),

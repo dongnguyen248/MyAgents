@@ -30,7 +30,8 @@ from asf.approval.models import (
 )
 from asf.approval.service import ApprovalService
 from asf.contracts.models import Artifact
-from asf.state_machine.machine import InvalidTransition, apply
+from asf.orchestrator.state_transitions import transition
+from asf.state_machine.machine import InvalidTransition
 from asf.state_machine.status import kind_of
 from asf.state_machine.triggers import StageKind, Trigger
 from asf.workflow.definition import WorkflowStepDef
@@ -98,8 +99,8 @@ def _advance_override(ctx: _Override) -> None:
     # The override accepts the artifact as-is, so the gate's pending
     # revision feedback (stored by the escalation for a resume) is moot.
     ctx.run.feedback = []
-    ctx.run.state = apply(ctx.engine._graph, ctx.run.state, Trigger.APPROVED)
-    ctx.run.state = apply(ctx.engine._graph, ctx.run.state, Trigger.ADVANCE)
+    transition(ctx.engine._graph, ctx.run, Trigger.APPROVED)
+    transition(ctx.engine._graph, ctx.run, Trigger.ADVANCE)
     ctx.run.recovery_notes.append(ctx.comment)
     ctx.engine._event(
         ctx.run,

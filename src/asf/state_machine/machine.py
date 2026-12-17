@@ -17,12 +17,16 @@ class InvalidTransition(Exception):
         stage: str,
         trigger: str,
         allowed: tuple[str, ...] = (),
+        *,
+        target_stage: str | None = None,
     ) -> None:
         self.stage = stage
         self.trigger = trigger
         self.allowed = allowed
+        self.target_stage = target_stage
+        target_clause = f" to target '{target_stage}'" if target_stage is not None else ""
         super().__init__(
-            f"Invalid transition from stage '{stage}' via trigger '{trigger}'. "
+            f"Invalid transition from stage '{stage}'{target_clause} via trigger '{trigger}'. "
             f"Allowed triggers: {list(allowed)}"
         )
 

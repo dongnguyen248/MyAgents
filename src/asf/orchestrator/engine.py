@@ -49,13 +49,14 @@ from asf.orchestrator.ports import (
 from asf.orchestrator.quality_routing import apply_quality_result
 from asf.orchestrator.registry import AgentRegistry
 from asf.orchestrator.run_report import finalize_terminal_run
+from asf.orchestrator.state_transitions import restore_state, set_revisions, transition
 from asf.orchestrator.static_gate_runner import (
     prepare_code_publication,
     run_pre_review_static_gate,
 )
 from asf.orchestrator.workflow_catalog import CompiledWorkflow, WorkflowCatalog
 from asf.state_machine.graph import StageGraph
-from asf.state_machine.machine import InvalidTransition, RunState, allowed_triggers, apply
+from asf.state_machine.machine import InvalidTransition, allowed_triggers, apply
 from asf.state_machine.status import kind_of, run_status, task_status
 from asf.state_machine.triggers import StageKind, Trigger
 from asf.tools.local_process import (
@@ -396,7 +397,7 @@ class Orchestrator:
                 timestamp=self._now(),
             )
         )
-        run.state = apply(self._graph, run.state, Trigger.FAIL)
+        transition(self._graph, run, Trigger.FAIL)
         self._event(run, "WORKFLOW_FAILED", message)
 
     def tick(self, run_id: str) -> WorkflowExecution:
@@ -503,7 +504,7 @@ class Orchestrator:
                     # dispatch: nothing the step produced is published.
                     claimed.artifacts = pre_dispatch.artifacts
                     claimed.artifact_history = pre_dispatch.artifact_history
-                    claimed.state = pre_dispatch.state
+                    restore_state(claimed, pre_dispatch.state)
                     claimed.feedback = pre_dispatch.feedback
                     claimed.retry_attempts = pre_dispatch.retry_attempts
                     self._fail(claimed, *failure)
@@ -708,7 +709,7 @@ class Orchestrator:
             )
         )
         if result.status == "CANCELLED":
-            run.state = apply(self._graph, run.state, Trigger.CANCEL)
+            transition(self._graph, run, Trigger.CANCEL)
             return
         if result.status != "SUCCESS" or result.errors:
             apply_non_success(self, run, step, result)
@@ -768,13 +769,13 @@ class Orchestrator:
             return
         if not maybe_run_post_test_integration(self, run, next_state, skipped=skipped):
             return
-        run.state = next_state
+        transition(self._graph, run, Trigger.COMPLETE)
         if skipped:
             # Advance through the gate exactly as an approval would
             # (REVIEW -> APPROVED -> next step), leaving an audit
             # event instead of an approval record.
-            run.state = apply(self._graph, run.state, Trigger.APPROVED)
-            run.state = apply(self._graph, run.state, Trigger.ADVANCE)
+            transition(self._graph, run, Trigger.APPROVED)
+            transition(self._graph, run, Trigger.ADVANCE)
             self._event(
                 run,
                 "APPROVAL_SKIPPED",
@@ -860,8 +861,8 @@ class Orchestrator:
     def _request_fix(self, run: WorkflowExecution) -> None:
         from asf.orchestrator.fix_budget import handle_fix_budget_exhausted
 
-        run.state = apply(self._graph, run.state, Trigger.REQUEST_CHANGES)
-        run.state = apply(self._graph, run.state, Trigger.REVISE)
+        transition(self._graph, run, Trigger.REQUEST_CHANGES)
+        transition(self._graph, run, Trigger.REVISE)
         used = run.state.revisions.get(FIX_STEP, 0)
         budget = self._graph.max_revisions.get(FIX_STEP, used)
         if run.state.stage == ESCALATED_STAGE:
@@ -887,8 +888,8 @@ class Orchestrator:
             run.artifacts.pop(kind, None)
         revisions = dict(run.state.revisions)
         revisions.pop(FIX_STEP, None)
-        run.state = RunState(stage=run.state.stage, revisions=revisions)
-        run.state = apply(self._graph, run.state, Trigger.ADVANCE)
+        set_revisions(run, revisions)
+        transition(self._graph, run, Trigger.ADVANCE)
         self._event(
             run,
             "TASK_ITEM_ADVANCED",
@@ -940,16 +941,16 @@ class Orchestrator:
         if request.status == "PENDING":
             return
         if request.status == "APPROVED":
-            run.state = apply(self._graph, run.state, Trigger.APPROVED)
-            run.state = apply(self._graph, run.state, Trigger.ADVANCE)
+            transition(self._graph, run, Trigger.APPROVED)
+            transition(self._graph, run, Trigger.ADVANCE)
             run.approval_id = None
         elif request.status in ("REJECTED", "CHANGES_REQUESTED"):
             run.feedback = service.feedback_for(request.id)
-            run.state = apply(self._graph, run.state, Trigger.REJECTED)
-            run.state = apply(self._graph, run.state, Trigger.REVISE)
+            transition(self._graph, run, Trigger.REJECTED)
+            transition(self._graph, run, Trigger.REVISE)
             run.approval_id = None
         elif request.status == "CANCELLED":
-            run.state = apply(self._graph, run.state, Trigger.CANCEL)
+            transition(self._graph, run, Trigger.CANCEL)
         else:
             self._fail(run, "APPROVAL_EXPIRED", "Approval request expired", "APPROVAL")
 
@@ -1036,7 +1037,7 @@ class Orchestrator:
             service, _ = self._approval_dependencies()
             if service.get(run.approval_id).status == "PENDING":
                 service.cancel(run.approval_id, self._now())
-        run.state = apply(self._graph, run.state, Trigger.CANCEL)
+        transition(self._graph, run, Trigger.CANCEL)
         run.retry_at = None
         self._event(run, "WORKFLOW_CANCELLED", "Workflow execution cancelled")
         from asf.orchestrator.operator_actions import OperatorAction, record_operator_action

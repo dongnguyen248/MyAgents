@@ -10,7 +10,8 @@ from asf.common.constants.errors import BlockedReason
 from asf.contracts.models import PlatformError
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.run_report import attach_terminal_report
-from asf.state_machine import StageKind, Trigger, apply, kind_of
+from asf.orchestrator.state_transitions import transition
+from asf.state_machine import StageKind, Trigger, kind_of
 
 if TYPE_CHECKING:
     from asf.orchestrator.engine import Orchestrator
@@ -45,7 +46,7 @@ def block_run(
             timestamp=engine._now(),
         )
     )
-    run.state = apply(engine._graph, run.state, Trigger.BLOCK)
+    transition(engine._graph, run, Trigger.BLOCK)
     engine._event(
         run,
         "WORKFLOW_BLOCKED",

@@ -19,6 +19,7 @@ from asf.orchestrator.fix_diagnostics import (
     handle_repeated_fix_changeset,
     is_unchanged_static_failure,
 )
+from asf.orchestrator.state_transitions import transition
 from asf.orchestrator.static_gate import (
     StaticCheckOutcome,
     StaticCheckSpec,
@@ -34,7 +35,6 @@ from asf.orchestrator.static_gate_parser import (
     classify_and_parse_output,
     filter_pre_existing_violations,
 )
-from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
 from asf.tools.changeset import ChangeSet
 from asf.tools.ports import CommandResult, CommandSpec, SandboxPort
@@ -398,10 +398,10 @@ def _route_enforce_violations(
     violations = tuple(v for o in outcomes if o.status == "violations" for v in o.violations)
     prev_raw = run.context.get("_lastStaticViolations")
     prev_rounds = int(run.context.get("staticGate", {}).get("staticGateFixRounds", 0))
-    run.state = apply(ctx.engine._graph, run.state, Trigger.COMPLETE)
+    transition(ctx.engine._graph, run, Trigger.COMPLETE)
     if is_unchanged_static_failure(_deserialize_violations(prev_raw), violations):
         _record_blocked_stats(ctx, run, outcomes, prev_rounds)
-        run.state = apply(ctx.engine._graph, run.state, Trigger.REQUEST_CHANGES)
+        transition(ctx.engine._graph, run, Trigger.REQUEST_CHANGES)
         escalate_no_progress(
             ctx.engine,
             run,

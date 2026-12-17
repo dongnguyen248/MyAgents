@@ -323,12 +323,13 @@ class SandboxProviderPreflight:
 
 def record_preflight_escalation(engine: Any, run_id: str, res: PreflightResult) -> None:
     """Transition an un-dispatched run to ESCALATED and log preflight metadata."""
-    from asf.state_machine.machine import InvalidTransition, apply
+    from asf.orchestrator.state_transitions import transition
+    from asf.state_machine.machine import InvalidTransition
     from asf.state_machine.triggers import Trigger
 
     with engine._edit(run_id) as edited:
         with suppress(InvalidTransition):
-            edited.state = apply(engine._graph, edited.state, Trigger.ESCALATE)
+            transition(engine._graph, edited, Trigger.ESCALATE)
         engine._event(
             edited,
             "WORKFLOW_ESCALATED",

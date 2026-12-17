@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from asf.agents._shared.security import redact_text
 from asf.agents.test.agent import checked_test_commands, serialize_test_commands
 from asf.orchestrator.code_loop import TEST_ESCALATED_STAGE
-from asf.state_machine.machine import apply
+from asf.orchestrator.state_transitions import transition
 from asf.state_machine.triggers import Trigger
 from asf.tools.ports import CommandSpec
 
@@ -192,7 +192,7 @@ def apply_skip_decision(
         metadata=metadata,
     )
     if not (run.task_order and engine._next_item(run)):
-        run.state = apply(engine._graph, run.state, Trigger.COMPLETE)
+        transition(engine._graph, run, Trigger.COMPLETE)
 
 
 @dataclass(frozen=True)
@@ -294,7 +294,7 @@ def replace_test_commands(
             f"Operator replaced the test commands: {joined}",
             metadata=metadata,
         )
-        run.state = apply(engine._graph, run.state, Trigger.RESUME)
+        transition(engine._graph, run, Trigger.RESUME)
     return engine.get(request.run_id)
 
 

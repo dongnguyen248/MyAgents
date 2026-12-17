@@ -23,7 +23,8 @@ from asf.orchestrator.ci_failure import (
 )
 from asf.orchestrator.code_loop import FIX_STAGE
 from asf.orchestrator.execution import WorkflowExecution
-from asf.state_machine import RunState, Trigger, allowed_triggers, apply
+from asf.orchestrator.state_transitions import OverrideTransition, apply_override, transition
+from asf.state_machine import Trigger, allowed_triggers
 
 if TYPE_CHECKING:
     from asf.orchestrator.ci_push_state import IntegrationContext
@@ -135,9 +136,9 @@ def _escalate_ci_failure(
 ) -> None:
     analysis = ci_ctx.analysis
     if any(s.name == CI_ESCALATED_STAGE for s in engine._graph.stages):
-        run.state = RunState(stage=CI_ESCALATED_STAGE, revisions=run.state.revisions)
+        apply_override(engine._graph, run, OverrideTransition.CI_FEEDBACK_ESCALATE)
     elif Trigger.ESCALATE.value in allowed_triggers(engine._graph, run.state.stage):
-        run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
+        transition(engine._graph, run, Trigger.ESCALATE)
     else:
         msg = f"CI failed ({analysis.classification}): {reason}"
         engine._fail(run, ERR_CI_FAILED, msg, "INTEGRATION")
@@ -170,7 +171,7 @@ def _route_code_failure(
     has_fix = any(s.name == FIX_STAGE for s in engine._graph.stages)
     if attempts < ci_ctx.max_fix and has_fix:
         run.context["_ciFixAttempts"] = attempts + 1
-        run.state = apply(engine._graph, run.state, Trigger.CI_FIX)
+        transition(engine._graph, run, Trigger.CI_FIX)
         engine._event(
             run,
             "CI_FIX_REQUESTED",

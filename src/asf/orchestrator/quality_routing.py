@@ -32,6 +32,7 @@ from asf.orchestrator.fix_diagnostics import (
     escalate_no_progress,
     is_unrelated_collection_loop,
 )
+from asf.orchestrator.state_transitions import EscalationSpec, escalate_run, transition
 from asf.orchestrator.test_ops import apply_skip_decision, run_scoped_skip
 from asf.orchestrator.test_triage import (
     TRIAGE_SPEC_OR_PLAN_ISSUE,
@@ -101,7 +102,7 @@ def _advance_complete_or_integrate(engine: Orchestrator, run: WorkflowExecution)
     next_state = apply(engine._graph, run.state, Trigger.COMPLETE)
     if not maybe_run_post_test_integration(engine, run, next_state, skipped=False):
         return
-    run.state = next_state
+    transition(engine._graph, run, Trigger.COMPLETE)
 
 
 def _complete_test_pass(engine: Orchestrator, run: WorkflowExecution) -> None:
@@ -120,20 +121,19 @@ def _complete_test_pass(engine: Orchestrator, run: WorkflowExecution) -> None:
 
 
 def _escalate_flaky_confirmed(engine: Orchestrator, run: WorkflowExecution) -> None:
-    from asf.orchestrator.handoff_report import record_handoff_report
-
     msg = "Flaky test confirmed (passed on rerun without code change) — waiting for operator"
     run.context["_lastTriageClass"] = TRIAGE_TEST_ISSUE
-    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-    record_handoff_report(run, msg)
-    engine._event(
+    escalate_run(
+        engine,
         run,
-        "WORKFLOW_ESCALATED",
-        msg,
-        metadata={
-            "reason": TRIAGE_TEST_ISSUE,
-            "suggestedActions": ["skip_tests", "retest", "cancel"],
-        },
+        EscalationSpec(
+            reason=msg,
+            metadata={
+                "reason": TRIAGE_TEST_ISSUE,
+                "suggestedActions": ["skip_tests", "retest", "cancel"],
+            },
+            record_handoff=True,
+        ),
     )
 
 
@@ -165,19 +165,18 @@ def _env_escalation_metadata(summary: Any) -> dict[str, Any]:
 
 
 def _escalate_spec_or_plan(engine: Orchestrator, run: WorkflowExecution, reason: str) -> None:
-    from asf.orchestrator.handoff_report import record_handoff_report
-
     safe_reason = redact_text(reason)
-    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-    record_handoff_report(run, safe_reason)
-    engine._event(
+    escalate_run(
+        engine,
         run,
-        "WORKFLOW_ESCALATED",
-        safe_reason,
-        metadata={
-            "reason": TRIAGE_SPEC_OR_PLAN_ISSUE,
-            "suggestedActions": ["rewind_plan", "rewind_implement", "cancel"],
-        },
+        EscalationSpec(
+            reason=safe_reason,
+            metadata={
+                "reason": TRIAGE_SPEC_OR_PLAN_ISSUE,
+                "suggestedActions": ["rewind_plan", "rewind_implement", "cancel"],
+            },
+            record_handoff=True,
+        ),
     )
 
 
@@ -208,9 +207,14 @@ def _route_test_failure(engine: Orchestrator, run: WorkflowExecution) -> None:
     is_env, env_msg, summary = classify_test_env_failure_details(report, run.artifacts.get("CODE"))
     if is_env:
         run.context["_lastTriageClass"] = "ENV_ISSUE"
-        run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-        engine._event(
-            run, "WORKFLOW_ESCALATED", env_msg, metadata=_env_escalation_metadata(summary)
+        escalate_run(
+            engine,
+            run,
+            EscalationSpec(
+                reason=env_msg,
+                metadata=_env_escalation_metadata(summary),
+                record_handoff=False,
+            ),
         )
         return
     if is_unrelated_collection_loop(run, report):
@@ -240,12 +244,14 @@ def _handle_test_timeout(engine: Orchestrator, run: WorkflowExecution, result: A
         if output.get(key) is not None:
             value = output[key]
             metadata[key] = redact_text(value) if isinstance(value, str) else value
-    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-    engine._event(
+    escalate_run(
+        engine,
         run,
-        "WORKFLOW_ESCALATED",
-        f"Test command timed out: '{cmd}' — waiting for operator",
-        metadata=metadata,
+        EscalationSpec(
+            reason=f"Test command timed out: '{cmd}' — waiting for operator",
+            metadata=metadata,
+            record_handoff=False,
+        ),
     )
 
 
@@ -268,12 +274,14 @@ def _handle_no_tests(engine: Orchestrator, run: WorkflowExecution, result: Agent
 def escalate_no_tests(engine: Orchestrator, run: WorkflowExecution, result: AgentResult) -> None:
     """Park the run for an operator decision; no fix is requested."""
     argv = _no_tests_argv(result.output)
-    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-    engine._event(
+    escalate_run(
+        engine,
         run,
-        "WORKFLOW_ESCALATED",
-        f"No tests were collected by '{argv}' (pytest exit 5) — waiting for operator",
-        metadata={"reason": "NO_TESTS"},
+        EscalationSpec(
+            reason=f"No tests were collected by '{argv}' (pytest exit 5) — waiting for operator",
+            metadata={"reason": "NO_TESTS"},
+            record_handoff=False,
+        ),
     )
 
 

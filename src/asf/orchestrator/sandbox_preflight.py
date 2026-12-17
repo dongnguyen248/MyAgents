@@ -9,8 +9,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from asf.agents._shared.security import redact_text
-from asf.state_machine.machine import apply
-from asf.state_machine.triggers import Trigger
+from asf.orchestrator.state_transitions import EscalationSpec, escalate_run
 from asf.tools.changeset import ChangeSet
 from asf.tools.ports import CommandSpec, SandboxPort
 
@@ -99,12 +98,14 @@ def escalate_sandbox_env_preflight(
     message: str,
 ) -> None:
     """Escalate a run to TEST_ESCALATED with reason ENV_FAILURE before burning tokens."""
-    run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-    engine._event(
+    escalate_run(
+        engine,
         run,
-        "WORKFLOW_ESCALATED",
-        redact_text(message),
-        metadata={"reason": "ENV_FAILURE"},
+        EscalationSpec(
+            reason=redact_text(message),
+            metadata={"reason": "ENV_FAILURE"},
+            record_handoff=False,
+        ),
     )
 
 

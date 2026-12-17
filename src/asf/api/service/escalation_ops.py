@@ -19,13 +19,13 @@ from asf.orchestrator.env_failure import classify_test_env_failure_details
 from asf.orchestrator.execution import WorkflowExecution
 from asf.orchestrator.gate_ops import approve_anyway, deliver_guidance
 from asf.orchestrator.preflight_port import PREFLIGHT_ENV_REASONS
+from asf.orchestrator.state_transitions import transition
 from asf.orchestrator.test_ops import (
     SkipRequest,
     TestCommandReplacement,
     replace_test_commands,
     skip_tests,
 )
-from asf.state_machine.machine import apply
 from asf.state_machine.triggers import Trigger
 
 
@@ -277,7 +277,7 @@ def _retest_code_fix_env(
 
     def _retest() -> WorkflowExecution:
         with service._engine._edit(run.id) as edited:
-            edited.state = apply(service._engine._graph, edited.state, Trigger.ADVANCE)
+            transition(service._engine._graph, edited, Trigger.ADVANCE)
             service._engine._event(
                 edited,
                 "WORKFLOW_RESUMED",
@@ -389,7 +389,7 @@ def retrigger_ci_escalation(
 
     def _retrigger() -> WorkflowExecution:
         with service._engine._edit(run.id) as edited:
-            edited.state = apply(service._engine._graph, edited.state, Trigger.RETRIGGER)
+            transition(service._engine._graph, edited, Trigger.RETRIGGER)
             service._engine._event(
                 edited,
                 "CI_RETRIGGERED",
@@ -422,7 +422,7 @@ def send_ci_to_fix(
     def _send_to_fix() -> WorkflowExecution:
         with service._engine._edit(run.id) as edited:
             try:
-                edited.state = apply(service._engine._graph, edited.state, Trigger.CI_FIX)
+                transition(service._engine._graph, edited, Trigger.CI_FIX)
             except InvalidTransition as exc:
                 raise ValueError(str(exc)) from None
             service._engine._event(

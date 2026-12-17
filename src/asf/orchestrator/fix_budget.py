@@ -195,15 +195,16 @@ def handle_fix_budget_exhausted(
     budget: int,
 ) -> None:
     """Extend fix budget on PROGRESS up to hard_cap, else emit WORKFLOW_ESCALATED."""
-    from asf.orchestrator.code_loop import FIX_STAGE
-    from asf.state_machine.machine import RunState
+    from asf.orchestrator.state_transitions import OverrideTransition, apply_override
 
     policy = engine._code_loop or CodeLoopPolicy()
     can_extend, hard_cap = should_extend_fix_budget(run, policy, used)
     if can_extend:
         next_used = used + 1
-        run.state = RunState(
-            stage=FIX_STAGE,
+        apply_override(
+            engine._graph,
+            run,
+            OverrideTransition.FIX_BUDGET_EXTEND,
             revisions={**run.state.revisions, FIX_STEP: next_used},
         )
         engine._event(
@@ -241,14 +242,21 @@ def escalate_fix_stalled(
     """Park the run at CODE_FIX_ESCALATED when consecutive fix attempts stall."""
     from asf.agents._shared.security import redact_text
     from asf.orchestrator.code_loop import ESCALATED_STAGE
-    from asf.orchestrator.handoff_report import record_handoff_report
-    from asf.state_machine.machine import RunState, apply
-    from asf.state_machine.triggers import Trigger
+    from asf.orchestrator.state_transitions import EscalationSpec, OverrideTransition, escalate_run
 
     safe_message = redact_text(message)
-    if any(s.name == ESCALATED_STAGE for s in engine._graph.stages):
-        run.state = RunState(stage=ESCALATED_STAGE, revisions=dict(run.state.revisions))
-    else:
-        run.state = apply(engine._graph, run.state, Trigger.ESCALATE)
-    record_handoff_report(run, safe_message)
-    engine._event(run, "WORKFLOW_ESCALATED", safe_message, metadata={"stalled": True})
+    override = (
+        OverrideTransition.FIX_STALLED_ESCALATE
+        if any(s.name == ESCALATED_STAGE for s in engine._graph.stages)
+        else None
+    )
+    escalate_run(
+        engine,
+        run,
+        EscalationSpec(
+            reason=safe_message,
+            metadata={"stalled": True},
+            record_handoff=True,
+            override=override,
+        ),
+    )
